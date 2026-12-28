@@ -2582,7 +2582,7 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
         <button class="ghost-cta" id="add-more">Add another batch</button>
       </div>
       <div id="add-status" aria-live="polite"></div>
-      <input type="file" id="input-files" class="sr-only-input" tabindex="-1" aria-hidden="true" multiple accept="image/*,video/*,.heic,.heif,.mov,.mp4">
+      <input type="file" id="input-files" class="sr-only-input" tabindex="-1" aria-hidden="true" multiple accept="image/*,video/*,.heic,.heif,.heics,.hif,.avif,.mov,.mp4">
       <input type="file" id="input-folder" class="sr-only-input" tabindex="-1" aria-hidden="true" multiple webkitdirectory>
     </section>
 
@@ -2678,7 +2678,7 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
           </label>
           <details style="margin-top:12px"><summary>🔒 Privacy — what's stored where</summary><div class="details-body"><p class="small muted">Face data, tags, previews and video copies stay in this browser on this device — never uploaded, nothing syncs. Catalog JSON has no photos or face data. Clear references below, or clear this site's browser data, to remove it. Originals are never touched.</p></div></details>
           <div class="face-refs" id="face-refs"></div>
-          <input type="file" id="input-enrol" class="sr-only-input" tabindex="-1" aria-hidden="true" multiple accept="image/*,.heic,.heif">
+          <input type="file" id="input-enrol" class="sr-only-input" tabindex="-1" aria-hidden="true" multiple accept="image/*,.heic,.heif,.heics,.hif,.avif">
           <div id="face-storage-note" class="small" style="margin-top:10px" aria-live="polite"></div>
           <p class="small muted" style="margin-top:10px">5–15 clear photos each, facing the camera.</p>
           <div class="row" style="margin-top:14px">
@@ -3803,11 +3803,9 @@ async function processPreviewQueue(){
         }
       }
       else if(blob){/* cleared/removed while this preview was being made — discard it */}
-      else item.previewNote=item.isVideo?"No poster frame could be made in this browser."
-        :item.isHeic?"This browser can't preview HEIC — the original is fine."
-        :"No preview could be made in this browser.";
+      else item.previewNote=await previewFailureNote(item);
     }catch(e){
-      item.previewNote=item.isHeic?"This browser can't preview HEIC — the original is fine.":"No preview could be made in this browser.";
+      item.previewNote=await previewFailureNote(item);
     }
     state.previewDone++;
     state.previewCurrentHash="";
@@ -4171,7 +4169,7 @@ async function hashFile(file){
 }
 
 /* ============ adding files ============ */
-const MEDIA_RE=/\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|tiff?|mov|mp4|m4v|webm|3gp)$/i;
+const MEDIA_RE=/\.(jpe?g|png|gif|webp|heic|heif|heics|hif|avif|bmp|tiff?|mov|mp4|m4v|webm|3gp)$/i;
 function isMedia(file){return (file.type&&(file.type.startsWith("image/")||file.type.startsWith("video/")))||MEDIA_RE.test(file.name);}
 function setAddBusy(busy,label){
   state.addBusy=busy;
@@ -4204,9 +4202,11 @@ async function addFiles(fileList,sourceLabel){
       try{
         const [hash,cap]=await Promise.all([hashFile(file),captureDate(file)]);
         const isVideo=(file.type||"").startsWith("video/")||/\.(mov|mp4|m4v|webm|3gp)$/i.test(file.name);
-        /* HEIF by magic bytes too — a HEIC wearing a .jpg name is still HEIC */
-        const isHeic=!isVideo&&(/\.(heic|heif)$/i.test(file.name)||/heic|heif/i.test(file.type||"")||
-          await isHeifBlob(file));
+        /* HEIF by magic bytes too — a HEIC wearing a .jpg name is still
+           HEIC (64-byte head sniff; AVIF bytes don't count as HEIC) */
+        const heif=isVideo?null:await heifInfo(file);
+        const isHeic=!isVideo&&!!(/\.(heic|heif|heics|hif)$/i.test(file.name)||/heic|heif/i.test(file.type||"")||
+          (heif&&heif.family==="HEIF"));
         const item={
           id:hash+"-"+Math.random().toString(36).slice(2,8),file,name:file.name,size:file.size,
           type:isHeic?"image/heic":file.type||(isVideo?"video":"image"),hash,
@@ -4295,7 +4295,7 @@ async function addFiles(fileList,sourceLabel){
    they left off. Re-adding an original swaps its placeholder out. */
 function catalogItemFromRow(row){
   const isVideo=isVideoRow(row);
-  const isHeic=/\.(heic|heif)$/i.test(row.name||"")||/heic|heif/i.test(row.type||"");
+  const isHeic=/\.(heic|heif|heics|hif)$/i.test(row.name||"")||/heic|heif/i.test(row.type||"");
   return{
     id:"cat-"+row.hash,file:null,resumed:true,name:row.name||"",size:row.size||0,
     type:row.type||"",hash:row.hash,
@@ -6141,20 +6141,110 @@ function faceStatus(html){$("#face-status").innerHTML=html;}
    Chrome on Android can't decode HEIC (Safari and the Android WebView
    can, via the OS codec), so HEIC enrolment/previews/auto-tagging used
    to fail there. Native decode is always tried first, untouched; only
-   when it fails AND the bytes are HEIF (ftyp major brand — a HEIC
-   wearing a .jpg name counts) does the bundled libheif-js decoder
-   load, lazily, from this app's own assets. Originals are never
-   altered: decoding only ever produces a canvas/preview. */
+   when it fails does the bundled libheif-js decoder load, lazily, from
+   this app's own assets. Which files get that chance is decided by
+   bytes, not name: the whole ftyp box is parsed (major AND compatible
+   brands — sequence brands like msf1/heis, Xiaomi MiHE, AVIF brands,
+   and a HEIC wearing a .jpg name all count), any other ftyp file gets
+   a try too, and a .heic/.heif/.avif name or type counts even if its
+   header is odd. Originals are never altered: decoding only ever
+   produces a canvas/preview. */
 const HEIC_LIB_URL="assets/heic/libheif-bundle.js";
 const HEIC_LIB_INTEGRITY="sha384-x9UvWia1cwXQ1bSGV24+ZOT7MoeR/up1MJPAiPzn19qQSowlk92cXyvr1MoeWVSd";
-const HEIF_BRANDS=["heic","heix","hevc","hevx","heim","heis","hevm","hevs","mif1","mif2","msf1","heif"];
+const HEIF_BRANDS=["heic","heix","hevc","hevx","heim","heis","hevm","hevs",
+  "mif1","mif2","mif3","msf1","heif","miaf","MiHE","MiHB",
+  "avif","avis","avio","MA1A","MA1B"];
+const AVIF_BRANDS=["avif","avis","avio","MA1A","MA1B"];
+/* Parse an ftyp head (first bytes of file). Returns null when there is
+   no ftyp box; otherwise {major,compatible,matched,family,label,
+   boxSize} where matched is the first HEIF-family brand found (major
+   first, then compatible list) and label is the short diagnostic shown
+   if decoding still fails, e.g. "HEIF (msf1)" or "AVIF". Declared box
+   sizes are sanity-checked: scanning never goes past the bytes in
+   hand, and an absurd size just falls back to the clamped head —
+   brands sit at the front of the box either way. */
+function parseFtypHead(head){
+  if(!head||head.length<16)return null;
+  const ascii=(o,n)=>String.fromCharCode.apply(null,head.subarray(o,o+n));
+  if(ascii(4,4)!=="ftyp")return null;
+  const u32=o=>((head[o]<<24)|(head[o+1]<<16)|(head[o+2]<<8)|head[o+3])>>>0;
+  let boxSize=u32(0),header=8;
+  if(boxSize===1){ /* 64-bit largesize follows the box type */
+    if(head.length<24||u32(8)!==0)return null;
+    boxSize=u32(12);header=16;
+  }
+  const compatAt=header+8; /* major brand + minor version precede the list */
+  if(head.length<compatAt)return null;
+  const major=ascii(header,4);
+  if(boxSize!==0&&boxSize<compatAt) /* too small to hold its own brands */
+    return {major,compatible:[],matched:"",family:null,label:"",boxSize};
+  let end=head.length;
+  if(boxSize>=compatAt&&boxSize<=8192)end=Math.min(boxSize,head.length);
+  const compatible=[];
+  for(let o=compatAt;o+4<=end;o+=4)compatible.push(ascii(o,4));
+  const matched=[major].concat(compatible).find(b=>HEIF_BRANDS.includes(b))||"";
+  const family=matched?(AVIF_BRANDS.includes(matched)?"AVIF":"HEIF"):null;
+  const label=matched
+    ?family+(matched.toLowerCase()===family.toLowerCase()?"":" ("+matched+")"):"";
+  return {major,compatible,matched,family,label,boxSize};
+}
+const heifInfoCache=new WeakMap();
+function heifInfo(blob){
+  if(!blob||typeof blob.slice!=="function"||blob.size<16)
+    return Promise.resolve(null);
+  if(heifInfoCache.has(blob))return heifInfoCache.get(blob);
+  const p=(async()=>{
+    try{
+      /* 64-byte head covers ordinary ftyp boxes; only a sane, larger
+         declared box earns a second, still-clamped read */
+      let head=new Uint8Array(await blob.slice(0,Math.min(blob.size,64)).arrayBuffer());
+      let info=parseFtypHead(head);
+      if(info&&info.boxSize>head.length&&info.boxSize<=8192&&info.boxSize<=blob.size){
+        head=new Uint8Array(await blob.slice(0,info.boxSize).arrayBuffer());
+        info=parseFtypHead(head);
+      }
+      return info;
+    }catch(e){return null;}
+  })();
+  heifInfoCache.set(blob,p);
+  return p;
+}
 async function isHeifBlob(blob){
+  const info=await heifInfo(blob);
+  return !!(info&&info.family);
+}
+/* Short detected-format label for honest skip reasons, so a screenshot
+   identifies the exact variant: "HEIF (msf1)", "AVIF", "ftyp (isom)",
+   "JPEG", "PNG"… "" when nothing cheaply recognisable. */
+async function blobFormatLabel(blob){
   try{
-    if(!blob||blob.size<12)return false;
-    const head=new Uint8Array(await blob.slice(0,12).arrayBuffer());
-    const ascii=(o,n)=>String.fromCharCode.apply(null,head.subarray(o,o+n));
-    return ascii(4,4)==="ftyp"&&HEIF_BRANDS.includes(ascii(8,4));
-  }catch(e){return false;}
+    const info=await heifInfo(blob);
+    if(info&&info.label)return info.label;
+    if(info&&info.major)
+      return "ftyp ("+info.major.replace(/[^\x20-\x7E]/g,"?")+")";
+    if(!blob||blob.size<4)return "";
+    const h=new Uint8Array(await blob.slice(0,16).arrayBuffer());
+    const ascii=(o,n)=>String.fromCharCode.apply(null,h.subarray(o,o+n));
+    if(h[0]===0xFF&&h[1]===0xD8&&h[2]===0xFF)return "JPEG";
+    if(h[0]===0x89&&ascii(1,3)==="PNG")return "PNG";
+    if(ascii(0,4)==="GIF8")return "GIF";
+    if(ascii(0,4)==="RIFF"&&ascii(8,4)==="WEBP")return "WebP";
+    if(ascii(0,2)==="BM")return "BMP";
+    if((ascii(0,2)==="II"&&h[2]===0x2A)||(ascii(0,2)==="MM"&&h[3]===0x2A))
+      return "TIFF";
+    if(h[0]===0xFF&&h[1]===0x0A)return "JPEG XL";
+    return "";
+  }catch(e){return "";}
+}
+/* Any ftyp-family file attempts the bundled decoder after native
+   decode fails — including brands we don't know yet — as does a file
+   named/typed HEIC/HEIF/AVIF whose header is odd. Plain JPEG/PNG/etc
+   never load the decoder. */
+async function shouldTryHeicDecoder(blob){
+  const info=await heifInfo(blob);
+  if(info&&(info.family||info.major))return true;
+  return /\.(heic|heif|heics|hif|avif)$/i.test(blob.name||"")||
+    /heic|heif|avif/i.test(blob.type||"");
 }
 let heicLibPromise=null;
 function loadHeicLib(){
@@ -6176,31 +6266,88 @@ function loadHeicLib(){
   })().catch(e=>{heicLibPromise=null;throw e;}); /* a failed load must not poison retries */
   return heicLibPromise;
 }
+/* Multi-image HEIF (Live Photo still+depth/auxiliary, bursts,
+   thumbnails, grid/tiled) must not blindly take images[0] — that can
+   be a depth map or thumbnail. Candidates: primary image first, then
+   the rest by descending pixel area (largest = main photo). */
+function orderHeifCandidates(images){
+  return (images||[]).map((image,index)=>{
+    let w=0,h=0,primary=false;
+    try{w=image.get_width()||0;}catch(e){}
+    try{h=image.get_height()||0;}catch(e){}
+    try{primary=typeof image.is_primary==="function"&&!!image.is_primary();}
+    catch(e){}
+    return {image,w,h,primary,area:w*h,index};
+  }).sort((a,b)=>(b.primary-a.primary)||(b.area-a.area)||(a.index-b.index));
+}
 async function heicToCanvas(blob,maxDim){
   const lib=await loadHeicLib();
-  const images=new lib.HeifDecoder().decode(new Uint8Array(await blob.arrayBuffer()));
-  const image=images&&images[0];
-  if(!image)throw new Error("unreadable HEIC image");
-  const w=image.get_width(),h=image.get_height();
-  if(!w||!h)throw new Error("unreadable HEIC image");
-  const full=document.createElement("canvas");
-  full.width=w;full.height=h;
-  const ctx=full.getContext("2d");
-  const imgData=ctx.createImageData(w,h);
-  await new Promise((resolve,reject)=>{
-    image.display(imgData,data=>{ /* rotation is applied by libheif */
-      if(data)resolve(data);else reject(new Error("HEIC decode failed"));
-    });
-  });
-  ctx.putImageData(imgData,0,0);
-  if(image.free)try{image.free();}catch(e){}
-  const scale=Math.min(1,maxDim/Math.max(w,h));
-  if(scale>=1)return full;
-  const canvas=document.createElement("canvas");
-  canvas.width=Math.max(1,Math.round(w*scale));
-  canvas.height=Math.max(1,Math.round(h*scale));
-  canvas.getContext("2d").drawImage(full,0,0,canvas.width,canvas.height);
-  return canvas;
+  const bytes=new Uint8Array(await blob.arrayBuffer());
+  let lastError=new Error("unreadable HEIC image");
+  for(let attempt=0;attempt<2;attempt++){
+    let images=[];
+    try{images=new lib.HeifDecoder().decode(bytes)||[];}
+    catch(e){lastError=e;}
+    if(!images.length){
+      if(attempt===0)continue; /* one retry with a fresh decoder */
+      break;
+    }
+    try{
+      for(const cand of orderHeifCandidates(images)){
+        if(!cand.w||!cand.h)continue;
+        try{
+          const full=document.createElement("canvas");
+          full.width=cand.w;full.height=cand.h;
+          const ctx=full.getContext("2d");
+          const imgData=ctx.createImageData(cand.w,cand.h);
+          await withTimeout(new Promise((resolve,reject)=>{
+            cand.image.display(imgData,data=>{ /* rotation is applied by libheif */
+              if(data)resolve(data);else reject(new Error("HEIC decode failed"));
+            });
+          }),45000,"heic");
+          ctx.putImageData(imgData,0,0);
+          const scale=Math.min(1,maxDim/Math.max(cand.w,cand.h));
+          if(scale>=1)return full;
+          const canvas=document.createElement("canvas");
+          canvas.width=Math.max(1,Math.round(cand.w*scale));
+          canvas.height=Math.max(1,Math.round(cand.h*scale));
+          canvas.getContext("2d").drawImage(full,0,0,canvas.width,canvas.height);
+          return canvas;
+        }catch(e){lastError=e;} /* this candidate failed — try the next */
+      }
+    }finally{
+      images.forEach(im=>{if(im&&im.free)try{im.free();}catch(e){}});
+    }
+    break; /* a list decoded but no candidate displayed — don't re-decode */
+  }
+  const err=lastError instanceof Error?lastError:new Error("HEIC decode failed");
+  err.formatLabel=await blobFormatLabel(blob);
+  throw err;
+}
+/* Honest preview-failure note with the detected variant, e.g.
+   "Couldn't decode HEIF (msf1) — the original is fine." The app can
+   read HEIC now, so never blame the browser for a variant failure. */
+async function previewFailureNote(item){
+  if(item.isVideo)return "No poster frame could be made in this browser.";
+  const label=item.file?await blobFormatLabel(item.file):"";
+  if(label&&/^(HEIF|AVIF|ftyp)\b/.test(label))
+    return "Couldn't decode "+label+" — the original is fine.";
+  if(item.isHeic)return "Couldn't decode this HEIC variant — the original is fine.";
+  return "No preview could be made in this browser.";
+}
+/* Enrolment skip reason, same honesty: name the detected variant
+   ("HEIF (msf1) — couldn't decode; a JPEG copy will work") instead of
+   claiming the browser can't read HEIC — the app can, this file
+   couldn't be decoded. Non-HEIF files show their detected format. */
+async function enrolSkipMessage(file,e){
+  const label=(e&&e.formatLabel)||await blobFormatLabel(file);
+  if(/^(HEIF|AVIF|ftyp)\b/.test(label))
+    return label+" — couldn't decode; a JPEG copy will work";
+  if(label)return label+" — couldn't read it; try a JPEG copy";
+  const heic=/\.(heic|heif|heics|hif|avif)$/i.test(file.name||"")||
+    /heic|heif|avif/i.test(file.type||"")||await isHeifBlob(file);
+  return heic?"HEIC — couldn't decode; a JPEG copy will work"
+    :"this browser couldn't read it — try a JPEG copy";
 }
 /* HEIF fallback needs the original bytes, so callers pass the File/Blob
    (enrolment, previews, face detection, descriptors, ref thumbs all do).
@@ -6223,7 +6370,7 @@ async function imageToCanvas(source,maxDim){
       await img.decode(); /* throws for HEIC where the browser can't decode it */
     }catch(nativeError){
       if(url&&typeof source!=="string")URL.revokeObjectURL(url);
-      if(source instanceof Blob&&await isHeifBlob(source))
+      if(source instanceof Blob&&await shouldTryHeicDecoder(source))
         return heicToCanvas(source,maxDim);
       throw nativeError;
     }
@@ -7723,9 +7870,12 @@ async function enrolFiles(boy,fileList,mode){
   let added=0,usedPicker=false,stopped=false;
   for(let i=0;i<files.length;i++){
     const file=files[i];
-    headline=(await isHeifBlob(file))
-      ?"Decoding HEIC photo "+(i+1)+" of "+files.length+" for "+boy+"…"
-      :"Checking photo "+(i+1)+" of "+files.length+" for "+boy+"…";
+    const heif=await heifInfo(file);
+    headline=(heif&&heif.family==="AVIF")
+      ?"Decoding AVIF photo "+(i+1)+" of "+files.length+" for "+boy+"…"
+      :(heif&&heif.family)||/\.(heic|heif|heics|hif)$/i.test(file.name)
+        ?"Decoding HEIC photo "+(i+1)+" of "+files.length+" for "+boy+"…"
+        :"Checking photo "+(i+1)+" of "+files.length+" for "+boy+"…";
     renderProgress();
     try{
       const foundRaw=await detectFacesIn(file);
@@ -7780,11 +7930,7 @@ async function enrolFiles(boy,fileList,mode){
         }
       }
     }catch(e){
-      const heic=/heic|heif/i.test(file.name)||/heic|heif/i.test(file.type||"")||
-        await isHeifBlob(file);
-      results.push({name:file.name,ok:false,msg:heic
-        ?"this browser can't read HEIC photos — a JPEG copy of it will work"
-        :"this browser couldn't read it — try a JPEG copy"});
+      results.push({name:file.name,ok:false,msg:await enrolSkipMessage(file,e)});
     }
     /* Save + show after every photo, so an interruption never loses the lot
        and the count/thumbnail appear as soon as each photo lands. */
@@ -7814,7 +7960,7 @@ function monthLabel(key){
   const [y,m]=key.split("-").map(Number);
   return new Date(y,m-1,1).toLocaleDateString(undefined,{month:"long",year:"numeric"});
 }
-function isHeicRow(r){return /\.hei[cf]$/i.test(r.name||"")||/heic|heif/i.test(r.type||"");}
+function isHeicRow(r){return /\.(heic|heif|heics|hif)$/i.test(r.name||"")||/heic|heif/i.test(r.type||"");}
 function isVideoRow(r){return (r.type||"").startsWith("video/")||/\.(mov|mp4|m4v|webm|3gp)$/i.test(r.name||"");}
 function shortPlaceholderReason(r){
   if(isHeicRow(r))return "HEIC — add again for a preview";
