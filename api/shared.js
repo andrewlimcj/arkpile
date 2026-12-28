@@ -179,7 +179,7 @@
         else localOnly.push(hash);
       }
     } catch (e) {}
-    const withFile = localOnly.filter(h =>
+    const withFile = localOnly.filter(h => !bgQueuedHashes.has(h) &&
       state.items.some(x => x.hash === h && x.file));
     return { shared, localOnly, withFile,
       total: shared + localOnly.length };
@@ -525,7 +525,7 @@
     if (!("serviceWorker" in navigator)) return;
     try {
       swReg = await navigator.serviceWorker.register(
-        "/sw.js?v=2026-12-28-upload-proxy1",
+        "/sw.js?v=2026-12-28-bgstall1",
         { scope: "/", updateViaCache: "none" });
       swReg.update().catch(() => {});
       let swReloaded = false;
@@ -538,14 +538,20 @@
       navigator.serviceWorker.addEventListener("message", e => {
         const m = e.data || {};
         if (m.type === "arkpile-bg-success") {
+          bgQueuedHashes.clear(); bgActiveId = null;
           clearTask("upload");
           banner("Background upload complete ✓", 4000);
           pull(false).catch(() => {});
         } else if (m.type === "arkpile-bg-fail" || m.type === "arkpile-bg-abort") {
           // No re-upload if bytes landed: staging reconcile decides.
+          if (bgStallFallback) return; // watchdog already fell back foreground
+          bgQueuedHashes.clear(); bgActiveId = null;
           reconciled = false; reconcileOrphans().catch(() => {});
-          failTask("upload", "Background upload paused — open ArkPile to retry",
-            () => uploadNewItems().catch(() => {}), "Retry");
+          const reason = m.reason || m.failureReason || "";
+          failTask("upload", "Background upload paused" +
+            (reason ? " (" + reason + ")" : "") + " — open ArkPile to retry",
+            () => uploadNewItems().catch(() => {}), "Retry",
+            "bg-fail:" + (m.id || "") + ":" + reason);
         }
       });
       // Reattach progress to a batch queued in a previous session.
@@ -554,7 +560,7 @@
         for (const id of ids) {
           if (!String(id).startsWith("arkpile-")) continue;
           const reg = await swReg.backgroundFetch.get(id).catch(() => null);
-          if (reg) watchBgRegistration(reg, 0);
+          if (reg && !bgActiveId) { bgActiveId = id; watchBgRegistration(reg, 0); }
         }
       }
       const pending = await bgIdbAll();
@@ -570,9 +576,23 @@
     }));
   }
   let bgPeakPct = 0;
-  function watchBgRegistration(reg, totalBytes) {
+  const bgQueuedHashes = new Set(); // hashes owned by a live BG batch
+  let bgActiveId = null, bgStallFallback = false, bgStalledSession = false;
+  const bgToasted = new Set();
+  function watchBgRegistration(reg, totalBytes, jobs, onStall) {
     bgPeakPct = 0;
+    let settled = false, visibleMs = 0, lastTick = Date.now();
     const update = () => {
+      if (settled) return;
+      if (reg.result === "failure" || reg.failureReason) {
+        settled = true;
+        failTask("upload", "Background upload paused (" +
+          (reg.failureReason || "failure") + ") — open ArkPile to retry",
+          () => uploadNewItems().catch(() => {}), "Retry",
+          "bg-fail:" + reg.id + ":" + (reg.failureReason || ""));
+        return;
+      }
+      if (reg.result === "success") { settled = true; return; }
       const total = reg.uploadTotal || totalBytes || 1;
       const pct = Math.min(100, Math.round((reg.uploaded || 0) / total * 100));
       bgPeakPct = Math.max(bgPeakPct, pct);   // monotonic, no flicker
@@ -581,9 +601,29 @@
     };
     if (reg.addEventListener) reg.addEventListener("progress", update);
     update();
+    // Stall watchdog: BG accepted but uploaded stays 0 while page is
+    // open (metered pause, permission, Chrome quirk) -> abort and
+    // fall back to foreground instead of flickering at 0% forever.
+    if (jobs && jobs.length && onStall) {
+      const timer = setInterval(() => {
+        const now = Date.now();
+        if (!document.hidden) visibleMs += now - lastTick;
+        lastTick = now;
+        if (settled || reg.result) { clearInterval(timer); return; }
+        if ((reg.uploaded || 0) > 0) { clearInterval(timer); return; }
+        if (visibleMs >= 15000) {
+          settled = true; clearInterval(timer);
+          bgStallFallback = true; bgStalledSession = true;
+          bgQueuedHashes.clear(); bgActiveId = null;
+          Promise.resolve(reg.abort && reg.abort()).catch(() => {});
+          banner("Background upload stalled — uploading here instead; keep ArkPile open", 6000);
+          onStall(jobs);
+        }
+      }, 1000);
+    }
   }
-  async function queueBackgroundUpload(jobs) {
-    if (!swReg || !swReg.backgroundFetch) return false;
+  async function queueBackgroundUpload(jobs, onStall) {
+    if (!swReg || !swReg.backgroundFetch || bgActiveId || bgStalledSession) return false;
     if (!jobs.length || jobs.some(j => j.item.file.size > BG_PROXY_MAX)) return false;
     const bgId = "arkpile-" + Date.now().toString(36);
     const requests = [], records = [];
@@ -606,11 +646,17 @@
       reg = await swReg.backgroundFetch.fetch(bgId, requests, {
         title: "ArkPile: uploading " + jobs.length + " item" + (jobs.length === 1 ? "" : "s"),
         icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
-        downloadTotal: jobs.length * 256,
+        uploadTotal: totalBytes,
+        downloadTotal: jobs.length * 4096,
       });
     } catch (e) { return false; }   // caller falls back to foreground
-    watchBgRegistration(reg, totalBytes);
-    banner("Uploading in background — you can close ArkPile ✓", 5000);
+    bgActiveId = bgId; bgStallFallback = false;
+    jobs.forEach(j => bgQueuedHashes.add(j.item.hash));
+    watchBgRegistration(reg, totalBytes, jobs, onStall);
+    if (!bgToasted.has(bgId)) {
+      bgToasted.add(bgId);
+      banner("Uploading in background — you can close ArkPile ✓", 5000);
+    }
     return true;
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1040,7 +1086,7 @@
     }
   }
   async function uploadBatch() {
-    const mine = state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash));
+    const mine = state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash) && !bgQueuedHashes.has(x.hash));
     if (!mine.length) return;
     let existing = [], staging = {};
     try {
@@ -1081,10 +1127,15 @@
     // >95MB stays foreground multipart. Mixed batches do both.
     const bgJobs = jobs.filter(j => j.item.file.size <= BG_PROXY_MAX);
     const fgJobs = jobs.filter(j => j.item.file.size > BG_PROXY_MAX);
-    if (bgJobs.length && await queueBackgroundUpload(bgJobs).catch(() => false)) {
+    if (bgJobs.length && await queueBackgroundUpload(bgJobs,
+        () => uploadNewItems().catch(() => {})).catch(() => false)) {
       if (!fgJobs.length) { decorateSyncUI(); return; }
-      jobs.splice(0, jobs.length, ...fgJobs);
+      await uploadJobsForeground(fgJobs, recovered);
+      return;
     }
+    await uploadJobsForeground(jobs, recovered);
+  }
+  async function uploadJobsForeground(jobs, recovered) {
     let urls;
     try {
       urls = await presignBatch(jobs.flatMap(j => [
