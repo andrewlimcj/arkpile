@@ -128,9 +128,12 @@
   function reportError(label, err) {
     const msg = String((err && err.message) || err || "unknown").slice(0, 120);
     if (seenErrors.has(msg)) return; seenErrors.add(msg);
-    try { banner("ArkPile hit a snag (" + msg + ") — photos are safe; tap Retry or refresh", 9000); } catch (e) {}
-    try { failTask("upload", "Something went wrong — tap Retry",
-      () => uploadNewItems().catch(() => {}), "Retry", "err:" + msg); } catch (e) {}
+    /* Spurious passkey prompt errors with a valid session are not user
+       errors: never toast them when signed in / session known. */
+    if (/NotAllowed|passkey|credentials/i.test(msg) &&
+        (me || localStorage.getItem("arkpile_session_known"))) return;
+    /* Single error surface: banner only, no duplicate Retry status bar. */
+    try { banner("ArkPile hit a snag — photos are safe; refresh to retry", 9000); } catch (e) {}
   }
   window.addEventListener("error", e => reportError("error", e.error || e.message));
   window.addEventListener("unhandledrejection", e => reportError("rejection", e.reason));
