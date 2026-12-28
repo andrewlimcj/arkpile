@@ -1,15 +1,13 @@
-/* ArkPile service worker — legacy Background Fetch cleanup only.
-   Background Fetch uploads were retired 28 Dec 2026 (cross-origin
-   presigned PUT needs a CORS preflight Chrome Background Fetch
-   cannot do; per-item jobs triggered download prompts). No new
-   background fetches are queued. This worker only reconciles any
-   legacy fetch that landed. On success this
+/* ArkPile service worker — Background Fetch via same-origin proxy.
+   Presigned S3 PUT cannot run in Background Fetch (CORS preflight
+   unsupported); same-origin PUT /api/upload/:hash can, Worker streams
+   to S3. One background fetch per batch. On success this
    worker creates the catalog row via the API (session cookie included);
    if that fails, the pending record stays in IndexedDB and the page
    reconciles on next open (staging lookup, no re-upload).
    Face descriptors never pass through here. */
 "use strict";
-const SW_VERSION = "2026-12-28-bgfetch-retired1"; // no fetch handler: never caches app shell
+const SW_VERSION = "2026-12-28-upload-proxy1"; // no fetch handler: never caches app shell
 const DB_NAME = "arkpile-bg", STORE = "pending";
 function idb() {
   return new Promise((resolve, reject) => {

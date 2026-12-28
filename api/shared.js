@@ -489,25 +489,14 @@
     }
     return urls;
   }
-  /* ---------- Background Fetch: retired 28 Dec 2026 ----------
-     Real-device failure (Pixel, Chrome Android): Chrome prompted "wants to
-     download multiple files", uploads sat at 0%, then "paused".
-     Root causes, all structural:
-       1. One backgroundFetch.fetch() per item = multiple "downloads"
-          to Chrome (automatic-downloads permission prompt) and more
-          than Chrome's 5 active fetches per origin.
-       2. Cross-origin PUT always needs a CORS preflight, and Chrome
-          Background Fetch does not support preflight requests — a
-          presigned S3 PUT can never run through it. Hence 0%.
-       3. download-total of zero aborts on any response body.
-       4. Per-registration progress/fail overwrote one status task,
-          flickering between "background 0%" and "paused — Retry".
-     Uploads therefore run in the foreground queue (parallel +
-     multipart + pause/resume on visibility) with an honest
-     "keep ArkPile open" label. The service worker stays only to
-     abort stale background fetches queued by the old build and to
-     reconcile any that did land. Never queue new background fetches:
-     that is what produced the download prompt. */
+  /* ---------- Background Fetch via same-origin proxy ----------
+     Presigned S3 PUT cannot run in Background Fetch (CORS preflight
+     unsupported). Same-origin PUT /api/upload/:hash can: Worker
+     streams to S3. ONE backgroundFetch.fetch() per batch (per-item
+     jobs caused download prompts / 5-fetch limit). Proxy cap 95MB
+     (Cloudflare 100MB request cap); larger files foreground multipart.
+     Only claim "you can close ArkPile" after the OS accepts queue. */
+  const BG_PROXY_MAX = 95 * 1024 * 1024;
   let swReg = null, bgReady = null;
   function bgIdb() {
     return new Promise((resolve, reject) => {
@@ -536,7 +525,7 @@
     if (!("serviceWorker" in navigator)) return;
     try {
       swReg = await navigator.serviceWorker.register(
-        "/sw.js?v=2026-12-28-bgfetch-retired1",
+        "/sw.js?v=2026-12-28-upload-proxy1",
         { scope: "/", updateViaCache: "none" });
       swReg.update().catch(() => {});
       let swReloaded = false;
@@ -549,27 +538,80 @@
       navigator.serviceWorker.addEventListener("message", e => {
         const m = e.data || {};
         if (m.type === "arkpile-bg-success") {
-          // A legacy background fetch actually landed: refresh counts.
+          clearTask("upload");
+          banner("Background upload complete ✓", 4000);
           pull(false).catch(() => {});
+        } else if (m.type === "arkpile-bg-fail" || m.type === "arkpile-bg-abort") {
+          // No re-upload if bytes landed: staging reconcile decides.
+          reconciled = false; reconcileOrphans().catch(() => {});
+          failTask("upload", "Background upload paused — open ArkPile to retry",
+            () => uploadNewItems().catch(() => {}), "Retry");
         }
-        // Legacy fail/abort: no toast, no failed task, no flicker.
-        // The foreground queue (uploadNewItems on load/Add) owns
-        // these items now; the local-only prompt covers lost handles.
       });
-      // Abort stale background fetches from the old build so Chrome
-      // stops showing download UI / permission prompts for them.
+      // Reattach progress to a batch queued in a previous session.
       if (swReg.backgroundFetch) {
         const ids = await swReg.backgroundFetch.getIds().catch(() => []);
         for (const id of ids) {
           if (!String(id).startsWith("arkpile-")) continue;
           const reg = await swReg.backgroundFetch.get(id).catch(() => null);
-          if (reg) await reg.abort().catch(() => {});
+          if (reg) watchBgRegistration(reg, 0);
         }
       }
       const pending = await bgIdbAll();
-      if (pending.some(r => r.state === "uploaded-pending-row"))
-        reconcileOrphans();
+      if (pending.length) { reconciled = false; reconcileOrphans(); }
     } catch (e) { swReg = null; /* foreground queue remains */ }
+  }
+
+  function bgIdbPut(record) {
+    return bgIdb().then(db => new Promise((resolve, reject) => {
+      const tx = db.transaction("pending", "readwrite");
+      tx.objectStore("pending").put(record);
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+    }));
+  }
+  let bgPeakPct = 0;
+  function watchBgRegistration(reg, totalBytes) {
+    bgPeakPct = 0;
+    const update = () => {
+      const total = reg.uploadTotal || totalBytes || 1;
+      const pct = Math.min(100, Math.round((reg.uploaded || 0) / total * 100));
+      bgPeakPct = Math.max(bgPeakPct, pct);   // monotonic, no flicker
+      setTask("upload", "Uploading in background · " + bgPeakPct +
+        "% — you can close ArkPile", bgPeakPct);
+    };
+    if (reg.addEventListener) reg.addEventListener("progress", update);
+    update();
+  }
+  async function queueBackgroundUpload(jobs) {
+    if (!swReg || !swReg.backgroundFetch) return false;
+    if (!jobs.length || jobs.some(j => j.item.file.size > BG_PROXY_MAX)) return false;
+    const bgId = "arkpile-" + Date.now().toString(36);
+    const requests = [], records = [];
+    for (const job of jobs) {
+      const entry = catalogEntryFor(job.item);
+      delete entry.desc; delete entry.descriptor; delete entry.descriptors;
+      rememberPending(job.item.hash, job.stagingKey, entry);
+      records.push({ hash: job.item.hash, bgId, entry,
+        stagingKey: job.stagingKey, previewKey: "", state: "queued" });
+      requests.push(new Request(
+        "/api/upload/" + job.item.hash + "?name=" +
+          encodeURIComponent(job.stagingKey.split("/").pop()),
+        { method: "PUT", body: job.item.file, credentials: "include",
+          headers: { "Content-Type": job.item.file.type || "application/octet-stream" } }));
+    }
+    for (const r of records) await bgIdbPut(r);
+    const totalBytes = jobs.reduce((a, j) => a + j.item.file.size, 0);
+    let reg;
+    try {
+      reg = await swReg.backgroundFetch.fetch(bgId, requests, {
+        title: "ArkPile: uploading " + jobs.length + " item" + (jobs.length === 1 ? "" : "s"),
+        icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+        downloadTotal: jobs.length * 256,
+      });
+    } catch (e) { return false; }   // caller falls back to foreground
+    watchBgRegistration(reg, totalBytes);
+    banner("Uploading in background — you can close ArkPile ✓", 5000);
+    return true;
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   async function withRetry(fn, tries = 3) {
@@ -1035,8 +1077,14 @@
       return { item, stagingKey: "staging/" + item.hash + "/" + safeName,
         previewKey: "previews/" + item.hash + ".jpg", loaded: 0 };
     });
-    // Foreground queue only (see Background Fetch retirement note):
-    // parallel + multipart, pauses when hidden, resumes on return.
+    // Background Fetch via same-origin proxy for eligible jobs;
+    // >95MB stays foreground multipart. Mixed batches do both.
+    const bgJobs = jobs.filter(j => j.item.file.size <= BG_PROXY_MAX);
+    const fgJobs = jobs.filter(j => j.item.file.size > BG_PROXY_MAX);
+    if (bgJobs.length && await queueBackgroundUpload(bgJobs).catch(() => false)) {
+      if (!fgJobs.length) { decorateSyncUI(); return; }
+      jobs.splice(0, jobs.length, ...fgJobs);
+    }
     let urls;
     try {
       urls = await presignBatch(jobs.flatMap(j => [

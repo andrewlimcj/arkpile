@@ -2,14 +2,16 @@
 // One origin: this Worker serves the ArkPile app (proxied from the
 // published GitHub Pages build, CSP widened only for S3 + model host,
 // shared-mode script injected), the JSON API, passkey auth, and
-// presigned S3 URLs. Photo bytes go phone <-> S3 directly.
+// presigned S3 URLs. Photo bytes normally go phone <-> S3 directly;
+// same-origin /api/upload proxy exists for Android Background Fetch
+// (which cannot do CORS preflight to presigned S3).
 // Face descriptors never reach this Worker: only tags, box
 // coordinates/labels, and reference-photo keys sync.
 const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-bgfetch-retired1";
+const APP_VERSION = "2026-12-28-upload-proxy1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -120,6 +122,46 @@ async function stagingKeyFor(env, hash) {
     const m = xml.match(/<Key>([^<]+)<\/Key>/);
     return m ? m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">") : "";
   } catch (e) { return ""; }
+}
+
+/* Same-origin upload proxy: streams body to S3, UNSIGNED-PAYLOAD,
+   no whole-file buffering. Cloudflare request-body cap is 100MB on
+   Free/Pro, so proxy cap 95MB; larger uses foreground multipart. */
+const UPLOAD_EXTS = new Set(["jpg","jpeg","png","gif","webp","heic","heif","avif","mp4","mov","m4v","webm","3gp"]);
+const UPLOAD_MAX = 95 * 1024 * 1024;
+async function proxyUpload(env, req, hash, url) {
+  const kind = url.searchParams.get("kind") || "original";
+  const len = Number(req.headers.get("Content-Length") || 0);
+  const ctype = (req.headers.get("Content-Type") || "application/octet-stream").split(";")[0].trim();
+  if (!/^(image|video)\//.test(ctype) && ctype !== "application/octet-stream")
+    return err("bad content type", 415);
+  let key, cap = UPLOAD_MAX;
+  if (kind === "preview") { key = `previews/${hash}.jpg`; cap = 5 * 1024 * 1024; }
+  else if (kind === "original") {
+    const name = String(url.searchParams.get("name") || (hash + ".jpg"))
+      .replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
+    const ext = (name.split(".").pop() || "").toLowerCase();
+    if (!UPLOAD_EXTS.has(ext)) return err("bad file type", 415);
+    key = `staging/${hash}/${name}`;
+  } else return err("bad kind");
+  if (!len || len > cap) return err("bad size", 413);
+  if (!req.body) return err("no body");
+  const now = new Date(), amz = now.toISOString().replace(/[:-]|\.\d{3}/g, ""), date = amz.slice(0, 8);
+  const scope = `${date}/${REGION}/s3/aws4_request`;
+  const canonPath = "/" + key.split("/").map(encodeURIComponent).join("/");
+  const canon = `PUT\n${canonPath}\n\nhost:${S3_HOST}\nx-amz-content-sha256:UNSIGNED-PAYLOAD\nx-amz-date:${amz}\n\nhost;x-amz-content-sha256;x-amz-date\nUNSIGNED-PAYLOAD`;
+  const sts = `AWS4-HMAC-SHA256\n${amz}\n${scope}\n${await sha256hex(canon)}`;
+  const sig = hex(await hmac(await signingKey(env, date), sts));
+  const r = await fetch(`https://${S3_HOST}${canonPath}`, {
+    method: "PUT", body: req.body,
+    headers: {
+      "Content-Type": ctype, "Content-Length": String(len),
+      "x-amz-date": amz, "x-amz-content-sha256": "UNSIGNED-PAYLOAD",
+      Authorization: `AWS4-HMAC-SHA256 Credential=${env.AWS_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}`,
+    },
+  });
+  if (!r.ok) return err("s3 upload " + r.status, 502);
+  return json({ ok: true, key, size: len });
 }
 const KEY_RE = /^(staging|previews|face-references|rejects|manifest|archive)\/[A-Za-z0-9._\-/]+$/;
 const HASH_RE = /^[a-f0-9]{64}$/;
@@ -410,7 +452,8 @@ export default {
       if (!path.startsWith("/api/")) return err("not found", 404);
 
       const origin = u.origin, rpId = u.hostname;
-      const body = req.method === "POST" || req.method === "PUT"
+      const isUpload = /^\/api\/upload\/[a-f0-9]{64}$/.test(path) && req.method === "PUT";
+      const body = !isUpload && (req.method === "POST" || req.method === "PUT")
         ? await req.json().catch(() => ({})) : {};
 
       /* ----- auth: register (invite or signed-in add-device) ----- */
@@ -554,6 +597,9 @@ export default {
       if (!user) return err("unauthorized", 401);
 
       if (path === "/api/me") return json({ user });
+      const uploadMatch = path.match(/^\/api\/upload\/([a-f0-9]{64})$/);
+      if (uploadMatch && req.method === "PUT")
+        return proxyUpload(env, req, uploadMatch[1], u);
       if (path === "/api/bootstrap") {
         const [people, items, memories, refs, activity] = await Promise.all([
           env.DB.prepare("SELECT name,birthdate FROM people ORDER BY sort_order").all(),
