@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-bgtoken1";
+const APP_VERSION = "2026-12-28-bootsplash1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -414,10 +414,11 @@ async function serveApp(req, env, ctx) {
   const hit = await cache.match(cacheKey);
   if (hit) html = await hit.text();
   if (!html) {
-    const r = await fetch(APP_SOURCE + "?v=" + APP_VERSION, { cf: { cacheTtl: 60, cacheEverything: true } });
+    const r = await fetch(APP_SOURCE + "?v=" + APP_VERSION, { cf: { cacheTtl: 60, cacheEverything: true }, signal: AbortSignal.timeout(8000) }).catch(() => null);
+    if (!r) return new Response("ArkPile is taking a while to load — check connection and reopen.", { status: 502, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     if (!r.ok) return new Response("ArkPile app source unavailable", { status: 502 });
     html = await r.text();
-    ctx.waitUntil(cache.put(cacheKey, new Response(html, { headers: { "Cache-Control": "max-age=60" } })));
+    ctx.waitUntil(cache.put(cacheKey, new Response(html, { headers: { "Cache-Control": "max-age=86400" } })));
   }
   const csp = [
     "default-src 'self'",
@@ -430,12 +431,21 @@ async function serveApp(req, env, ctx) {
     "worker-src 'self' blob:",
     "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self' data:",
   ].join("; ");
+  const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();"
+    + "setTimeout(function(){if(window.__arkpileBooted)return;"
+    + "var d=document.createElement('div');d.id='arkpile-boot-watchdog';"
+    + "d.setAttribute('style','position:fixed;inset:0;z-index:99999;background:#f7f2e7;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#3d3627;padding:24px;text-align:center');"
+    + "d.innerHTML='<div style=\"font-size:22px;font-weight:700\">ArkPile is taking a while\u2026</div>"
+    + "<div style=\"font-size:14.5px;color:#6b6250;max-width:320px\">Your photos are safe in the shared pile. Tap reload \u2014 if it keeps happening, clear only \u201cCached images and files\u201d in Chrome settings (never site data).</div>"
+    + "<button onclick=\"location.reload()\" style=\"border:0;border-radius:12px;background:#3e7c59;color:#fff;font:700 16px system-ui;padding:14px 28px\">Reload ArkPile</button>';"
+    + "(document.body||document.documentElement).appendChild(d);},5000);})();</" + "script>";
   html = html
     .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
       `<meta http-equiv="Content-Security-Policy" content="${csp}">`)
     .replace('const FACE_MODEL_URL="assets/face-model";', `const FACE_MODEL_URL="${MODEL_BASE}";`)
     .replace(/<link rel="manifest" href="[^"]*">/, '<link rel="manifest" href="/manifest.webmanifest">')
     .replace(/<link rel="apple-touch-icon" href="[^"]*">/, '<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
+    .replace("</head>", BOOT_WATCHDOG + "</head>")
     .replace("</body>", '<script src="/shared.js?v=' + APP_VERSION + '"></script></body>');
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }

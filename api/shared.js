@@ -4,6 +4,8 @@
    coordinates/labels, and reference-photo crops only. */
 (function () {
   "use strict";
+  window.__arkpileBooted = true;
+  { const w = document.getElementById("arkpile-boot-watchdog"); if (w) w.remove(); }
   const $s = sel => document.querySelector(sel);
   let me = null, applyingRemote = false, pollTimer = null;
   const pendingPush = new Map();       // hash -> {entry, timer}
@@ -65,11 +67,18 @@
   const fixCopy = () => { document.querySelectorAll("p,div,span").forEach(el => {
     if (el.children.length) return;
     if (el.textContent.includes("Everything happens on this device")) el.textContent = el.textContent.replace("Everything happens on this device.", "Face detection stays on this device; photos go to your shared family pile.");
-    if (el.textContent.trim() === "ON THIS DEVICE") { el.style.display = "none"; return; }
+    if (el.textContent.trim() === "ON THIS DEVICE") { if (el.style.display !== "none") el.style.display = "none"; return; }
     if (el.textContent.includes("Stored only on this device")) el.textContent = el.textContent.replace("Stored only on this device.", "Shared with your family pile.");
   }); };
-  new MutationObserver(() => { fixCopy(); scheduleDecorate(); })
-    .observe(document.documentElement, {childList:true, subtree:true});
+  /* Coalesced: fixCopy scans the DOM, so never run it per-mutation —
+     an unthrottled observer can peg the main thread and freeze paint
+     (stuck PWA splash). At most one scan per 400ms. */
+  let fixCopyTimer = null;
+  new MutationObserver(() => {
+    scheduleDecorate();
+    if (fixCopyTimer) return;
+    fixCopyTimer = setTimeout(() => { fixCopyTimer = null; try { fixCopy(); } catch (e) {} }, 400);
+  }).observe(document.documentElement, {childList:true, subtree:true});
 
   function banner(msg, ms) {
     let el = $s("#shared-banner");
@@ -266,6 +275,9 @@
       openAdd, "Re-add", "localonly:" + c.localOnly.length);
   }
   async function api(path, opts) {
+    opts = opts || {};
+    if (!opts.signal && typeof AbortSignal !== "undefined" && AbortSignal.timeout)
+      opts = { ...opts, signal: AbortSignal.timeout(20000) };
     const r = await fetch(path, { credentials: "same-origin", ...opts,
       headers: { "Content-Type": "application/json", ...(opts && opts.headers || {}) } });
     const data = await r.json().catch(() => ({}));
@@ -501,7 +513,7 @@
      from an older build (or one still at 0 uploaded on load) is stale:
      abort it and show the honest local-only state instead of
      resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-bgtoken1";
+  const BG_APP_VERSION = "2026-12-28-bootsplash1";
   const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
   const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
   function bgRegistrationIsStale(id, reg) {
@@ -537,15 +549,24 @@
   async function initServiceWorker() {
     if (!("serviceWorker" in navigator)) return;
     try {
-      swReg = await navigator.serviceWorker.register(
+      const hadController = !!navigator.serviceWorker.controller;
+      swReg = await bgTimeout(navigator.serviceWorker.register(
         "/sw.js?v=" + BG_APP_VERSION,
-        { scope: "/", updateViaCache: "none" });
+        { scope: "/", updateViaCache: "none" }), 5000);
+      if (!swReg) return; // registration hung: foreground queue remains
       swReg.update().catch(() => {});
       let swReloaded = false;
       navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (swReloaded || sessionStorage.getItem("arkpile_sw_reloaded")) return;
+        /* Reload once for a genuine update — never on first install,
+           never more than once per 10 minutes across sessions, so a
+           SW update can never loop the PWA splash screen. */
+        if (!hadController || swReloaded) return;
+        try {
+          const last = Number(localStorage.getItem("arkpile_sw_reloaded_at") || 0);
+          if (Date.now() - last < 10 * 60 * 1000) return;
+          localStorage.setItem("arkpile_sw_reloaded_at", String(Date.now()));
+        } catch (e) { return; }
         swReloaded = true;
-        sessionStorage.setItem("arkpile_sw_reloaded", "1");
         location.reload();
       });
       navigator.serviceWorker.addEventListener("message", e => {
@@ -577,7 +598,7 @@
             "bg-fail:" + (m.id || "") + ":" + reason);
         }
       });
-      await cleanupStaleBgRegistrations();
+      await bgTimeout(cleanupStaleBgRegistrations(), 4000); // never blocks boot
       const pending = await bgIdbAll();
       if (pending.length) { reconciled = false; reconcileOrphans(); }
     } catch (e) { swReg = null; /* foreground queue remains */ }
@@ -590,16 +611,16 @@
      reattaches its progress claim. */
   async function cleanupStaleBgRegistrations() {
     if (!swReg || !swReg.backgroundFetch) return 0;
-    const ids = await swReg.backgroundFetch.getIds().catch(() => []);
+    const ids = await bgTimeout(swReg.backgroundFetch.getIds().catch(() => []), 2000) || [];
     let cleaned = 0;
     for (const id of ids) {
       if (!String(id).startsWith("arkpile-")) continue;
-      const reg = await swReg.backgroundFetch.get(id).catch(() => null);
+      const reg = await bgTimeout(swReg.backgroundFetch.get(id).catch(() => null), 2000);
       if (!reg) continue;
       if (bgRegistrationIsStale(id, reg)) {
         staleBgIds.add(id); cleaned++;
         if (bgActiveId === id) bgActiveId = null;
-        try { await reg.abort(); } catch (e) {}
+        try { await bgTimeout(reg.abort(), 2000); } catch (e) {}
       } else if (!bgActiveId && reg.result !== "success") {
         bgActiveId = id; watchBgRegistration(reg, 0);
       }

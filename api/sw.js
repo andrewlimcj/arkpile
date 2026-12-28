@@ -7,7 +7,7 @@
    reconciles on next open (staging lookup, no re-upload).
    Face descriptors never pass through here. */
 "use strict";
-const SW_VERSION = "2026-12-28-bgtoken1"; // no fetch handler: never caches app shell
+const SW_VERSION = "2026-12-28-bootsplash1"; // no fetch handler: never caches app shell
 const DB_NAME = "arkpile-bg", STORE = "pending";
 function idb() {
   return new Promise((resolve, reject) => {
