@@ -191,6 +191,7 @@
      Library All counts the local catalog union; the shared pile may
      hold fewer (interrupted upload, lost file handles). Every count
      must explain itself: chip + Library line + tile badge + viewer. */
+  let serverTotal = null;
   function syncCounts() {
     let shared = 0; const localOnly = [];
     try {
@@ -201,8 +202,12 @@
     } catch (e) {}
     const withFile = localOnly.filter(h => !bgQueuedHashes.has(h) &&
       state.items.some(x => x.hash === h && x.file));
-    return { shared, localOnly, withFile,
-      total: shared + localOnly.length };
+    /* Authoritative: shared = server total (bootstrap/page), not stale
+       localStorage knownRemote intersection. Local-only = distinct
+       catalog hashes the server does not know. */
+    const sharedAuth = serverTotal != null ? serverTotal : shared;
+    return { shared: sharedAuth, localOnly, withFile,
+      total: sharedAuth + localOnly.length };
   }
   function syncCountLabel() {
     const c = syncCounts();
@@ -390,6 +395,8 @@
   }
   function friendly(e) {
     const m = String(e && e.message || e);
+    if (/handle_cross_request|promise was created by a request|NetworkError|Failed to fetch|Load failed/i.test(m))
+      return "Connection hiccup — tap Retry, your photos are safe.";
     if (/NotAllowed|not allowed|timed out|cancel/i.test(m)) return "Passkey prompt didn't complete. First time here? Tap \u201cFirst time? Use invite code\u201d and approve with Face ID / fingerprint. Make sure you're in Safari/Chrome, not an in-app browser.";
     if (/invite/i.test(m)) return "That invite code isn't valid (used or expired).";
     if (/unknown passkey/i.test(m)) return "No ArkPile passkey on this device yet — use an invite code.";
@@ -438,10 +445,17 @@
       state.catalog.set(item.hash, clean);
       if (item.preview_url) {
         const cur = state.previews.get(item.hash);
-        if (!cur || !cur.startsWith("blob:")) state.previews.set(item.hash, item.preview_url);
+        if (!cur || !cur.startsWith("blob:")) {
+          if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(item.hash, item.preview_url);
+          else state.previews.set(item.hash, item.preview_url);
+        }
       }
-      if (item.original_url && !state.videos.has(item.hash))
-        state.videos.set(item.hash, item.original_url);
+      /* Signed original URLs are strings only — keep out of state.videos
+         (boot diag/memory) until the viewer actually plays one. */
+      if (item.original_url) {
+        if (!window.__arkpileSharedOriginals) window.__arkpileSharedOriginals = new Map();
+        window.__arkpileSharedOriginals.set(item.hash, item.original_url);
+      }
       const local = state.items.find(x => x.hash === item.hash && !x.file);
       if (local) Object.assign(local, {
         people: clean.people, noPeople: clean.noPeople, fav: clean.fav, del: clean.del,
@@ -455,7 +469,7 @@
   async function pull(first) {
     if (first) setTask("sync", "Loading shared pile…");
     let data;
-    try { data = await api("/api/bootstrap?lite=1"); }
+    try { data = await api("/api/bootstrap?lite=1"); if (data.total != null) serverTotal = data.total; }
     catch (e) { if (first) failTask("sync", "Couldn't load shared pile (" + friendly(e).slice(0, 90) + ")",
       () => pull(true).catch(() => {})); throw e; }
     applyingRemote = true;
@@ -475,6 +489,7 @@
           seenItems.push(...page.items);
           loaded += page.items.length;
           if (page.total > 500) setTask("sync", "Loading shared pile… " + loaded + " of " + page.total);
+          if (page.total != null) serverTotal = page.total;
           if (page.watermark) syncWatermark = page.watermark;
           if (!page.next_cursor) break;
           cursor = page.next_cursor;
@@ -486,7 +501,8 @@
           const page = await api("/api/items/page?limit=500&since=" + encodeURIComponent(since));
           changed += mergeItems(page.items);
           seenItems.push(...page.items);
-          if (!page.next_cursor) { if (page.watermark) syncWatermark = page.watermark; break; }
+          if (!page.next_cursor) { if (page.total != null) serverTotal = page.total;
+          if (page.watermark) syncWatermark = page.watermark; break; }
           since = page.next_cursor;
         }
       }
@@ -509,14 +525,19 @@
          defer to idle so boot paints and settles first. */
       const heavy = () => {
         window.__arkpileBootStage = "post-sync-heavy";
-        beacon("backfill-start", "seen=" + seenItems.length, !!first);
-        backfillPreviews(seenItems).catch(() => {});
-        repairBlackVideoPreviews(seenItems).catch(() => {});
+        const needBackfill = seenItems.some(it => it && it.staging_key && !it.preview_key);
+        if (needBackfill) {
+          beacon("backfill-start", "seen=" + seenItems.length, !!first);
+          backfillPreviews(seenItems).catch(() => {});
+          repairBlackVideoPreviews(seenItems).catch(() => {});
+        }
         handleLocalOnly();
       };
-      if (first && window.requestIdleCallback) requestIdleCallback(heavy, { timeout: 4000 });
-      else if (first) setTimeout(heavy, 1500);
-      else heavy();
+      /* Poll with no changes: no heavy work, no render, no backfill scan. */
+      if (first || changed) {
+        if (window.requestIdleCallback) requestIdleCallback(heavy, { timeout: 4000 });
+        else setTimeout(heavy, 1500);
+      }
       return data;
     } finally { applyingRemote = false; }
   }
@@ -638,7 +659,7 @@
      from an older build (or one still at 0 uploaded on load) is stale:
      abort it and show the honest local-only state instead of
      resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-postsync1";
+  const BG_APP_VERSION = "2026-12-28-memfix1";
   const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
   const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
   function bgRegistrationIsStale(id, reg) {
@@ -972,6 +993,7 @@
      decode the staging original on this device (HEIC included). */
   let backfillRunning = false, backfillQueued = null;
   const previewAttempted = new Map();  // hash -> last failed attempt ts
+  const previewFailCount = new Map();
   function isVideoItem(item) {
     return /^video\//.test(item.type || "") ||
       /\.(mov|mp4|m4v|webm|3gp)$/i.test(item.name || "");
@@ -1076,7 +1098,7 @@
             await api("/api/items/" + item.hash + "/preview", { method: "POST",
               body: JSON.stringify({ preview_key: "previews/" + item.hash + ".jpg" }) });
             if (typeof storePreview === "function") storePreview(item.hash, poster).catch(() => {});
-            else state.previews.set(item.hash, URL.createObjectURL(poster));
+            else if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(item.hash, URL.createObjectURL(poster));
             blackChecked.add(item.hash);
             repaired++;
           } catch (e) { /* retry next pull; not marked checked */ }
@@ -1189,12 +1211,21 @@
             previewDone.add(item.hash);
             previewAttempted.delete(item.hash);
             if (typeof storePreview === "function") storePreview(item.hash, blob).catch(() => {});
-            else state.previews.set(item.hash, URL.createObjectURL(blob));
+            else if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(item.hash, URL.createObjectURL(blob));
             done++;
           } catch (e) {
+            if (document.hidden || /paused/i.test(String(e && e.message || e))) {
+              beacon("preview-paused", item.hash.slice(0, 8), true);
+              continue;
+            }
             failed++;
             if (!firstError) firstError = friendly(e).slice(0, 90);
+            beacon("preview-fail", item.hash.slice(0, 8) + " " +
+              String(e && e.message || e).slice(0, 120), true);
             previewAttempted.set(item.hash, Date.now());
+            const fails = (previewFailCount.get(item.hash) || 0) + 1;
+            previewFailCount.set(item.hash, fails);
+            if (fails >= 2) previewDone.add(item.hash); /* stop Retry loops */
           } finally {
             previewInFlight.delete(item.hash);
             settled++;
@@ -1207,7 +1238,7 @@
       if (failed) failTask("previews",
         "Previews: " + done + " added, " + failed + " failed" +
           (firstError ? " (" + firstError + ")" : ""),
-        () => { previewAttempted.clear(); pull(false).catch(() => {}); });
+        () => { pull(false).catch(() => {}); });
       else clearTask("previews");
       banner(failed
         ? "Previews added for " + done + " photo" + (done === 1 ? "" : "s") + " ✓ — " +
@@ -1860,6 +1891,16 @@
     catch (e) { beacon("boot-sync-fail", friendly(e), true); banner("Couldn't load shared pile — " + friendly(e), 5000); }
     clearInterval(pollTimer);
     pollTimer = setInterval(() => { if (!document.hidden) pull(false).catch(() => {}); }, 30000);
+    if (!window.__arkpileHeartbeat) {
+      window.__arkpileHeartbeat = setInterval(() => {
+        const m = performance && performance.memory;
+        beacon("heartbeat", "catalog=" + state.catalog.size +
+          " previews=" + state.previews.size + " videos=" + state.videos.size +
+          " tiles=" + document.querySelectorAll(".lib-grid .tile").length +
+          (m ? " heapMB=" + Math.round(m.usedJSHeapSize / 1048576) +
+               "/" + Math.round(m.jsHeapSizeLimit / 1048576) : " heap=n/a"), true);
+      }, 60000);
+    }
     document.addEventListener("visibilitychange", () => {
       if (!pageVisible()) pauseInFlightUploads();
       else { resumeUploads(); pull(false).catch(() => {}); }

@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/" + (process.env.ARKPILE_D1_DATABASE_ID || "<your-d1-database-id>") + "/query", JSON.stringify({ sql })],
+    "/d1/database/__D1_DATABASE_ID__/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -549,9 +549,9 @@ async function main() {
     for (const m of [/__arkpileBeacon/, /watchdog-shown/, /unhandledrejection/, /errBeacon/])
       assert(m.test(worker), "worker missing " + m);
     const bundle = readFileSync(join(homedir(), "workspace/github-pages/arkpile/index.html"), "utf8");
-    for (const m of [/bootBeacon\("previews-chunk"/, /bootBeacon\("videos-done"/,
+    for (const m of [/storedPreviews/, /bootBeacon\("videos-done"/,
       /bootBeacon\("refs-done"/, /MAX_BOOT_PREVIEW_URLS=240/, /MAX_BOOT_VIDEO_URLS=120/,
-      /libShown\|\|150/, /decoding="async"/])
+      /libShown\|\|60/, /decoding="async"/])
       assert(m.test(bundle), "bundle missing " + m);
     assert(!/\+\+n%50===0\)\{try\{renderLibrary/.test(bundle),
       "periodic full re-render during preview load still present");
@@ -682,7 +682,7 @@ async function main() {
       assert(tilesOk, `only ${tiles} tiles after 15-file batch`);
       return `15 mixed files added, ${tiles} library tiles, visibility toggle survived`;
     });
-    await test("cold boot with seeded 144-item catalog + previews/videos", async () => {
+    await test("cold boot seeded 157 catalog/165 previews/25 videos, blob caps", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);
       await chrome.evaluate(`new Promise((res,rej)=>{
@@ -690,11 +690,11 @@ async function main() {
         req.onsuccess=()=>{const db=req.result;
           const tx=db.transaction(["catalog","previews","videos"],"readwrite");
           const blob=new Blob([new Uint8Array(500000)],{type:"image/jpeg"});
-          for(let i=0;i<144;i++){const h=String(i).padStart(64,"0");
-            tx.objectStore("catalog").put({hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
+          for(let i=0;i<165;i++){const h=String(i).padStart(64,"0");
+            if(i<157)tx.objectStore("catalog").put({hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
               captured:"2026-12-01T00:00:00Z",people:[],faceBoxes:[]});
             tx.objectStore("previews").put({hash:h,blob,size:blob.size});
-            if(i<12)tx.objectStore("videos").put({hash:h,blob:new Blob([new Uint8Array(5000000)],{type:"video/mp4"}),size:5000000});
+            if(i<25)tx.objectStore("videos").put({hash:h,blob:new Blob([new Uint8Array(5000000)],{type:"video/mp4"}),size:5000000});
           }
           tx.oncomplete=()=>res(1);tx.onerror=()=>rej(tx.error);};
         req.onerror=()=>rej(req.error);})`);
@@ -713,7 +713,10 @@ async function main() {
       const blobImgs = await chrome.evaluate(
         "document.querySelectorAll('.lib-grid .tile img[src^=\"blob:\"]').length");
       assert(previewsLoaded, "chunked preview load produced only " + blobImgs + " blob imgs");
-      assert(tiles <= 150, "library window not bounded: " + tiles + " tiles");
+      assert(tiles <= 60, "library window not bounded: " + tiles + " tiles");
+      const caps = await chrome.evaluate("({previews:state.previews.size,videos:state.videos.size,storedP:state.storedPreviews.size,storedV:state.storedVideos.size})");
+      assert(caps.previews <= 60, "preview blob URLs not capped: " + caps.previews);
+      assert(caps.videos === 0, "video blobs loaded at boot: " + caps.videos);
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console/page errors during seeded boot: " + errs.join(" | ").slice(0, 300));
       const snag = await chrome.evaluate("/hit a snag|IDBCursor/.test(document.body.innerText)");
@@ -724,7 +727,7 @@ async function main() {
         const ok = await chrome.waitFor("!!window.__arkpileUiReady", 15000);
         assert(ok && Date.now() - t < 10000, "repeat cold boot " + i + " hung");
       }
-      return `144-item catalog cold boot uiReady in ${ms}ms (+2 repeats), ${tiles} tiles, ${blobImgs} blob previews, 0 errors`;
+      return `157/165/25 cold boot uiReady in ${ms}ms (+2 repeats), ${tiles} tiles, ${blobImgs} blob previews, 0 errors`;
     });
   } catch (e) {
     record("browser suite launch", false, e.message);
@@ -734,6 +737,15 @@ async function main() {
   }
 
   await cleanup();
+  await test("repeated bootstrap/page (no cross-request promise)", async () => {
+    for (let i = 0; i < 5; i++) {
+      const b = await api("/api/bootstrap?lite=1");
+      assert(b.status === 200 && b.body.total != null, "bootstrap " + i + " " + b.status);
+      const pg = await api("/api/items/page?limit=5");
+      assert(pg.status === 200, "page " + i + " " + pg.status);
+    }
+    return "5x bootstrap+page ok, total authoritative";
+  });
   await test("production clean after cleanup", async () => {
     const r = await api("/health");
     assert(r.body.items === baseline.items && r.body.users === baseline.users,

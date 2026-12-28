@@ -3057,7 +3057,7 @@ const state={
   addBusy:false, exportBusy:false, tagLock:false, catalogWarned:false,
   faceCache:new Map(), faceGroups:[], lastExport:null, enrolFor:null, enrolMode:"auto", fpSkip:null,
   previews:new Map(), previewSizes:new Map(), previewQueue:[], previewBusy:false,
-  videos:new Map(), videoSizes:new Map(), videoStorageOk:true, readdHash:"",
+  videos:new Map(), videoSizes:new Map(), storedVideos:new Set(), storedPreviews:new Set(), videoStorageOk:true, readdHash:"",
   previewDone:0, previewTotal:0, previewStorageOk:true, previewGeneration:0,
   libFilters:new Set(), viewerHashes:[], viewerIdx:-1, viewerReturnFocus:null,
   libraryBusy:false, libraryNotice:"", previewCancelled:new Set(),
@@ -3888,6 +3888,36 @@ async function idbLoadChunked(db,store,onRecord){
     await new Promise(r=>setTimeout(r,0)); /* yield between transactions */
   }
 }
+const MAX_PREVIEW_URLS=60;
+function setPreviewURL(hash,url){
+  const old=state.previews.get(hash);
+  if(old===url){state.previews.delete(hash);state.previews.set(hash,url);return;}
+  if(old)revokePreviewURL(old);
+  state.previews.delete(hash);state.previews.set(hash,url);
+  while(state.previews.size>MAX_PREVIEW_URLS){
+    const k=state.previews.keys().next().value;
+    revokePreviewURL(state.previews.get(k));state.previews.delete(k);
+  }
+}
+window.__arkpileSetPreviewURL=setPreviewURL;
+async function hydratePreview(hash){
+  if(!hash||state.previews.has(hash)||!state.storedPreviews.has(hash))return false;
+  try{const db=await openDB();const rec=await new Promise((res,rej)=>{
+    const rq=db.transaction("previews","readonly").objectStore("previews").get(hash);
+    rq.onsuccess=()=>res(rq.result);rq.onerror=()=>rej(rq.error);});
+    if(rec&&rec.blob){setPreviewURL(hash,URL.createObjectURL(rec.blob));return true;}
+  }catch(e){}
+  return false;
+}
+window.__arkpileHydratePreview=hydratePreview;
+async function hydratePreviewsFor(hashes){
+  const need=(hashes||[]).filter(x=>x&&!state.previews.has(x)&&state.storedPreviews.has(x)).slice(0,MAX_PREVIEW_URLS);
+  if(!need.length)return 0;let got=0;
+  for(const x of need){if(await hydratePreview(x))got++;}
+  if(got)try{renderLibrary();}catch(e){}
+  return got;
+}
+window.__arkpileHydratePreviewsFor=hydratePreviewsFor;
 async function loadPreviews(db){
   window.__arkpileBootStage="previews";bootBeacon("previews-start","");
   try{
@@ -3895,13 +3925,11 @@ async function loadPreviews(db){
     /* Cap boot blob URLs: each pins its blob; hundreds of MB of pinned
        previews + tile decode can OOM the renderer. Beyond the cap we
        record size only — tiles fall back to placeholder/shared preview. */
-    const MAX_BOOT_PREVIEW_URLS=240;
     await idbLoadChunked(db,"previews",r=>{
-      if(r&&r.hash&&r.blob&&!state.previews.has(r.hash)){
-        state.previewSizes.set(r.hash,r.size||r.blob.size||0);
-        bytes+=r.size||r.blob.size||0;n++;
-        if(n<=MAX_BOOT_PREVIEW_URLS)state.previews.set(r.hash,URL.createObjectURL(r.blob));
-        if(n%50===0)bootBeacon("previews-chunk","n="+n+" mb="+Math.round(bytes/1048576));
+      if(r&&r.hash&&(r.size||r.blob)){
+        state.previewSizes.set(r.hash,r.size||(r.blob?r.blob.size:0));
+        state.storedPreviews.add(r.hash);
+        bytes+=r.size||(r.blob?r.blob.size:0);n++;
       }
     });
     window.__arkpileBootStage="previews-done";
@@ -3909,8 +3937,7 @@ async function loadPreviews(db){
   }catch(e){state.previewStorageOk=false;bootBeacon("previews-fail",String(e&&e.message||e).slice(0,90));}
 }
 async function storePreview(hash,blob){
-  if(state.previews.has(hash))revokePreviewURL(state.previews.get(hash));
-  state.previews.set(hash,URL.createObjectURL(blob));
+  setPreviewURL(hash,URL.createObjectURL(blob));state.storedPreviews.add(hash);
   state.previewSizes.set(hash,blob.size);
   try{
     await idbTx("previews","readwrite",tx=>
@@ -3977,7 +4004,7 @@ function renderPreviewStatus(current){
   }else el.innerHTML="";
   const note=$("#preview-storage-note");
   if(note){
-    const n=state.previews.size;
+    const n=state.storedPreviews.size||state.previews.size;
     note.textContent=n
       ? n+" preview"+(n===1?"":"s")+" stored here · "+fmtSize(previewBytesTotal())
       : "No previews stored yet.";
@@ -3986,7 +4013,7 @@ function renderPreviewStatus(current){
   if(clearBtn&&!clearBtn.dataset.armed)clearBtn.disabled=!state.previews.size;
   const vNote=$("#video-storage-note");
   if(vNote){
-    const vn=state.videos.size;
+    const vn=state.storedVideos.size||state.videos.size;
     vNote.textContent=vn
       ? vn+" video cop"+(vn===1?"y":"ies")+" stored here · "+fmtSize(videoBytesTotal())
       : "No video copies stored yet (up to "+fmtSize(MAX_STORED_VIDEO_BYTES)+" per clip).";
@@ -4183,18 +4210,27 @@ async function loadVideos(db){
   window.__arkpileBootStage="videos";bootBeacon("videos-start","");
   try{
     let n=0,bytes=0;
-    const MAX_BOOT_VIDEO_URLS=120; /* blob URLs pin clip bytes; cap at boot */
     await idbLoadChunked(db,"videos",r=>{
-      if(r&&r.hash&&r.blob&&!state.videos.has(r.hash)){
-        state.videoSizes.set(r.hash,r.size||r.blob.size||0);
-        bytes+=r.size||r.blob.size||0;n++;
-        if(n<=MAX_BOOT_VIDEO_URLS)state.videos.set(r.hash,URL.createObjectURL(r.blob));
+      if(r&&r.hash&&(r.size||r.blob)){
+        state.videoSizes.set(r.hash,r.size||(r.blob?r.blob.size:0));
+        state.storedVideos.add(r.hash);
+        bytes+=r.size||(r.blob?r.blob.size:0);n++;
       }
     });
     bootBeacon("videos-done","n="+n+" mb="+Math.round(bytes/1048576));
   }catch(e){state.videoStorageOk=false;bootBeacon("videos-fail",String(e&&e.message||e).slice(0,90));}
   renderPreviewStatus(null);
 }
+async function hydrateVideo(hash){
+  if(!hash||state.videos.has(hash)||!state.storedVideos.has(hash))return state.videos.get(hash)||null;
+  try{const db=await openDB();const rec=await new Promise((res,rej)=>{
+    const rq=db.transaction("videos","readonly").objectStore("videos").get(hash);
+    rq.onsuccess=()=>res(rq.result);rq.onerror=()=>rej(rq.error);});
+    if(rec&&rec.blob){const u=URL.createObjectURL(rec.blob);state.videos.set(hash,u);return u;}
+  }catch(e){}
+  return null;
+}
+window.__arkpileHydrateVideo=hydrateVideo;
 async function storeVideoCopy(item){
   if(!item||!item.isVideo||!item.file||!item.hash)return "skip";
   if(state.videos.has(item.hash))return "stored";
@@ -4216,7 +4252,7 @@ async function storeVideoCopy(item){
       tx.objectStore("videos").put({hash:item.hash,blob:item.file,
         size:item.file.size,type:item.type||item.file.type||"",
         name:item.name,updated:new Date().toISOString()}));
-    state.videos.set(item.hash,URL.createObjectURL(item.file));
+    state.videos.set(item.hash,URL.createObjectURL(item.file));state.storedVideos.add(item.hash);
     state.videoSizes.set(item.hash,item.file.size);
     item.videoStoreNote="";
     renderPreviewStatus(null);
@@ -8746,7 +8782,7 @@ function renderLibrary(){
     return;
   }
   /* grouped by month, newest first (or oldest, per sort) */
-  const shown=filtered.slice(0,state.libShown||150); /* windowed render: DOM+decode bounded at 200k */
+  const shown=filtered.slice(0,state.libShown||60); /* windowed render: DOM+decode bounded at 200k */
   let html="",lastMonth=null;
   shown.forEach((r,i)=>{
     const mk=monthKey(r);
@@ -8761,9 +8797,10 @@ function renderLibrary(){
       '<div id="lib-more-sentinel" aria-hidden="true"></div>';
   $("#lib-list").innerHTML=html;
   bindLibTiles($("#lib-list"),filtered.map(r=>r.hash),null);
+  if(window.__arkpileHydratePreviewsFor){const _sh=shown.map(r=>r.hash);const _go=()=>window.__arkpileHydratePreviewsFor(_sh);if(window.requestIdleCallback)requestIdleCallback(_go,{timeout:2000});else setTimeout(_go,50);}
   const moreBtn=$("#btn-lib-more");
   if(moreBtn){
-    const grow=()=>{state.libShown=(state.libShown||150)+300;renderLibrary();};
+    const grow=()=>{state.libShown=(state.libShown||60)+60;renderLibrary();};
     moreBtn.addEventListener("click",grow);
     const sentinel=$("#lib-more-sentinel");
     if(sentinel&&"IntersectionObserver" in window){
@@ -10757,7 +10794,15 @@ function renderViewer(direction){
      copy kept on this device. Neither (added before copies were kept, too
      large to keep, or copies cleared) = poster + an honest re-add panel,
      never a silent black box. */
-  const playableSrc=isVideo?((batch&&batch.url)||state.videos.get(row.hash)||null):null;
+  const playableSrc=isVideo?((batch&&batch.url)||state.videos.get(row.hash)||(window.__arkpileSharedOriginals&&window.__arkpileSharedOriginals.get(row.hash))||null):null;
+  if(isVideo&&!playableSrc&&state.storedVideos.has(row.hash)&&state._hydratingVideo!==row.hash){
+    state._hydratingVideo=row.hash;
+    hydrateVideo(row.hash).then(u=>{state._hydratingVideo="";if(u&&viewerRow()&&viewerRow().hash===row.hash)renderViewer();});
+  }
+  if(!preview&&state.storedPreviews.has(row.hash)&&state._hydratingPreview!==row.hash){
+    state._hydratingPreview=row.hash;
+    hydratePreview(row.hash).then(ok=>{state._hydratingPreview="";if(ok&&viewerRow()&&viewerRow().hash===row.hash)renderViewer();});
+  }
   const readdPanel=isVideo&&!playableSrc
     ?'<div class="video-readd"><b>▶ Clip not stored here</b>'+
       '<p>'+((row.size||0)>MAX_STORED_VIDEO_BYTES

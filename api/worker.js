@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-postsync1";
+const APP_VERSION = "2026-12-28-memfix1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -336,17 +336,18 @@ async function event(env, hash, actor, action, detail) {
 }
 
 /* Scale indexes (200k+ items): created once per isolate, IF NOT EXISTS. */
-let indexesReady=null;
-function ensureIndexes(env){
-  if(!indexesReady)indexesReady=(async()=>{
-    for(const sql of [
-      "CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at)",
-      "CREATE INDEX IF NOT EXISTS idx_items_captured ON items(captured_at,hash)",
-      "CREATE INDEX IF NOT EXISTS idx_item_people_person ON item_people(person,removed_at)",
-      "CREATE INDEX IF NOT EXISTS idx_items_filename ON items(filename)",
-    ]){try{await env.DB.prepare(sql).run();}catch(e){}}
-  })();
-  return indexesReady;
+/* No cross-request promise caching: Workers forbids resolving a
+   promise created by an ended request (handle_cross_request...).
+   Cache only a resolved boolean+timestamp; DDL is IF NOT EXISTS. */
+let indexesReadyAt=0;
+async function ensureIndexes(env){
+  if(Date.now()-indexesReadyAt<3600e3)return;
+  await env.DB.batch([
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_captured ON items(captured_at,hash)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_item_people_person ON item_people(person)"),
+  ]).catch(()=>{});
+  indexesReadyAt=Date.now();
 }
 /* ---------- items ---------- */
 function entryFromRow(row) {
@@ -440,6 +441,7 @@ async function upsertItem(env, user, body, isCreate) {
 
 /* ---------- app serving ---------- */
 async function serveApp(req, env, ctx) {
+  const _t0 = Date.now();
   const cache = caches.default;
   const cacheKey = new Request("https://arkpile-app-cache/index-" + APP_VERSION);
   let html = null;
@@ -472,9 +474,16 @@ async function serveApp(req, env, ctx) {
     + "window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;errBeacon('rejection',(r&&r.message)||r,r&&r.stack)});"
     + "function uiReady(){return !!window.__arkpileUiReady&&!!window.__arkpilePainted;}"
     + "var shown=false;"
+    + "function showReset(msg){if(document.getElementById('arkpile-boot-watchdog'))return;window.__arkpileBeacon('watchdog-shown','stage='+(window.__arkpileBootStage||'?')+' '+(msg||''));"
+    + "var d=document.createElement('div');d.id='arkpile-boot-watchdog';"
+    + "d.setAttribute('style','position:fixed;inset:0;z-index:2147483647;background:#f7f2e7;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#3d3627;padding:24px;text-align:center');"
+    + "d.innerHTML='<div style=\"font-size:22px;font-weight:700\">ArkPile</div><div style=\"font-size:14.5px;color:#6b6250;max-width:320px\">Loading your pile\u2026 photos are safe. If this stays, tap reset app cache \u2014 it keeps sign-in, catalog and enrolments.</div><button id=\"arkpile-boot-reset\" style=\"border:0;border-radius:12px;background:#3e7c59;color:#fff;font:700 16px system-ui;padding:14px 28px\">Reset app cache &amp; reload</button>';"
+    + "(document.body||document.documentElement).appendChild(d);"
+    + "document.getElementById('arkpile-boot-reset').onclick=function(){var done=function(){location.replace('/?r='+Date.now())};var jobs=[];try{if(window.caches)jobs.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k)}))}))}catch(e){}try{if(navigator.serviceWorker)jobs.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))}))}catch(e){}Promise.all(jobs).then(done,done);setTimeout(done,3000);};}"
+    + "showReset('early');"
     + "var iv=setInterval(function(){"
     + "if(uiReady()){clearInterval(iv);var o=document.getElementById('arkpile-boot-watchdog');if(o)o.remove();return;}"
-    + "if(shown||Date.now()-window.__arkpileBootAt<4000)return;shown=true;window.__arkpileBeacon('watchdog-shown','stage='+(window.__arkpileBootStage||'?'));"
+    + "if(shown||Date.now()-window.__arkpileBootAt<4000)return;shown=true;showReset('timeout');return;"
     + "var d=document.createElement('div');d.id='arkpile-boot-watchdog';"
     + "d.setAttribute('style','position:fixed;inset:0;z-index:99999;background:#f7f2e7;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#3d3627;padding:24px;text-align:center');"
     + "d.innerHTML='<div style=\"font-size:22px;font-weight:700\">ArkPile is taking a while\u2026</div>"
@@ -492,9 +501,9 @@ async function serveApp(req, env, ctx) {
     .replace('const FACE_MODEL_URL="assets/face-model";', `const FACE_MODEL_URL="${MODEL_BASE}";`)
     .replace(/<link rel="manifest" href="[^"]*">/, '<link rel="manifest" href="/manifest.webmanifest">')
     .replace(/<link rel="apple-touch-icon" href="[^"]*">/, '<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
-    .replace("</head>", BOOT_WATCHDOG + "</head>")
+    .replace("<head>", "<head>" + BOOT_WATCHDOG)
     .replace("</body>", '<script src="/shared.js?v=' + APP_VERSION + '"></script></body>');
-  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Server-Timing": "app;dur=" + (Date.now() - _t0), "X-ArkPile-Version": APP_VERSION } });
 }
 
 /* ---------- router ---------- */
@@ -809,8 +818,9 @@ export default {
           env.DB.prepare("SELECT * FROM face_refs WHERE deleted_at IS NULL").all(),
           env.DB.prepare("SELECT hash,actor,action,created_at FROM events ORDER BY id DESC LIMIT 30").all(),
         ]);
+        const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM items").first();
         return json({
-          user,
+          user, total: totalRow ? totalRow.n : 0,
           people: (people.results || []).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),
           items: await Promise.all((items.results || []).map(r => itemPayload(env, r))),
           memories: (memories.results || []).map(m => ({
