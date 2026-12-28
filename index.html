@@ -4313,6 +4313,7 @@ function sanitizeCatalogEntry(r){
     type:String(r.type||""),
     duration:(r.duration!=null&&isFinite(Number(r.duration)))?Number(r.duration):null,
     posterTime:(r.posterTime!=null&&isFinite(Number(r.posterTime)))?Number(r.posterTime):null,
+    aspect:(Number(r.aspect)>0&&isFinite(Number(r.aspect)))?Math.min(4,Math.max(0.25,Number(r.aspect))):null,
     updated:String(r.updated||""),
   };
 }
@@ -4346,8 +4347,7 @@ function parseExifFromBuffer(buf){
   const exifAt=findSeq([0x45,0x78,0x69,0x66,0,0]); /* "Exif\0\0" */
   if(exifAt>=0)tiff=exifAt+6;
   if(tiff<0){const ii=findSeq([0x49,0x49,0x2A,0]);const mm=findSeq([0x4D,0x4D,0,0x2A]);
-    tiff=ii>=0&&mm>=0?Math.min(ii,mm):Math.max(    aspect:(Number(r.aspect)>0&&isFinite(Number(r.aspect)))?Math.min(4,Math.max(0.25,Number(r.aspect))):null,
-ii,mm);}
+    tiff=ii>=0&&mm>=0?Math.min(ii,mm):Math.max(ii,mm);}
   if(tiff<0||tiff+8>bytes.length)return null;
   const dv=new DataView(buf);
   const le=bytes[tiff]===0x49;
