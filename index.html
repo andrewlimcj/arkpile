@@ -2528,6 +2528,12 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
 .tag-layout .btn.primary{min-height:56px;font-size:var(--t17)}
 .frame-strip img{border-radius:var(--r12)}
 #panel-tag .flow-head{position:sticky;top:0;background:var(--bg);z-index:5;padding:10px 0}
+
+/* UI-H library density */
+:root{--jr-h:118px}
+body.lib-compact{--jr-h:84px}
+body.lib-compact .lib-grid{--jr-h:84px}
+#btn-density{min-height:44px}
 </style>
 
 </head>
@@ -2593,7 +2599,7 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
               <option value="old">Oldest first</option>
             </select>
           </div>
-          <p style="margin-top:14px"><button class="btn small-btn" id="btn-lib-select" aria-pressed="false">☑ Select photos</button></p>
+          <p style="margin-top:14px"><button class="btn small-btn" id="btn-lib-select" aria-pressed="false">☑ Select photos</button> <button class="btn small-btn" id="btn-density" aria-pressed="false">Compact grid</button></p>
         </div>
       </details>
       <details>
@@ -13766,6 +13772,6 @@ document.addEventListener("DOMContentLoaded",setup);
 })();
 </script>
 
-</body>
+<script>(()=>{const b=document.getElementById("btn-density");if(!b)return;const apply=on=>{document.body.classList.toggle("lib-compact",on);b.setAttribute("aria-pressed",on);b.textContent=on?"Comfortable grid":"Compact grid";};apply(localStorage.getItem("arkpile_density")==="compact");b.onclick=()=>{const on=!document.body.classList.contains("lib-compact");localStorage.setItem("arkpile_density",on?"compact":"comfortable");apply(on);};})();</script></body>
 
 </html>
