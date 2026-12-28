@@ -3784,11 +3784,16 @@ async function catalogLoadAll(){
     adoptPeople(discovered);
     rows.forEach(r=>{const clean=sanitizeCatalogEntry(r);if(clean)state.catalog.set(clean.hash,clean);});
     await loadMemoriesAndSettings(db);
-    await loadPreviews(db);
-    /* Recover crops for thumb-less references where the source photo is
-       still here; the rest stay visibly device-only on their card. */
-    regenerateMissingRefThumbs().catch(()=>{});
-    await loadVideos(db);
+    /* Previews + playable video copies can be hundreds of MB in
+       IndexedDB. Loading every blob before first paint hung cold boot
+       on the PWA splash with a large catalog — defer them until after
+       the shell renders, then fill tiles in. */
+    const deferHeavy=()=>{
+      loadPreviews(db).then(()=>{renderLibrary();regenerateMissingRefThumbs().catch(()=>{});});
+      loadVideos(db).then(()=>renderLibrary());
+    };
+    if(window.requestIdleCallback)requestIdleCallback(deferHeavy,{timeout:3000});
+    else setTimeout(deferHeavy,50);
   }catch(e){
     state.catalogWarned=true;
     const el=$("#lib-status");
@@ -3796,6 +3801,7 @@ async function catalogLoadAll(){
   }
   state.catalogLoading=false;
   renderLibrary();
+  window.__arkpileUiReady=true;
   updateSteps();
   renderPiles(); /* piles exist in the DOM from the start, counts and all */
   if(state.step==="export")renderExport();
@@ -3854,15 +3860,17 @@ function revokePreviewURL(url){
 }
 async function loadPreviews(db){
   try{
-    const rows=await new Promise((res,rej)=>{
-      const tx=db.transaction("previews","readonly");const rq=tx.objectStore("previews").getAll();
-      rq.onsuccess=()=>res(rq.result||[]);rq.onerror=()=>rej(rq.error);
-    });
-    rows.forEach(r=>{
-      if(r&&r.hash&&r.blob){
-        state.previews.set(r.hash,URL.createObjectURL(r.blob));
-        state.previewSizes.set(r.hash,r.size||r.blob.size||0);
-      }
+    await new Promise((res,rej)=>{
+      const tx=db.transaction("previews","readonly");
+      const rq=tx.objectStore("previews").openCursor();let n=0;
+      rq.onsuccess=()=>{const cur=rq.result;if(!cur){res();return;}
+        const r=cur.value;
+        if(r&&r.hash&&r.blob&&!state.previews.has(r.hash)){
+          state.previews.set(r.hash,URL.createObjectURL(r.blob));
+          state.previewSizes.set(r.hash,r.size||r.blob.size||0);
+        }
+        if(++n%25===0)setTimeout(()=>cur.continue(),0);else cur.continue();};
+      rq.onerror=()=>rej(rq.error);
     });
   }catch(e){state.previewStorageOk=false;}
 }
@@ -4139,15 +4147,17 @@ function videoBytesTotal(){
 }
 async function loadVideos(db){
   try{
-    const rows=await new Promise((res,rej)=>{
-      const tx=db.transaction("videos","readonly");const rq=tx.objectStore("videos").getAll();
-      rq.onsuccess=()=>res(rq.result||[]);rq.onerror=()=>rej(rq.error);
-    });
-    rows.forEach(r=>{
-      if(r&&r.hash&&r.blob){
-        state.videos.set(r.hash,URL.createObjectURL(r.blob));
-        state.videoSizes.set(r.hash,r.size||r.blob.size||0);
-      }
+    await new Promise((res,rej)=>{
+      const tx=db.transaction("videos","readonly");
+      const rq=tx.objectStore("videos").openCursor();let n=0;
+      rq.onsuccess=()=>{const cur=rq.result;if(!cur){res();return;}
+        const r=cur.value;
+        if(r&&r.hash&&r.blob&&!state.videos.has(r.hash)){
+          state.videos.set(r.hash,URL.createObjectURL(r.blob));
+          state.videoSizes.set(r.hash,r.size||r.blob.size||0);
+        }
+        if(++n%25===0)setTimeout(()=>cur.continue(),0);else cur.continue();};
+      rq.onerror=()=>rej(rq.error);
     });
   }catch(e){state.videoStorageOk=false;}
   renderPreviewStatus(null);

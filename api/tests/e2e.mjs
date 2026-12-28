@@ -419,7 +419,7 @@ async function main() {
     assert(/Stall watchdog/.test(shared) && /bgStalledSession/.test(shared), "stall watchdog missing");
     assert(/cleanupStaleBgRegistrations/.test(shared), "stale BG cleanup missing");
     assert(/arkpile-boot-watchdog/.test(worker), "boot watchdog missing");
-    assert(/function uiReady/.test(worker), "watchdog must check visible UI, not booted flag");
+    assert(/__arkpileUiReady/.test(worker) && /__arkpileUiReady/.test(shared), "watchdog must check UI-ready marker");
     assert(/arkpile-boot-reset/.test(worker), "cache-reset recovery missing");
     const head = await fetch(BASE + "/");
     assert(/no-store/.test(head.headers.get("cache-control") || ""), "app shell not no-store");
@@ -428,6 +428,26 @@ async function main() {
       "watchdog not inline before shared.js");
     assert(/uploadTotal: totalBytes/.test(shared), "uploadTotal not set");
     return "watchdogs + cleanup present";
+  });
+
+  await test("diag beacon lands in upload_log", async () => {
+    const r = await api("/api/diag", { method: "POST",
+      body: JSON.stringify({ stage: "e2e-diag", detail: "run " + RUN, hidden: false, vis: "visible" }) });
+    assert(r.status === 200, "diag " + r.status);
+    const log = await api("/api/admin/upload-log", { headers: { "x-arkpile-test": testToken } });
+    const row = (log.body.log || []).find(x => x.kind === "diag" && /e2e-diag/.test(x.reason || ""));
+    assert(row, "diag row missing: " + JSON.stringify(log.body.log || []).slice(0, 200));
+    return "diag stage visible server-side";
+  });
+
+  await test("upload stall/lock/beacon code paths", async () => {
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    assert(/Stall watchdog: an XHR/.test(shared) && /upload stalled/.test(shared), "xhr stall watchdog missing");
+    assert(/pageVisible/.test(shared) && /never pause while visible/.test(shared), "visibility guard missing");
+    assert(/upload-lock-stale/.test(shared) && /bg-lock-stale/.test(shared), "stale lock recovery missing");
+    assert(/function beacon/.test(shared) && /fg-presign-fail/.test(shared), "beacon/presign fallback missing");
+    assert(/token mint timed out/.test(shared), "token mint timeout missing");
+    return "stall watchdog + lock recovery + beacons present";
   });
 
   /* ----- browser ----- */
@@ -491,6 +511,67 @@ async function main() {
       const tiles = await chrome.evaluate("document.querySelectorAll('.lib-grid .tile').length");
       assert(tiles >= files.length, `only ${tiles} library tiles for ${files.length} files`);
       return `${files.length} files added, ${tiles} library tiles`;
+    });
+    await test("batch Add 15 mixed files + visibility toggle", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      const files = [];
+      for (let i = 0; i < 15; i++) {
+        if (i % 5 === 4) {
+          const dst = join(TMP, `batch15-${i}.mp4`);
+          execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi",
+            "-i", `testsrc=duration=1:size=${320 + i * 2}x240:rate=10`,
+            "-pix_fmt", "yuv420p", dst]);
+          files.push(dst);
+        } else {
+          const dst = join(TMP, `batch15-${i}.jpg`);
+          execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi",
+            "-i", `color=c=0x${(0x336699 + i * 0x010101).toString(16)}:size=${400 + i * 4}x300`,
+            "-frames:v", "1", dst]);
+          files.push(dst);
+        }
+      }
+      const doc = await chrome.page("DOM.getDocument", {});
+      const node = await chrome.page("DOM.querySelector",
+        { nodeId: doc.result.root.nodeId, selector: "#input-files" });
+      await chrome.page("DOM.setFileInputFiles", { nodeId: node.result.nodeId, files });
+      await chrome.evaluate("document.dispatchEvent(new Event('visibilitychange'))");
+      const added = await chrome.waitFor(
+        "/Batch added|15 items in|items in\./i.test(document.body.innerText)", 90000);
+      assert(added, "15-file batch did not complete: " +
+        (await chrome.evaluate("document.body.innerText.slice(0,400)")));
+      await chrome.evaluate(
+        "[...document.querySelectorAll('button')].find(b=>/Library/.test(b.innerText))?.click()");
+      const tilesOk = await chrome.waitFor(
+        "document.querySelectorAll('.lib-grid .tile').length >= 15", 30000);
+      const tiles = await chrome.evaluate("document.querySelectorAll('.lib-grid .tile').length");
+      assert(tilesOk, `only ${tiles} tiles after 15-file batch`);
+      return `15 mixed files added, ${tiles} library tiles, visibility toggle survived`;
+    });
+    await test("cold boot with seeded 144-item catalog + previews/videos", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      await chrome.evaluate(`new Promise((res,rej)=>{
+        const req=indexedDB.open("family-photo-sorter",4);
+        req.onsuccess=()=>{const db=req.result;
+          const tx=db.transaction(["catalog","previews","videos"],"readwrite");
+          const blob=new Blob([new Uint8Array(200000)],{type:"image/jpeg"});
+          for(let i=0;i<144;i++){const h=String(i).padStart(64,"0");
+            tx.objectStore("catalog").put({hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
+              captured:"2026-12-01T00:00:00Z",people:[],faceBoxes:[]});
+            tx.objectStore("previews").put({hash:h,blob,size:blob.size});
+            if(i<12)tx.objectStore("videos").put({hash:h,blob:new Blob([new Uint8Array(2000000)],{type:"video/mp4"}),size:2000000});
+          }
+          tx.oncomplete=()=>res(1);tx.onerror=()=>rej(tx.error);};
+        req.onerror=()=>rej(req.error);})`);
+      const t0 = Date.now();
+      await chrome.navigate(LOCAL + "/pages");
+      const ready = await chrome.waitFor("!!window.__arkpileUiReady", 15000);
+      const ms = Date.now() - t0;
+      assert(ready, "uiReady not set within 15s with 144-item catalog");
+      assert(ms < 10000, "cold boot too slow: " + ms + "ms");
+      const tiles = await chrome.evaluate("document.querySelectorAll('.lib-grid .tile').length");
+      return `144-item catalog cold boot uiReady in ${ms}ms, ${tiles} tiles`;
     });
   } catch (e) {
     record("browser suite launch", false, e.message);

@@ -4,8 +4,7 @@
    coordinates/labels, and reference-photo crops only. */
 (function () {
   "use strict";
-  window.__arkpileBooted = true;
-  { const w = document.getElementById("arkpile-boot-watchdog"); if (w) w.remove(); }
+  window.__arkpileBooted = true; // watchdog checks __arkpileUiReady, not this
   const $s = sel => document.querySelector(sel);
   let me = null, applyingRemote = false, pollTimer = null;
   const pendingPush = new Map();       // hash -> {entry, timer}
@@ -296,6 +295,21 @@
     if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
     return data;
   }
+  /* Client diagnostic beacon: upload stage reached, visible server-side
+     in upload_log (kind=diag) so a hang is diagnosable without the phone.
+     Fire-and-forget, throttled, never blocks or throws. */
+  const beaconSeen = new Map();
+  function beacon(stage, detail) {
+    try {
+      const now = Date.now();
+      if (now - (beaconSeen.get(stage) || 0) < 10000) return;
+      beaconSeen.set(stage, now);
+      fetch("/api/diag", { method: "POST", credentials: "same-origin", keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stage, detail: String(detail || "").slice(0, 160),
+          hidden: !!document.hidden, vis: document.visibilityState || "" }) }).catch(() => {});
+    } catch (e) {}
+  }
   const b64urlToBuf = s => {
     s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
     const bin = atob(s), out = new Uint8Array(bin.length);
@@ -310,6 +324,7 @@
 
   /* ---------- auth overlay ---------- */
   function showOverlay() {
+    window.__arkpileUiReady = true;
     const ov = document.createElement("div");
     ov.id = "shared-overlay";
     ov.innerHTML = `<div class="card">
@@ -469,12 +484,22 @@
   const activeUploadXhrs = new Set();
   let visibleWaiters = [];
   const pausedError = () => { const e = new Error("paused"); e.paused = true; return e; };
+  const pageVisible = () => !document.hidden || document.visibilityState === "visible";
   function waitUntilVisible() {
-    if (!document.hidden) return Promise.resolve();
-    return new Promise(r => visibleWaiters.push(r));
+    if (pageVisible()) return Promise.resolve();
+    // Poll as well as listen: a spurious hidden event with no matching
+    // visible event must never deadlock lanes while the app is open.
+    return new Promise(r => {
+      visibleWaiters.push(r);
+      const iv = setInterval(() => {
+        if (pageVisible()) { clearInterval(iv); resumeUploads(); }
+      }, 500);
+      setTimeout(() => clearInterval(iv), 10 * 60 * 1000);
+    });
   }
   function pauseInFlightUploads() {
-    if (!uploading) return;
+    if (!uploading || pageVisible()) return; // never pause while visible
+    beacon("visibility-pause", "hidden=" + document.hidden);
     for (const xhr of [...activeUploadXhrs]) { try { xhr.abort(); } catch (e) {} }
     const t = bgTasks.get("upload");
     if (t && !t.failed) setTask("upload", "Upload paused — resumes when ArkPile is open", t.pct);
@@ -484,19 +509,43 @@
     // Small backoff so a quick app-switch doesn't thrash connections.
     setTimeout(() => waiters.forEach(r => r()), 600);
   }
+  let lastUploadProgressAt = 0;
   function putWithProgress(url, blob, onPct) {
     return new Promise((resolve, reject) => {
-      if (document.hidden) { reject(pausedError()); return; }
+      if (!pageVisible()) { reject(pausedError()); return; }
       const xhr = new XMLHttpRequest();
       activeUploadXhrs.add(xhr);
-      const done = fn => v => { activeUploadXhrs.delete(xhr); fn(v); };
+      let settled = false, stalled = false;
+      const done = fn => v => {
+        if (settled) return; settled = true;
+        clearInterval(stallTimer);
+        activeUploadXhrs.delete(xhr); fn(v);
+      };
+      // Stall watchdog: an XHR with no progress for 25s while visible
+      // is dead (stalled connection), not paused — abort so the lane
+      // retries with a fresh presign instead of hanging at 0% forever.
+      let lastLoaded = 0, lastProgressAt = Date.now();
+      const stallTimer = setInterval(() => {
+        if (pageVisible() && Date.now() - lastProgressAt > 25000) {
+          stalled = true;
+          beacon("fg-stall", "loaded=" + lastLoaded + "/" + (blob.size || 0));
+          try { xhr.abort(); } catch (e) {}
+          done(reject)(new Error("upload stalled — retrying"));
+        }
+      }, 2000);
       xhr.open("PUT", url);
-      xhr.upload.onprogress = e => { if (e.lengthComputable) onPct(e.loaded, e.total); };
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable) {
+          if (e.loaded > lastLoaded) { lastLoaded = e.loaded; lastProgressAt = Date.now(); lastUploadProgressAt = Date.now(); }
+          onPct(e.loaded, e.total);
+        }
+      };
       xhr.onload = () => (xhr.status >= 200 && xhr.status < 300)
         ? done(resolve)(xhr.getResponseHeader("ETag") || "")
         : done(reject)(new Error("upload " + xhr.status));
-      xhr.onerror = () => done(reject)(document.hidden ? pausedError() : new Error("upload failed"));
-      xhr.onabort = () => done(reject)(pausedError());
+      xhr.onerror = () => done(reject)(!pageVisible() ? pausedError() : new Error("upload failed"));
+      xhr.ontimeout = () => done(reject)(new Error("upload timed out — retrying"));
+      xhr.onabort = () => done(reject)(stalled ? new Error("upload stalled — retrying") : pausedError());
       xhr.send(blob);
     });
   }
@@ -525,7 +574,7 @@
      from an older build (or one still at 0 uploaded on load) is stale:
      abort it and show the honest local-only state instead of
      resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-uploadfix1";
+  const BG_APP_VERSION = "2026-12-28-bootfix1";
   const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
   const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
   function bgRegistrationIsStale(id, reg) {
@@ -732,16 +781,20 @@
     if (!jobs.length || jobs.some(j => j.item.file.size > BG_PROXY_MAX)) return false;
     const bgId = BG_ID_PREFIX + Date.now().toString(36);
     const requests = [], records = [];
-    for (const job of jobs) {
-      const fname = job.stagingKey.split("/").pop();
-      let token = "";
-      try {
-        const tk = await api("/api/upload-token", { method: "POST",
-          body: JSON.stringify({ hash: job.item.hash, name: fname }) });
-        token = tk.token || "";
-      } catch (e) { return false; }  // foreground fallback
-      job._bgToken = token; job._bgName = fname;
-    }
+    beacon("bg-queue", jobs.length + " jobs");
+    try {
+      // Parallel token mint with overall timeout: sequential mints for
+      // a 15-item batch could hang the queue before any network upload.
+      await Promise.race([
+        Promise.all(jobs.map(async job => {
+          const fname = job.stagingKey.split("/").pop();
+          const tk = await api("/api/upload-token", { method: "POST",
+            body: JSON.stringify({ hash: job.item.hash, name: fname }) });
+          job._bgToken = tk.token || ""; job._bgName = fname;
+        })),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("token mint timed out")), 15000)),
+      ]);
+    } catch (e) { beacon("bg-token-fail", friendly(e)); return false; }
     for (const job of jobs) {
       const entry = catalogEntryFor(job.item);
       delete entry.desc; delete entry.descriptor; delete entry.descriptors;
@@ -1190,11 +1243,23 @@
     if ((c.effectiveType || "") === "3g" || (c.downlink && c.downlink < 2)) return 3;
     return 6;
   }
-  let uploading = false, uploadAgain = false;
+  let uploading = false, uploadAgain = false, uploadStartedAt = 0;
   async function uploadNewItems() {
-    if (uploading) { uploadAgain = true;
-      setTask("upload", "Upload queued — finishing current batch…"); return; }
-    uploading = true;
+    if (uploading) {
+      uploadAgain = true;
+      // Stale single-flight lock: running >90s with no byte progress
+      // while visible means lanes are wedged — abort in-flight XHRs so
+      // they retry/fail visibly instead of queueing forever.
+      if (pageVisible() && Date.now() - uploadStartedAt > 90000 &&
+          Date.now() - lastUploadProgressAt > 90000) {
+        beacon("upload-lock-stale", "aborting " + activeUploadXhrs.size + " xhrs");
+        for (const xhr of [...activeUploadXhrs]) { try { xhr.abort(); } catch (e) {} }
+        resumeUploads();
+      }
+      setTask("upload", "Upload queued — finishing current batch…"); return;
+    }
+    uploading = true; uploadStartedAt = Date.now(); lastUploadProgressAt = Date.now();
+    beacon("upload-start", "");
     setTask("upload", "Preparing upload…");
     try {
       do { uploadAgain = false; await uploadBatch(); } while (uploadAgain);
@@ -1208,8 +1273,12 @@
     }
   }
   async function uploadBatch() {
+    if (bgActiveId && !bgQueuedHashes.size) {
+      beacon("bg-lock-stale", bgActiveId); bgActiveId = null; // dead BG lock
+    }
     const mine = state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash) && !bgQueuedHashes.has(x.hash));
     if (!mine.length) { if (!bgActiveId) clearTask("upload"); handleLocalOnly(); return; }
+    beacon("upload-check", mine.length + " items");
     setTask("upload", "Checking " + mine.length + " item" + (mine.length === 1 ? "" : "s") + " to upload…");
     let existing = [], staging = {};
     try {
@@ -1260,17 +1329,26 @@
     await uploadJobsForeground(jobs, recovered);
   }
   async function uploadJobsForeground(jobs, recovered) {
-    let urls;
+    let urls = null;
     try {
       urls = await presignBatch(jobs.flatMap(j => [
         { method: "PUT", key: j.stagingKey }, { method: "PUT", key: j.previewKey }]));
     } catch (e) {
-      failTask("upload", "Upload couldn't start (" + friendly(e).slice(0, 90) + ")",
-        () => uploadNewItems().catch(() => {}));
-      banner("Couldn't start upload — " + friendly(e), 5000);
-      return;
+      // Presign failed: fall back to same-origin proxy PUT (session
+      // auth) for eligible jobs instead of failing the whole batch.
+      beacon("fg-presign-fail", friendly(e));
+      const eligible = jobs.filter(j => j.item.file.size <= BG_PROXY_MAX);
+      if (!eligible.length) {
+        failTask("upload", "Upload couldn't start (" + friendly(e).slice(0, 90) + ")",
+          () => uploadNewItems().catch(() => {}));
+        banner("Couldn't start upload — " + friendly(e), 5000);
+        return;
+      }
+      eligible.forEach(j => { j.proxy = true; });
+      banner("Direct upload unavailable — uploading via ArkPile instead", 5000);
     }
-    jobs.forEach((j, i) => { j.stagingUrl = urls[i * 2]; j.previewUrl = urls[i * 2 + 1]; });
+    if (urls) jobs.forEach((j, i) => { j.stagingUrl = urls[i * 2]; j.previewUrl = urls[i * 2 + 1]; });
+    beacon("fg-start", jobs.length + " jobs proxy=" + jobs.filter(j => j.proxy).length);
     const totalBytes = jobs.reduce((a, j) => a + (j.item.file.size || 0), 0) || 1;
     let done = 0, failed = 0, lastBanner = 0, peakPct = 0;
     const failedNames = [];
@@ -1298,12 +1376,17 @@
         for (;;) {
           await waitUntilVisible();
           try {
-            if (item.file.size > 10 * 1024 * 1024)
+            if (job.proxy) {
+              const fname = job.stagingKey.split("/").pop();
+              await putWithProgress("/api/upload/" + item.hash + "?name=" +
+                encodeURIComponent(fname) + "&size=" + item.file.size, item.file,
+                l => { job.loaded = Math.max(job.loaded, l); progress(); });
+            } else if (item.file.size > 10 * 1024 * 1024)
               await uploadMultipart(item, job.stagingKey,
                 l => { job.loaded = Math.max(job.loaded, l); progress(); });
             else {
               // Fresh presign every attempt (URLs may expire while paused).
-              const url = attempts === 0 ? job.stagingUrl
+              const url = attempts === 0 && job.stagingUrl ? job.stagingUrl
                 : await presign("PUT", job.stagingKey);
               await putWithProgress(url, item.file,
                 l => { job.loaded = Math.max(job.loaded, l); progress(); });
@@ -1311,7 +1394,8 @@
             job.loaded = item.file.size;
             // Row first, preview after — no orphan originals.
             await createItem(item.hash, entry, job.stagingKey);
-            attachPreview(item, job.previewUrl);
+            if (job.previewUrl) attachPreview(item, job.previewUrl);
+            else presign("PUT", job.previewKey).then(u => attachPreview(item, u)).catch(() => {});
             done++;
             break;
           } catch (e) {
@@ -1326,6 +1410,7 @@
         progress();
       }
     }));
+    beacon(failed ? "fg-fail" : "fg-done", "done=" + done + " failed=" + failed);
     setStatus(me.name + " · shared ✓", false);
     try {
       const remaining = jobs.filter(j => failedNames.includes(j.item.name))
@@ -1559,6 +1644,7 @@
   }
 
   async function startShared() {
+    window.__arkpileUiReady = true;
     showBar();
     installHooks();
     bgReady = initServiceWorker();
@@ -1567,9 +1653,12 @@
     clearInterval(pollTimer);
     pollTimer = setInterval(() => { if (!document.hidden) pull(false).catch(() => {}); }, 30000);
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) pauseInFlightUploads();
+      if (!pageVisible()) pauseInFlightUploads();
       else { resumeUploads(); pull(false).catch(() => {}); }
     });
+    window.addEventListener("focus", () => resumeUploads());
+    window.addEventListener("pageshow", () => resumeUploads());
+    window.addEventListener("online", () => { resumeUploads(); uploadNewItems().catch(() => {}); });
   }
 
   // boot: who am I?

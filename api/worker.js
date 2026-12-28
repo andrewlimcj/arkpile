@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-bootsplash2";
+const APP_VERSION = "2026-12-28-bootfix1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -131,7 +131,7 @@ async function logUpload(env, req, hash, status, reason, auth) {
   try { await env.DB.prepare("INSERT INTO upload_log (ts,hash_prefix,status,reason,content_type,content_length,auth,kind) VALUES (?,?,?,?,?,?,?,?)")
     .bind(nowISO(), String(hash||"").slice(0,12), status, String(reason||"").slice(0,120),
       (req.headers.get("Content-Type")||"").slice(0,80), Number(req.headers.get("Content-Length")||new URL(req.url).searchParams.get("size")||0),
-      auth||"", new URL(req.url).searchParams.get("kind")||"original").run(); } catch(e) {}
+      auth||"", String(auth||"").startsWith("diag:") ? "diag" : (new URL(req.url).searchParams.get("kind")||"original")).run(); } catch(e) {}
 }
 async function uploadToken(env, hash, name, exp) {
   const secret = env.TEST_TOKEN || env.AWS_SECRET_ACCESS_KEY || "arkpile";
@@ -451,9 +451,11 @@ async function serveApp(req, env, ctx) {
     "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self' data:",
   ].join("; ");
   const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();"
-    + "function uiReady(){var t=(document.body&&document.body.innerText)||'';"
-    + "return /Sort|Library|Memories|Sign in|shared/.test(t)&&t.length>40;}"
-    + "setTimeout(function(){if(uiReady())return;"
+    + "function uiReady(){return !!window.__arkpileUiReady;}"
+    + "var shown=false;"
+    + "var iv=setInterval(function(){"
+    + "if(uiReady()){clearInterval(iv);var o=document.getElementById('arkpile-boot-watchdog');if(o)o.remove();return;}"
+    + "if(shown||Date.now()-window.__arkpileBootAt<4000)return;shown=true;"
     + "var d=document.createElement('div');d.id='arkpile-boot-watchdog';"
     + "d.setAttribute('style','position:fixed;inset:0;z-index:99999;background:#f7f2e7;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#3d3627;padding:24px;text-align:center');"
     + "d.innerHTML='<div style=\"font-size:22px;font-weight:700\">ArkPile is taking a while\u2026</div>"
@@ -464,7 +466,7 @@ async function serveApp(req, env, ctx) {
     + "var done=function(){location.replace('/?r='+Date.now())};"
     + "var jobs=[];try{if(window.caches)jobs.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k)}))}))}catch(e){}"
     + "try{if(navigator.serviceWorker)jobs.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))}))}catch(e){}"
-    + "Promise.all(jobs).then(done,done);setTimeout(done,3000);};},5000);})();</" + "script>";
+    + "Promise.all(jobs).then(done,done);setTimeout(done,3000);};},500);})();</" + "script>";
   html = html
     .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
       `<meta http-equiv="Content-Security-Policy" content="${csp}">`)
@@ -674,6 +676,16 @@ export default {
       if (!user) return err("unauthorized", 401);
 
       if (path === "/api/me") return json({ user });
+      if (path === "/api/diag" && req.method === "POST") {
+        // Client diagnostic beacon: stage reached during upload, so a
+        // hang before any upload attempt is visible in upload_log.
+        const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
+        await logUpload(env, req, "", 0,
+          stage + ": " + String(body.detail || "").slice(0, 100) +
+          " hidden=" + !!body.hidden + " vis=" + String(body.vis || "").slice(0, 12),
+          "diag:" + user.name);
+        return json({ ok: true });
+      }
       if (path === "/api/upload-token" && req.method === "POST") {
         const hash = String(body.hash || ""), name = String(body.name || "")
           .replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
