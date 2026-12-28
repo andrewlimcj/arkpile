@@ -4055,7 +4055,10 @@ function videoPlaceholderHTML(dateLabel,name,duration,compact){
     (sub?'<span>'+esc(sub)+'</span>':"")+'</span>';
 }
 function videoPreviewImgAttrs(dateLabel,name,duration,compact){
-  return ' data-video-preview="1" data-ph-date="'+esc(dateLabel||"")+
+  /* crossorigin lets the near-black check sample shared (S3) previews;
+     the error handler retries without it before giving up to the
+     placeholder, so a CORS-less origin still shows bright posters */
+  return ' crossorigin="anonymous" data-video-preview="1" data-ph-date="'+esc(dateLabel||"")+
     '" data-ph-name="'+esc(name||"")+'" data-ph-duration="'+esc(duration||"")+'"'+
     (compact?' data-ph-compact="1"':"");
 }
@@ -4072,8 +4075,13 @@ function swapVideoPreviewToPlaceholder(img){
 }
 document.addEventListener("error",e=>{
   const img=e.target;
-  if(img&&img.tagName==="IMG"&&img.dataset&&img.dataset.videoPreview)
-    swapVideoPreviewToPlaceholder(img);
+  if(!img||img.tagName!=="IMG"||!img.dataset||!img.dataset.videoPreview)return;
+  if(img.crossOrigin&&!img.dataset.phCorsRetry&&/^https?:/i.test(img.src)){
+    img.dataset.phCorsRetry="1";
+    const src=img.src;img.removeAttribute("crossorigin");
+    img.removeAttribute("src");img.src=src;return;
+  }
+  swapVideoPreviewToPlaceholder(img);
 },true);
 document.addEventListener("load",e=>{
   const img=e.target;
