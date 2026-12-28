@@ -2562,6 +2562,18 @@ body.lib-compact .lib-grid{--jr-h:84px}
 .age-timeline-card{display:flex;align-items:center;gap:12px;width:100%;text-align:left}
 .age-timeline-card .thumb{width:56px;height:56px;border-radius:var(--r12);overflow:hidden;flex:none}
 .age-timeline-card .thumb img{width:100%;height:100%;object-fit:cover}
+
+/* UI-collagefix */
+.memory-cover .collage{position:absolute;inset:0;display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:1fr;gap:2px;width:100%;height:100%}
+.memory-cover .collage img{width:100%;height:100%;object-fit:cover;display:block;position:static}
+.memory-card{position:relative;overflow:hidden}
+body{padding-bottom:170px}
+
+/* UI-K settings people */
+.people-settings .person-row,.people-settings>div{background:var(--surface);border:1px solid var(--line);border-radius:var(--r16);padding:14px;margin:10px 0}
+details{background:var(--surface);border:1px solid var(--line);border-radius:var(--r16)}
+summary{min-height:48px;display:flex;align-items:center;padding:0 16px;font-weight:700}
+input,select{min-height:48px;border-radius:var(--r12)}
 </style>
 
 </head>

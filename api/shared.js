@@ -74,7 +74,7 @@
       z-index:9000;background:#3d3627;color:#fff8e8;border-radius:12px;padding:10px 16px;
       font:600 13.5px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:92vw;text-align:center}
     #shared-statusbar{position:fixed;left:50%;transform:translateX(-50%);
-      bottom:calc(env(safe-area-inset-bottom,0px) + 96px);z-index:8999;width:min(92vw,520px);box-sizing:border-box;
+      bottom:calc(env(safe-area-inset-bottom,0px) + 104px);z-index:8999;width:min(92vw,520px);box-sizing:border-box;
       background:rgba(255,250,238,.96);border:1px solid #e2d5b8;border-radius:999px;
       padding:7px 14px;font:600 12.5px/1.25 system-ui,sans-serif;color:#3d3627;
       box-shadow:0 4px 16px rgba(61,54,39,.16);display:none;align-items:center;gap:10px;
