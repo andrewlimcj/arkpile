@@ -12759,7 +12759,7 @@ function renderSearchResults(){
   let html="",lastMonth=null;
   rows.slice(0,300).forEach((r,i)=>{
     const mk=monthKey(r);
-    if(mk!==lastMonth){const mt=filtered.filter(x=>monthKey(x)===mk).length;html+='<h3 class="month-heading">'+esc(monthLabel(mk))+' <span class="small muted">'+mt+' item'+(mt===1?'':'s')+'</span></h3><div class="lib-grid">';lastMonth=mk;}
+    if(mk!==lastMonth){const mt=rows.filter(x=>monthKey(x)===mk).length;html+='<h3 class="month-heading">'+esc(monthLabel(mk))+' <span class="small muted">'+mt+' item'+(mt===1?'':'s')+'</span></h3><div class="lib-grid">';lastMonth=mk;}
     html+=libTileHTML(r,i,{});
     const next=rows[i+1];
     if(!next||monthKey(next)!==mk)html+="</div>";
