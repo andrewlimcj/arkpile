@@ -462,12 +462,19 @@
     const bar = document.createElement("div");
     bar.id = "shared-bar";
     bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${syncCountLabel()}</span>
+      <span id="sh-version" style="opacity:.65;font-size:11px"></span>
       <button id="sh-refs" title="Sync face reference photos">Faces</button>
       ${me.is_admin ? '<button id="sh-invite-btn" class="ghost">Invite</button>' : ""}
       <button id="sh-out" class="ghost">Sign out</button>`;
     document.body.appendChild(bar);
     bar.onclick = e => { if (e.target === bar || e.target.id === "shared-status" || e.target.id === "shared-dot") bar.classList.toggle("open"); };
     bar.querySelector("#sh-refs").onclick = syncRefs;
+    const vEl = bar.querySelector("#sh-version");
+    if (vEl) vEl.textContent = window.__arkpileVersion || "";
+    fetch("/health", { cache: "no-store" }).then(r => r.json()).then(h => {
+      if (h.version && window.__arkpileVersion && h.version !== window.__arkpileVersion)
+        banner("ArkPile updated (" + h.version + ") — swipe the app away and reopen to load it.", 8000);
+    }).catch(() => {});
     bar.querySelector("#sh-out").onclick = async () => {
       await api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
       location.reload();

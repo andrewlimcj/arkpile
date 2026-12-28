@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-29-uii1";
+const APP_VERSION = "2026-12-29-uii2";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -550,7 +550,7 @@ async function serveApp(req, env, ctx) {
     .replace('const FACE_MODEL_URL="assets/face-model";', `const FACE_MODEL_URL="${MODEL_BASE}";`)
     .replace(/<link rel="manifest" href="[^"]*">/, '<link rel="manifest" href="/manifest.webmanifest">')
     .replace(/<link rel="apple-touch-icon" href="[^"]*">/, '<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
-    .replace("<head>", "<head>" + BOOT_WATCHDOG)
+    .replace("<head>", `<head><meta name="arkpile-version" content="${APP_VERSION}"><script>window.__arkpileVersion="${APP_VERSION}";</` + "script>" + BOOT_WATCHDOG)
     .replace("</body>", '<script src="/shared.js?v=' + APP_VERSION + '"></script></body>');
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Server-Timing": "app;dur=" + (Date.now() - _t0), "X-ArkPile-Version": APP_VERSION } });
 }
@@ -584,7 +584,7 @@ export default {
         const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first();
         const users = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
         return json({ ok: true, service: "arkpile-api", phase: 1, items: r.n, users: users.n,
-          aws_secrets_set: !!(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) });
+          aws_secrets_set: !!(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY), version: APP_VERSION });
       }
       if (!path.startsWith("/api/")) return err("not found", 404);
 

@@ -2542,6 +2542,15 @@ body.lib-compact .lib-grid{--jr-h:84px}
 .age-card{border-radius:var(--r24);text-align:left;min-height:44px}
 .memory-cover img{outline:1px solid rgba(0,0,0,.1);outline-offset:-1px}
 @media(prefers-color-scheme:dark){.memory-cover img{outline-color:rgba(255,255,255,.1)}}
+
+/* UI-I2 collage covers */
+.collage{display:grid;grid-template-columns:1fr 1fr;gap:2px;width:100%;height:100%;min-height:120px}
+.collage img{width:100%;height:100%;object-fit:cover;display:block}
+.collage-2{grid-template-columns:1fr 1fr}
+.collage-3 img:first-child{grid-row:span 2}
+.memories-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 16px}
+.memory-cover{display:block;overflow:hidden;border-radius:var(--r16)}
+.age-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 16px}
 </style>
 
 </head>
@@ -9586,6 +9595,11 @@ function sortedMemories(){
   });
 }
 let sigMemShelf="";
+function collageHTML(rows,fallback){
+  const imgs=(rows||[]).map(r=>r&&previewFor(r.hash)).filter(Boolean).slice(0,4);
+  if(imgs.length<2)return fallback;
+  return '<span class="collage collage-'+imgs.length+'">'+imgs.map(src=>'<img src="'+src+'" alt="" loading="lazy">').join("")+"</span>";
+}
 function renderMemoriesShelf(){
   const shelf=$("#memories-shelf");
   if(!shelf)return;
@@ -9635,9 +9649,10 @@ function renderMemoriesShelf(){
         const range=memoryRangeText(mem);
         return '<div class="memory-card-wrap"><button class="memory-card'+(matching.includes(mem)?" match":"")+'" data-open-memory="'+esc(mem.id)+'" '+
           'aria-label="Open Memory '+esc(mem.name)+', '+esc(memoryCountText(mem))+(range?", "+esc(range):"")+'">'+
-          '<span class="memory-cover">'+coverMediaHTML(cover,"🗂",mem.name,
+          '<span class="memory-cover">'+collageHTML(memoryMembers(mem).map(h=>state.catalog.get(h)).filter(Boolean),
+            coverMediaHTML(cover,"🗂",mem.name,
             memoryMembers(mem).length?"":"No photos yet",
-            mem.coverFocal)+'</span>'+
+            mem.coverFocal))+'</span>'+
           '<span class="memory-meta"><span class="memory-name">'+esc(mem.name)+'</span>'+
           '<span class="memory-sub">'+esc(memoryCountText(mem))+(range?" · "+esc(range):"")+'</span></span></button>'+
           (memoryMembers(mem).length
