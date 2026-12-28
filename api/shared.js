@@ -461,6 +461,8 @@
       if (!prev || prev.updated !== clean.updated) changed++;
       state.catalog.set(item.hash, clean);
       if (item.preview_url) {
+        if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
+        window.__arkpileSharedPreviews.set(item.hash, item.preview_url);
         const cur = state.previews.get(item.hash);
         if (!cur || !cur.startsWith("blob:")) {
           if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(item.hash, item.preview_url);
@@ -572,7 +574,7 @@
         " videos=" + state.videos.size, !!first);
       if (changed || first) {
         window.__arkpileBootStage = "render";
-        try { renderLibrary(); renderPiles(); updateSteps();
+        try { renderLibrary(true); renderPiles(); updateSteps();
           beacon("render-done", "tiles=" + document.querySelectorAll(".lib-grid .tile").length, !!first);
         } catch (e) { beacon("render-fail", friendly(e), true); }
         window.__arkpileBootStage = "render-done";

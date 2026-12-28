@@ -3914,7 +3914,7 @@ async function hydratePreviewsFor(hashes){
   const need=(hashes||[]).filter(x=>x&&!state.previews.has(x)&&state.storedPreviews.has(x)).slice(0,MAX_PREVIEW_URLS);
   if(!need.length)return 0;let got=0;
   for(const x of need){if(await hydratePreview(x))got++;}
-  if(got)try{renderLibrary();}catch(e){}
+  if(got)try{renderLibrary(true);}catch(e){}
   return got;
 }
 window.__arkpileHydratePreviewsFor=hydratePreviewsFor;
@@ -8709,7 +8709,7 @@ async function confirmClearLibrary(){
 }
 let __libSig="";
 function renderLibrary(force){
-  const sig=state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+state.libWindow+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
+  const sig=state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.previews.keys()].join(",")+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
   if(!force&&sig===__libSig&&document.querySelector(".lib-grid .tile"))return;
   __libSig=sig;
   const sort=$("#lib-sort")?$("#lib-sort").value:"new";
@@ -8800,14 +8800,14 @@ function renderLibrary(force){
   });
   if(filtered.length>shown.length)
     html+='<p class="small muted" style="margin:14px 16px 0">Showing '+shown.length+' of '+filtered.length+'.</p>'+
-      '<p style="margin:10px 16px 0"><button class="btn" id="btn-lib-more">Show more</button></p>'+
+       '<p style="margin:10px 16px 0"><button class="btn" id="btn-lib-more">Show more ('+(filtered.length-shown.length)+' more)</button></p>'+
       '<div id="lib-more-sentinel" aria-hidden="true"></div>';
   $("#lib-list").innerHTML=html;
   bindLibTiles($("#lib-list"),filtered.map(r=>r.hash),null);
   if(window.__arkpileHydratePreviewsFor){const _sh=shown.map(r=>r.hash);const _go=()=>window.__arkpileHydratePreviewsFor(_sh);if(window.requestIdleCallback)requestIdleCallback(_go,{timeout:2000});else setTimeout(_go,50);}
   const moreBtn=$("#btn-lib-more");
   if(moreBtn){
-    const grow=()=>{state.libShown=(state.libShown||60)+60;renderLibrary();};
+    const grow=()=>{state.libShown=(state.libShown||60)+60;renderLibrary(true);};
     moreBtn.addEventListener("click",grow);
     const sentinel=$("#lib-more-sentinel");
     if(sentinel&&"IntersectionObserver" in window){
@@ -9397,7 +9397,7 @@ function coverMediaHTML(row,emptyIcon,emptyTitle,emptySub,focal){
 function libTileHTML(r,i,opts){
   opts=opts||{};
   const d=rowDate(r);
-  const preview=state.previews.get(r.hash);
+  const preview=state.previews.get(r.hash)||(window.__arkpileSharedPreviews&&window.__arkpileSharedPreviews.get(r.hash));
   const autoTagged=autoPeopleOf(r).length>0;
   const mems=memoriesForHash(r.hash);
   const selected=!!opts.selected;
@@ -13562,7 +13562,7 @@ function setup(){
   },true);
 
   const origRenderLibrary=renderLibrary;
-  renderLibrary=function(){origRenderLibrary();afterLibrary();decorateDetail();};
+  renderLibrary=function(force){origRenderLibrary(force);afterLibrary();decorateDetail();};
   const origResetFilters=resetLibraryFilters;
   resetLibraryFilters=function(){activeCollection=null;origResetFilters();};
   const origRenderPiles=renderPiles;

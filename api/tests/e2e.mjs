@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/REDACTED-D1-ID/query", JSON.stringify({ sql })],
+    "/d1/database/<D1_DATABASE_ID>/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -818,6 +818,27 @@ async function main() {
         assert(ok && Date.now() - t < 10000, "repeat cold boot " + i + " hung");
       }
       return `157/165/25 cold boot uiReady in ${ms}ms (+2 repeats), ${tiles} tiles, ${blobImgs} blob previews, 0 errors`;
+    });
+    await test("library shared previews hydrate + Show more reveals all", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      await chrome.evaluate(`(() => {
+        window.__arkpileSharedPreviews = new Map();
+        const px = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        for (const h of state.catalog.keys()) window.__arkpileSharedPreviews.set(h, px);
+        state.libShown = 60; renderLibrary(true);
+      })()`);
+      const first = await chrome.evaluate("({tiles:document.querySelectorAll('.lib-grid .tile').length, imgs:document.querySelectorAll('.lib-grid .tile img').length, more:document.querySelector('#btn-lib-more')?.innerText||''})");
+      assert(first.tiles === 60 && first.imgs === 60, "first window not hydrated: " + JSON.stringify(first));
+      assert(/Show more \(97 more\)/.test(first.more), "show-more count wrong: " + first.more);
+      for (let i = 0; i < 3; i++) {
+        const clicked = await chrome.evaluate("(()=>{const b=document.querySelector('#btn-lib-more'); if(!b) return false; b.click(); return true;})()");
+        if (!clicked) break;
+        await chrome.waitFor("document.querySelectorAll('.lib-grid .tile').length > " + (60 + i * 60), 10000);
+      }
+      const all = await chrome.evaluate("({tiles:document.querySelectorAll('.lib-grid .tile').length, imgs:document.querySelectorAll('.lib-grid .tile img').length, more:!!document.querySelector('#btn-lib-more')})");
+      assert(all.tiles === 157 && all.imgs === 157 && !all.more, "show more did not reveal all hydrated: " + JSON.stringify(all));
+      return "60 hydrated, Show more (97 more) -> 157 tiles all with preview imgs";
     });
   } catch (e) {
     record("browser suite launch", false, e.message);
