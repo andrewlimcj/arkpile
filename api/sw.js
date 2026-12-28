@@ -7,7 +7,7 @@
    reconciles on next open (staging lookup, no re-upload).
    Face descriptors never pass through here. */
 "use strict";
-const SW_VERSION = "2026-12-28-bgstall1"; // no fetch handler: never caches app shell
+const SW_VERSION = "2026-12-28-bgstale1"; // no fetch handler: never caches app shell
 const DB_NAME = "arkpile-bg", STORE = "pending";
 function idb() {
   return new Promise((resolve, reject) => {
@@ -57,7 +57,27 @@ async function completeRecord(record) {
   await idbDelete(record.hash);
 }
 self.addEventListener("install", e => self.skipWaiting());
-self.addEventListener("activate", e => e.waitUntil((async () => { const keys = await caches.keys(); await Promise.all(keys.map(k => caches.delete(k))); await self.clients.claim(); })()));
+self.addEventListener("activate", e => e.waitUntil((async () => {
+  const keys = await caches.keys();
+  await Promise.all(keys.map(k => caches.delete(k)));
+  // Abort Background Fetch batches queued by an older build (or still
+  // at 0 uploaded): their progress claim must not survive a refresh.
+  // The page shows the honest local-only / re-add state instead.
+  try {
+    const bf = self.registration && self.registration.backgroundFetch;
+    if (bf) {
+      const prefix = "arkpile-" + SW_VERSION + "-";
+      for (const id of await bf.getIds()) {
+        if (!String(id).startsWith("arkpile-")) continue;
+        const reg = await bf.get(id).catch(() => null);
+        if (reg && reg.result !== "success" &&
+            (!String(id).startsWith(prefix) || !(reg.uploaded > 0)))
+          await reg.abort().catch(() => {});
+      }
+    }
+  } catch (err) {}
+  await self.clients.claim();
+})()));
 self.addEventListener("backgroundfetchsuccess", e => {
   e.waitUntil((async () => {
     const records = (await idbAll()).filter(r => r.bgId === e.registration.id);
