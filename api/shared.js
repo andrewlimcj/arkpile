@@ -306,10 +306,24 @@
       beaconSeen.set(stage, now);
       fetch("/api/diag", { method: "POST", credentials: "same-origin", keepalive: true,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stage, detail: String(detail || "").slice(0, 160),
+        body: JSON.stringify({ stage, detail: String(detail || "").slice(0, 260),
           hidden: !!document.hidden, vis: document.visibilityState || "" }) }).catch(() => {});
     } catch (e) {}
   }
+  let winErrN = 0;
+  window.addEventListener("error", e => {
+    if (winErrN++ > 4) return;
+    beacon("window-error", "stage=" + (window.__arkpileBootStage || "?") + " " +
+      String((e && e.message) || "script error").slice(0, 90) + " " +
+      String((e && e.error && e.error.stack) || "").replace(/\s+/g, " ").slice(0, 120), true);
+  });
+  window.addEventListener("unhandledrejection", e => {
+    if (winErrN++ > 4) return;
+    const r = e && e.reason;
+    beacon("window-rejection", "stage=" + (window.__arkpileBootStage || "?") + " " +
+      String((r && r.message) || r || "").slice(0, 90) + " " +
+      String((r && r.stack) || "").replace(/\s+/g, " ").slice(0, 120), true);
+  });
   const b64urlToBuf = s => {
     s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
     const bin = atob(s), out = new Uint8Array(bin.length);
@@ -478,11 +492,31 @@
       }
       try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
       if (first) clearTask("sync");
-      if (changed || first) { renderLibrary(); renderPiles(); updateSteps(); }
+      window.__arkpileBootStage = "merge-done";
+      beacon("merge-done", "changed=" + changed + " seen=" + seenItems.length +
+        " catalog=" + state.catalog.size + " previews=" + state.previews.size +
+        " videos=" + state.videos.size, !!first);
+      if (changed || first) {
+        window.__arkpileBootStage = "render";
+        try { renderLibrary(); renderPiles(); updateSteps();
+          beacon("render-done", "tiles=" + document.querySelectorAll(".lib-grid .tile").length, !!first);
+        } catch (e) { beacon("render-fail", friendly(e), true); }
+        window.__arkpileBootStage = "render-done";
+      }
       setStatus(me.name + " · shared ✓", false);
-      backfillPreviews(seenItems).catch(() => {});
-      repairBlackVideoPreviews(seenItems).catch(() => {});
-      handleLocalOnly();
+      /* Heavy post-sync work (preview decode/backfill, black-poster
+         repair, auto-upload) must not pile onto the first render —
+         defer to idle so boot paints and settles first. */
+      const heavy = () => {
+        window.__arkpileBootStage = "post-sync-heavy";
+        beacon("backfill-start", "seen=" + seenItems.length, !!first);
+        backfillPreviews(seenItems).catch(() => {});
+        repairBlackVideoPreviews(seenItems).catch(() => {});
+        handleLocalOnly();
+      };
+      if (first && window.requestIdleCallback) requestIdleCallback(heavy, { timeout: 4000 });
+      else if (first) setTimeout(heavy, 1500);
+      else heavy();
       return data;
     } finally { applyingRemote = false; }
   }
@@ -604,7 +638,7 @@
      from an older build (or one still at 0 uploaded on load) is stale:
      abort it and show the honest local-only state instead of
      resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-bootfix2";
+  const BG_APP_VERSION = "2026-12-28-postsync1";
   const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
   const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
   function bgRegistrationIsStale(id, reg) {
@@ -1812,8 +1846,17 @@
     bgReady = initServiceWorker();
     setStatus("Loading shared pile…", true);
     window.__arkpileBootStage = "sync";
-    beacon("boot-sync-start", "", true);
-    try { await pull(true); beacon("boot-sync-done", "", true); reconcileOrphans(); }
+    beacon("boot-sync-start", "catalog=" + state.catalog.size, true);
+    /* Let the shell paint (dismissing the PWA splash) before sync/merge/
+       render can block the main thread. */
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    beacon("boot-painted", "", true);
+    try { await pull(true); beacon("boot-sync-done", "", true);
+      window.__arkpileBootStage = "post-sync";
+      const rec = () => { beacon("reconcile-start", "", true); reconcileOrphans(); };
+      if (window.requestIdleCallback) requestIdleCallback(rec, { timeout: 6000 });
+      else setTimeout(rec, 2500);
+    }
     catch (e) { beacon("boot-sync-fail", friendly(e), true); banner("Couldn't load shared pile — " + friendly(e), 5000); }
     clearInterval(pollTimer);
     pollTimer = setInterval(() => { if (!document.hidden) pull(false).catch(() => {}); }, 30000);

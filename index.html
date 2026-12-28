@@ -3762,8 +3762,11 @@ function openDB(){
   });
   return dbPromise;
 }
+function bootBeacon(stage,detail){
+  try{if(window.__arkpileBeacon)window.__arkpileBeacon(stage,detail||"");}catch(e){}
+}
 async function catalogLoadAll(){
-  window.__arkpileBootStage="catalog";
+  window.__arkpileBootStage="catalog";bootBeacon("catalog-start","");
   try{
     const db=await Promise.race([openDB(),
       new Promise((_,rej)=>setTimeout(()=>rej(new Error("catalog open timed out")),8000))]);
@@ -3791,7 +3794,7 @@ async function catalogLoadAll(){
        on the PWA splash with a large catalog — defer them until after
        the shell renders, then fill tiles in. */
     const deferHeavy=()=>{
-      loadPreviews(db).then(()=>{renderLibrary();regenerateMissingRefThumbs().catch(()=>{});});
+      loadPreviews(db).then(()=>{try{renderLibrary();}catch(e){}bootBeacon("refs-check","");regenerateMissingRefThumbs().then(r=>bootBeacon("refs-done","checked="+(r?r.checked:0)+" fixed="+(r?r.fixed:0))).catch(()=>{});});
       loadVideos(db).then(()=>renderLibrary());
     };
     if(window.requestIdleCallback)requestIdleCallback(deferHeavy,{timeout:3000});
@@ -3802,7 +3805,7 @@ async function catalogLoadAll(){
     if(el)el.innerHTML='<p><b>This browser isn\'t letting the sorter remember the Library.</b> <span class="muted">Sorting and export still work; tags just won\'t survive closing the tab here.</span></p>';
   }
   state.catalogLoading=false;
-  window.__arkpileBootStage="catalog-done";
+  window.__arkpileBootStage="catalog-done";bootBeacon("catalog-done","n="+state.catalog.size);
   window.__arkpileUiReady=true;
   try{renderLibrary();}catch(e){}
   try{updateSteps();}catch(e){}
@@ -3886,18 +3889,24 @@ async function idbLoadChunked(db,store,onRecord){
   }
 }
 async function loadPreviews(db){
-  window.__arkpileBootStage="previews";
+  window.__arkpileBootStage="previews";bootBeacon("previews-start","");
   try{
-    let n=0;
+    let n=0,bytes=0;
+    /* Cap boot blob URLs: each pins its blob; hundreds of MB of pinned
+       previews + tile decode can OOM the renderer. Beyond the cap we
+       record size only — tiles fall back to placeholder/shared preview. */
+    const MAX_BOOT_PREVIEW_URLS=240;
     await idbLoadChunked(db,"previews",r=>{
       if(r&&r.hash&&r.blob&&!state.previews.has(r.hash)){
-        state.previews.set(r.hash,URL.createObjectURL(r.blob));
         state.previewSizes.set(r.hash,r.size||r.blob.size||0);
-        if(++n%50===0){try{renderLibrary();}catch(e){}}
+        bytes+=r.size||r.blob.size||0;n++;
+        if(n<=MAX_BOOT_PREVIEW_URLS)state.previews.set(r.hash,URL.createObjectURL(r.blob));
+        if(n%50===0)bootBeacon("previews-chunk","n="+n+" mb="+Math.round(bytes/1048576));
       }
     });
     window.__arkpileBootStage="previews-done";
-  }catch(e){state.previewStorageOk=false;}
+    bootBeacon("previews-done","n="+n+" mb="+Math.round(bytes/1048576));
+  }catch(e){state.previewStorageOk=false;bootBeacon("previews-fail",String(e&&e.message||e).slice(0,90));}
 }
 async function storePreview(hash,blob){
   if(state.previews.has(hash))revokePreviewURL(state.previews.get(hash));
@@ -4171,14 +4180,19 @@ function videoBytesTotal(){
   let total=0;state.videoSizes.forEach(v=>total+=v||0);return total;
 }
 async function loadVideos(db){
+  window.__arkpileBootStage="videos";bootBeacon("videos-start","");
   try{
+    let n=0,bytes=0;
+    const MAX_BOOT_VIDEO_URLS=120; /* blob URLs pin clip bytes; cap at boot */
     await idbLoadChunked(db,"videos",r=>{
       if(r&&r.hash&&r.blob&&!state.videos.has(r.hash)){
-        state.videos.set(r.hash,URL.createObjectURL(r.blob));
         state.videoSizes.set(r.hash,r.size||r.blob.size||0);
+        bytes+=r.size||r.blob.size||0;n++;
+        if(n<=MAX_BOOT_VIDEO_URLS)state.videos.set(r.hash,URL.createObjectURL(r.blob));
       }
     });
-  }catch(e){state.videoStorageOk=false;}
+    bootBeacon("videos-done","n="+n+" mb="+Math.round(bytes/1048576));
+  }catch(e){state.videoStorageOk=false;bootBeacon("videos-fail",String(e&&e.message||e).slice(0,90));}
   renderPreviewStatus(null);
 }
 async function storeVideoCopy(item){
@@ -8732,7 +8746,7 @@ function renderLibrary(){
     return;
   }
   /* grouped by month, newest first (or oldest, per sort) */
-  const shown=filtered.slice(0,state.libShown||300); /* windowed render: DOM stays bounded at 200k */
+  const shown=filtered.slice(0,state.libShown||150); /* windowed render: DOM+decode bounded at 200k */
   let html="",lastMonth=null;
   shown.forEach((r,i)=>{
     const mk=monthKey(r);
@@ -8749,7 +8763,7 @@ function renderLibrary(){
   bindLibTiles($("#lib-list"),filtered.map(r=>r.hash),null);
   const moreBtn=$("#btn-lib-more");
   if(moreBtn){
-    const grow=()=>{state.libShown=(state.libShown||300)+600;renderLibrary();};
+    const grow=()=>{state.libShown=(state.libShown||150)+300;renderLibrary();};
     moreBtn.addEventListener("click",grow);
     const sentinel=$("#lib-more-sentinel");
     if(sentinel&&"IntersectionObserver" in window){
@@ -9317,7 +9331,7 @@ function coverMediaHTML(row,emptyIcon,emptyTitle,emptySub,focal){
   const preview=row?state.previews.get(row.hash):null;
   if(row&&preview){
     const d=rowDate(row);
-    return '<img src="'+preview+'" alt="" loading="lazy"'+focalStyleAttr(row,focal)+
+    return '<img src="'+preview+'" alt="" loading="lazy" decoding="async"'+focalStyleAttr(row,focal)+
       (isVideoRow(row)?videoPreviewImgAttrs(
         d?d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"",
         row.name,row.duration,false):"")+'>';

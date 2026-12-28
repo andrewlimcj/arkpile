@@ -535,6 +535,29 @@ async function main() {
     return "boot-diag live, faces timeouts/progress present";
   });
 
+  await test("post-sync beacons + error beacon + memory guards (code paths)", async () => {
+    // error stage must land via public boot-diag (pre-auth crash capture)
+    const r = await fetch(BASE + "/api/boot-diag", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stage: "error", detail: "e2e stage=render simulated " + RUN }) });
+    assert(r.ok, "boot-diag error " + r.status);
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    for (const m of [/merge-done/, /render-done/, /render-fail/, /backfill-start/,
+      /reconcile-start/, /window-error/, /window-rejection/, /requestIdleCallback\(heavy/])
+      assert(m.test(shared), "shared missing " + m);
+    const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
+    for (const m of [/__arkpileBeacon/, /watchdog-shown/, /unhandledrejection/, /errBeacon/])
+      assert(m.test(worker), "worker missing " + m);
+    const bundle = readFileSync(join(homedir(), "workspace/github-pages/arkpile/index.html"), "utf8");
+    for (const m of [/bootBeacon\("previews-chunk"/, /bootBeacon\("videos-done"/,
+      /bootBeacon\("refs-done"/, /MAX_BOOT_PREVIEW_URLS=240/, /MAX_BOOT_VIDEO_URLS=120/,
+      /libShown\|\|150/, /decoding="async"/])
+      assert(m.test(bundle), "bundle missing " + m);
+    assert(!/\+\+n%50===0\)\{try\{renderLibrary/.test(bundle),
+      "periodic full re-render during preview load still present");
+    return "post-sync/error beacons + boot memory caps present";
+  });
+
   await test("upload stall/lock/beacon code paths", async () => {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     assert(/Stall watchdog: an XHR/.test(shared) && /upload stalled/.test(shared), "xhr stall watchdog missing");
@@ -666,12 +689,12 @@ async function main() {
         const req=indexedDB.open("family-photo-sorter",4);
         req.onsuccess=()=>{const db=req.result;
           const tx=db.transaction(["catalog","previews","videos"],"readwrite");
-          const blob=new Blob([new Uint8Array(200000)],{type:"image/jpeg"});
+          const blob=new Blob([new Uint8Array(500000)],{type:"image/jpeg"});
           for(let i=0;i<144;i++){const h=String(i).padStart(64,"0");
             tx.objectStore("catalog").put({hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
               captured:"2026-12-01T00:00:00Z",people:[],faceBoxes:[]});
             tx.objectStore("previews").put({hash:h,blob,size:blob.size});
-            if(i<12)tx.objectStore("videos").put({hash:h,blob:new Blob([new Uint8Array(2000000)],{type:"video/mp4"}),size:2000000});
+            if(i<12)tx.objectStore("videos").put({hash:h,blob:new Blob([new Uint8Array(5000000)],{type:"video/mp4"}),size:5000000});
           }
           tx.oncomplete=()=>res(1);tx.onerror=()=>rej(tx.error);};
         req.onerror=()=>rej(req.error);})`);
@@ -690,6 +713,7 @@ async function main() {
       const blobImgs = await chrome.evaluate(
         "document.querySelectorAll('.lib-grid .tile img[src^=\"blob:\"]').length");
       assert(previewsLoaded, "chunked preview load produced only " + blobImgs + " blob imgs");
+      assert(tiles <= 150, "library window not bounded: " + tiles + " tiles");
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console/page errors during seeded boot: " + errs.join(" | ").slice(0, 300));
       const snag = await chrome.evaluate("/hit a snag|IDBCursor/.test(document.body.innerText)");

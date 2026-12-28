@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-bootfix2";
+const APP_VERSION = "2026-12-28-postsync1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -129,7 +129,7 @@ async function stagingKeyFor(env, hash) {
    Free/Pro, so proxy cap 95MB; larger uses foreground multipart. */
 async function logUpload(env, req, hash, status, reason, auth) {
   try { await env.DB.prepare("INSERT INTO upload_log (ts,hash_prefix,status,reason,content_type,content_length,auth,kind) VALUES (?,?,?,?,?,?,?,?)")
-    .bind(nowISO(), String(hash||"").slice(0,12), status, String(reason||"").slice(0,120),
+    .bind(nowISO(), String(hash||"").slice(0,12), status, String(reason||"").slice(0,300),
       (req.headers.get("Content-Type")||"").slice(0,80), Number(req.headers.get("Content-Length")||new URL(req.url).searchParams.get("size")||0),
       auth||"", String(auth||"").startsWith("diag:") ? "diag" : (new URL(req.url).searchParams.get("kind")||"original")).run(); } catch(e) {}
 }
@@ -463,12 +463,18 @@ async function serveApp(req, env, ctx) {
     "worker-src 'self' blob:",
     "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self' data:",
   ].join("; ");
-  const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({stage:'shell',detail:location.pathname})}).catch(function(){})}catch(e){}"
-    + "function uiReady(){return !!window.__arkpileUiReady;}"
+  const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';"
+    + "window.__arkpileBeacon=function(stage,detail){try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({stage:String(stage||'').slice(0,40),detail:String(detail||'').slice(0,260)})}).catch(function(){})}catch(e){}};"
+    + "window.__arkpileBeacon('shell',location.pathname);"
+    + "requestAnimationFrame(function(){requestAnimationFrame(function(){window.__arkpilePainted=true;window.__arkpileBeacon('painted','stage='+(window.__arkpileBootStage||'?'))})});"
+    + "var errN=0;function errBeacon(kind,msg,stack){if(errN++>4)return;window.__arkpileBeacon('error',kind+' stage='+(window.__arkpileBootStage||'?')+' '+String(msg||'').slice(0,90)+' '+String(stack||'').replace(/\\s+/g,' ').slice(0,120));}"
+    + "window.addEventListener('error',function(e){errBeacon('error',(e&&e.message)||'script error',e&&e.error&&e.error.stack)});"
+    + "window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;errBeacon('rejection',(r&&r.message)||r,r&&r.stack)});"
+    + "function uiReady(){return !!window.__arkpileUiReady&&!!window.__arkpilePainted;}"
     + "var shown=false;"
     + "var iv=setInterval(function(){"
     + "if(uiReady()){clearInterval(iv);var o=document.getElementById('arkpile-boot-watchdog');if(o)o.remove();return;}"
-    + "if(shown||Date.now()-window.__arkpileBootAt<4000)return;shown=true;"
+    + "if(shown||Date.now()-window.__arkpileBootAt<4000)return;shown=true;window.__arkpileBeacon('watchdog-shown','stage='+(window.__arkpileBootStage||'?'));"
     + "var d=document.createElement('div');d.id='arkpile-boot-watchdog';"
     + "d.setAttribute('style','position:fixed;inset:0;z-index:99999;background:#f7f2e7;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#3d3627;padding:24px;text-align:center');"
     + "d.innerHTML='<div style=\"font-size:22px;font-weight:700\">ArkPile is taking a while\u2026</div>"
@@ -687,7 +693,7 @@ export default {
       if (path === "/api/boot-diag" && req.method === "POST") {
         const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
         if (stage) await logUpload(env, req, "", 0,
-          "boot-" + stage + ": " + String(body.detail || "").slice(0, 100), "diag:boot");
+          "boot-" + stage + ": " + String(body.detail || "").slice(0, 260), "diag:boot");
         return json({ ok: true });
       }
       /* ----- everything below needs a session ----- */
