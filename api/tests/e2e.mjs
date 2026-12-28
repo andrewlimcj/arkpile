@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/<D1_DATABASE_ID>/query", JSON.stringify({ sql })],
+    "/d1/database/6655cf23-bac2-4485-af34-93d3003b85cf/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -1107,6 +1107,17 @@ async function main() {
         boxes:document.querySelector('#viewer-toggle-boxes')?.textContent||""})`);
       assert(/People/.test(viewer.actions)&&/Caption/.test(viewer.actions)&&/Memory/.test(viewer.actions)&&
         /Favourite/.test(viewer.actions)&&/Boxes (on|off)/.test(viewer.boxes),"viewer row "+JSON.stringify(viewer));
+      const vgeo = await chrome.evaluate(`(() => { const bs=[...document.querySelectorAll('#viewer .action-row button')];
+        const r=bs.map(b=>b.getBoundingClientRect()); const head=document.querySelector('#viewer .viewer-head>div');
+        const lab=document.querySelector('#viewer .face-tag-label'); const stage=document.querySelector('#viewer .photo-stage');
+        return {n:bs.length,w:r.map(x=>Math.round(x.width)),h:r.map(x=>Math.round(x.height)),
+          primaryBg:getComputedStyle(bs.find(b=>b.classList.contains('primary'))).backgroundColor,
+          headPad:getComputedStyle(head).paddingRight,
+          labelTop:lab?Math.round(lab.getBoundingClientRect().top):null,
+          stageTop:stage?Math.round(stage.getBoundingClientRect().top):null}; })()`);
+      assert(vgeo.n===5 && Math.max(...vgeo.w)-Math.min(...vgeo.w)<=2 && Math.max(...vgeo.h)-Math.min(...vgeo.h)<=2,
+        "viewer actions unequal "+JSON.stringify(vgeo));
+      assert(vgeo.labelTop===null || vgeo.labelTop>=vgeo.stageTop-2,"viewer label clipped "+JSON.stringify(vgeo));
       await chrome.evaluate("closeViewer()");
       // 9 Memories create order
       await chrome.evaluate(`document.querySelector('[data-nav="memories"]').click();openMemoryForm(null,{});`);

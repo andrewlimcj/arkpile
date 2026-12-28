@@ -2613,6 +2613,33 @@ input,select{min-height:48px;border-radius:var(--r12)}
 .viewer-card.chrome-hidden .viewer-bottom,.viewer-card.chrome-hidden .viewer-head{opacity:0;pointer-events:none}
 .viewer-bottom,.viewer-head{transition:opacity .18s ease}
 @media (prefers-reduced-motion:reduce){.viewer-bottom,.viewer-head{transition:none}}
+
+/* viewer breathing room + action tiles (flowfix3 polish) */
+#viewer .viewer-head{padding:18px 16px 14px;gap:12px;align-items:flex-start}
+#viewer .viewer-head>div{padding-right:150px}
+#viewer .viewer-head h3{font-size:19px;line-height:1.25;overflow-wrap:anywhere}
+#viewer .viewer-media{margin:8px 16px 0}
+#viewer .viewer-bottom{padding:22px 16px 0}
+#viewer .viewer-who-label{margin:0 2px 10px}
+#viewer .viewer-people{gap:10px;margin:0 0 18px}
+#viewer .viewer-people .who{min-height:56px;padding:12px 14px}
+#viewer .action-row{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:4px 0 20px}
+#viewer .action-row button{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;min-height:68px;padding:10px 2px;border-radius:16px;font-size:12px;font-weight:700;line-height:1.15;box-shadow:none}
+#viewer .action-row button .act-ic{font-size:19px;line-height:1;font-weight:400}
+#viewer .action-row button.primary{background:var(--terra-soft);border-color:color-mix(in srgb,var(--terra) 35%,transparent);color:var(--terra)}
+#viewer .caption-block{margin-top:2px}
+#viewer .face-tag-label{margin-top:2px}
+@media(max-width:430px){#viewer .viewer-head>div{padding-right:132px}#viewer .action-row button{font-size:11px}}
+
+/* whole-app alignment pass */
+.wrap{padding-bottom:128px}
+.parsed-chips{margin-left:0;padding-left:0}
+.memory-card .memory-body,.age-card .memory-body,.memory-tile .memory-body{padding:14px 16px 16px;text-align:left}
+.memories-head,.lib-head,.search-head{align-items:center}
+section>h2,section>h3{margin-top:26px;margin-bottom:12px}
+.pile{margin-bottom:10px}
+.chip-row,.filter-row{gap:8px}
+#viewer .viewer-head .back-btn{flex:none}
 </style>
 
 </head>
@@ -3554,13 +3581,13 @@ function faceBoxesHTML(x,selectedIdx,dataAttr){
     const w=Math.min(0.52,Math.max(0.13,label.length*0.023+0.045)),h=0.062,cx=b.x+b.w/2;
     const clampX=v=>Math.max(0.004,Math.min(0.996-w,v));
     const aboveY=b.y-h-0.008,belowY=b.y+b.h+0.008,candidates=[];
-    if(b.y>0.24)candidates.push({x:clampX(cx-w/2),y:aboveY});
+    if(b.y>0.34)candidates.push({x:clampX(cx-w/2),y:aboveY});
     candidates.push({x:clampX(cx-w/2),y:belowY});
-    if(b.y<=0.24)candidates.push({x:clampX(cx-w/2),y:belowY+h+0.012});
-    candidates.push({x:clampX(b.x),y:aboveY},{x:clampX(b.x+b.w-w),y:aboveY});
+    if(b.y<=0.34)candidates.push({x:clampX(cx-w/2),y:belowY+h+0.012});
+    if(b.y>0.34)candidates.push({x:clampX(b.x),y:aboveY},{x:clampX(b.x+b.w-w),y:aboveY});
     candidates.push({x:clampX(b.x),y:belowY},{x:clampX(b.x+b.w-w),y:belowY});
     for(let k=1;k<=3;k++){
-      candidates.push({x:clampX(cx-w/2),y:aboveY-k*(h+0.006)});
+      if(b.y>0.34)candidates.push({x:clampX(cx-w/2),y:aboveY-k*(h+0.006)});
       candidates.push({x:clampX(cx-w/2),y:belowY+k*(h+0.006)});
     }
     const overlaps=(p,q)=>p.x<q.x+q.w&&q.x<p.x+w&&p.y<q.y+q.h&&q.y<p.y+h;
@@ -13673,11 +13700,11 @@ function afterViewer(){
     bottom.appendChild(people);
     const actions=document.createElement("div");
     actions.className="action-row";
-    fav.textContent=fav.getAttribute("aria-pressed")==="true"?"★ Favourite":"☆ Favourite";
+    fav.innerHTML='<span class="act-ic">'+(fav.getAttribute("aria-pressed")==="true"?"★":"☆")+'</span><span>Favourite</span>';
     actions.appendChild(fav);
-    if(addMem){addMem.textContent="＋ Memory";addMem.classList.add("primary");actions.appendChild(addMem);}
+    if(addMem){addMem.innerHTML='<span class="act-ic">＋</span><span>Memory</span>';addMem.classList.add("primary");actions.appendChild(addMem);}
     const infoBtn=document.createElement("button");
-    infoBtn.type="button";infoBtn.textContent="ⓘ Info";infoBtn.setAttribute("aria-pressed","false");
+    infoBtn.type="button";infoBtn.innerHTML='<span class="act-ic">ⓘ</span><span>Info</span>';infoBtn.setAttribute("aria-pressed","false");
     infoBtn.addEventListener("click",()=>{
       const on=!info.classList.contains("show");
       info.classList.toggle("show",on);
@@ -13688,10 +13715,10 @@ function afterViewer(){
       if(on&&extra)extra.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"start"});
     });
     actions.appendChild(infoBtn);
-    const peopleBtn=document.createElement("button");peopleBtn.type="button";peopleBtn.textContent="☺ People";
+    const peopleBtn=document.createElement("button");peopleBtn.type="button";peopleBtn.innerHTML='<span class="act-ic">☺</span><span>People</span>';
     peopleBtn.addEventListener("click",()=>{people.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});const f=people.querySelector("button");if(f)f.focus();});
     actions.insertBefore(peopleBtn,actions.firstChild);
-    const capBtn=document.createElement("button");capBtn.type="button";capBtn.textContent="✎ Caption";
+    const capBtn=document.createElement("button");capBtn.type="button";capBtn.innerHTML='<span class="act-ic">✎</span><span>Caption</span>';
     capBtn.addEventListener("click",()=>{const cb=card.querySelector("#viewer-caption-block");if(cb)cb.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});const ta=card.querySelector("#viewer-notes");if(ta)ta.focus();});
     actions.insertBefore(capBtn,infoBtn);
     bottom.appendChild(actions);
