@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-bootpolish1";
+const APP_VERSION = "2026-12-28-calmboot1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -467,10 +467,10 @@ async function serveApp(req, env, ctx) {
     "worker-src 'self' blob:",
     "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self' data:",
   ].join("; ");
-  /* Branded boot loading screen. Deliberately NOT shown on a normal
-     boot: it only fades in after 4s without UI-ready+paint, so a
-     healthy load never flashes it. Reset appears with it (i.e. only
-     after a 4s stall). Reduced-motion gets a static version. */
+  /* Branded boot loading screen, cold boot only: shown from first
+     paint with a minimum ~900ms display + fade-out, so boot feels
+     calm instead of flickery (Andrew). Reset/hint appear only after
+     a 4s stall. Reduced-motion gets a static version. */
   const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';"
     + "window.__arkpileBeacon=function(stage,detail){try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({stage:String(stage||'').slice(0,40),detail:String(detail||'').slice(0,260)})}).catch(function(){})}catch(e){}};"
     + "window.__arkpileBeacon('shell',location.pathname);"
@@ -480,8 +480,9 @@ async function serveApp(req, env, ctx) {
     + "window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;errBeacon('rejection',(r&&r.message)||r,r&&r.stack)});"
     + "function uiReady(){return !!window.__arkpileUiReady&&!!window.__arkpilePainted;}"
     + "var STAGES={shell:'Opening your pile\\u2026',shared:'Opening your pile\\u2026',sync:'Loading shared pile\\u2026','merge-done':'Almost there\\u2026',render:'Almost there\\u2026','render-done':'Almost there\\u2026','post-sync':'Almost there\\u2026'};"
-    + "var shown=false;"
-    + "function showLoading(){if(shown||uiReady())return;shown=true;"
+    + "var shown=false,MIN_MS=900;"
+    + "try{if(localStorage.getItem('arkpile_session_known'))document.documentElement.classList.add('arkpile-shared-known')}catch(e){}"
+    + "function showLoading(){if(shown)return;shown=true;"
     + "window.__arkpileBeacon('watchdog-shown','stage='+(window.__arkpileBootStage||'?')+' after='+Math.round(Date.now()-window.__arkpileBootAt));"
     + "var st=document.createElement('style');st.id='arkpile-boot-style';st.textContent="
     + "'#arkpile-boot-watchdog{position:fixed;inset:0;z-index:2147483647;background:#f7f2e7;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;font-family:\"Public Sans\",system-ui,sans-serif;color:#3d3627;opacity:0;transition:opacity .45s ease}'"
@@ -497,8 +498,11 @@ async function serveApp(req, env, ctx) {
     + "+'#arkpile-boot-watchdog .bar i{display:block;height:100%;width:42%;border-radius:999px;background:linear-gradient(90deg,#3e7c59,#d9a441,#3e7c59);animation:arkShimmer 1.4s ease-in-out infinite alternate}'"
     + "+'@keyframes arkShimmer{0%{transform:translateX(-15%)}100%{transform:translateX(155%)}}'"
     + "+'#arkpile-boot-watchdog .stage{font-size:14.5px;font-weight:600;color:#6b6250}'"
-    + "+'#arkpile-boot-watchdog .hint{font-size:13px;color:#8a7c5f;max-width:300px;line-height:1.45}'"
-    + "+'#arkpile-boot-watchdog button{border:1px solid #d8c9a3;border-radius:999px;background:#fffdf6;color:#3e7c59;font:700 14px \"Public Sans\",system-ui,sans-serif;padding:11px 22px;margin-top:8px;cursor:pointer}'"
+    + "+'#arkpile-boot-watchdog .hint{font-size:13px;color:#8a7c5f;max-width:300px;line-height:1.45;opacity:0;transition:opacity .4s ease}'"
+    + "+'#arkpile-boot-watchdog.stalled .hint{opacity:1}'"
+    + "+'.arkpile-shared-known .mock-pill{visibility:hidden}'"
+    + "+'#arkpile-boot-watchdog button{border:1px solid #d8c9a3;border-radius:999px;background:#fffdf6;color:#3e7c59;font:700 14px \"Public Sans\",system-ui,sans-serif;padding:11px 22px;margin-top:8px;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .4s ease}'"
+    + "+'#arkpile-boot-watchdog.stalled button{opacity:1;pointer-events:auto}'"
     + "+'@media (prefers-reduced-motion:reduce){#arkpile-boot-watchdog{transition:none}#arkpile-boot-watchdog .mark,#arkpile-boot-watchdog .waves,#arkpile-boot-watchdog .bar i{animation:none}}';"
     + "document.head.appendChild(st);"
     + "var d=document.createElement('div');d.id='arkpile-boot-watchdog';d.setAttribute('role','status');d.setAttribute('aria-live','polite');"
@@ -519,12 +523,13 @@ async function serveApp(req, env, ctx) {
     + "(document.body||document.documentElement).appendChild(d);"
     + "requestAnimationFrame(function(){requestAnimationFrame(function(){d.classList.add('on')})});"
     + "document.getElementById('arkpile-boot-reset').onclick=function(){var done=function(){location.replace('/?r='+Date.now())};var jobs=[];try{if(window.caches)jobs.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k)}))}))}catch(e){}try{if(navigator.serviceWorker)jobs.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))}))}catch(e){}Promise.all(jobs).then(done,done);setTimeout(done,3000);};}"
+    + "showLoading();"
     + "var iv=setInterval(function(){"
-    + "if(uiReady()){clearInterval(iv);var o=document.getElementById('arkpile-boot-watchdog');"
+    + "if(uiReady()&&Date.now()-window.__arkpileBootAt>=MIN_MS){clearInterval(iv);var o=document.getElementById('arkpile-boot-watchdog');"
     + "if(o){o.classList.remove('on');setTimeout(function(){o.remove();var st=document.getElementById('arkpile-boot-style');if(st)st.remove();},480);}return;}"
     + "var el=document.getElementById('arkpile-boot-stage');"
     + "if(el){var t=STAGES[window.__arkpileBootStage]||'Opening your pile\\u2026';if(el.textContent!==t)el.textContent=t;}"
-    + "if(!shown&&Date.now()-window.__arkpileBootAt>=4000)showLoading();"
+    + "if(Date.now()-window.__arkpileBootAt>=4000){var o2=document.getElementById('arkpile-boot-watchdog');if(o2&&!o2.classList.contains('stalled')){o2.classList.add('stalled');window.__arkpileBeacon('watchdog-stalled','stage='+(window.__arkpileBootStage||'?'));}}"
     + "},250);})();</" + "script>";
   html = html
     .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,

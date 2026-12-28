@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/<d1-database-id>/query", JSON.stringify({ sql })],
+    "/d1/database/__D1_DATABASE_ID__/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -453,9 +453,11 @@ async function main() {
     const html = await head.text();
     assert(html.includes("arkpile-boot-watchdog") && html.indexOf("arkpile-boot-watchdog") < html.indexOf("/shared.js"),
       "watchdog not inline before shared.js");
-    /* Branded loading screen: only after 4s stall, never on normal boot. */
-    assert(!/showReset\('early'\)/.test(worker), "watchdog still shows immediately");
-    assert(/>=4000/.test(worker), "watchdog 4s gate missing");
+    /* Branded loading: min ~900ms cold boot, Reset only after 4s stall. */
+    assert(/MIN_MS=900/.test(worker), "min branded display missing");
+    assert(/>=4000/.test(worker) && /stalled/.test(worker), "watchdog 4s reset gate missing");
+    assert(/arkpile-shared-known/.test(worker) && /mock-pill/.test(shared), "chip space reserve missing");
+    assert(/statusShownAt/.test(shared) && /800/.test(shared), "status min-display missing");
     for (const m of [/arkBob/, /arkShimmer/, /arkWave/, /prefers-reduced-motion/,
       /Opening your pile/, /Preserving what matters/, /transition:opacity/])
       assert(m.test(worker), "branded loading missing " + m);
@@ -463,7 +465,7 @@ async function main() {
     for (const m of [/bootPrefetch/, /firstPagePath/, /bootstrap\?lite=1/,
       /state\.catalog\.size === 0/])
       assert(m.test(shared), "boot prefetch/delta missing " + m);
-    return "watchdogs + cleanup + branded 4s loading + boot prefetch present";
+    return "watchdogs + cleanup + calm branded boot + boot prefetch present";
   });
 
   await test("diag beacon lands in upload_log", async () => {
@@ -637,33 +639,40 @@ async function main() {
     await new Promise(r => mirror.listen(0, "127.0.0.1", r));
     const LOCAL = `http://127.0.0.1:${mirror.address().port}`;
     chrome = await launchChrome();
-    await test("watchdog loading screen: hidden <4s, branded after, screenshot", async () => {
+    await test("watchdog loading: branded min 900ms, reset only 4s stall, screenshot", async () => {
       const t0 = Date.now();
       await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test" });
-      await new Promise(r => setTimeout(r, 1500));
-      const early = await chrome.evaluate("!!document.getElementById('arkpile-boot-watchdog')");
-      assert(!early, "watchdog overlay flashed before 4s on normal load");
-      const shown = await chrome.waitFor(
-        "!!document.getElementById('arkpile-boot-watchdog')", 6000);
+      await new Promise(r => setTimeout(r, 300));
+      const early = await chrome.evaluate(`(() => { const d=document.getElementById('arkpile-boot-watchdog');
+        return d ? {cls:d.className, resetOp:getComputedStyle(document.getElementById('arkpile-boot-reset')).opacity} : null; })()`);
+      assert(early && !/stalled/.test(early.cls) && early.resetOp === "0",
+        "branded loading/reset state wrong early: " + JSON.stringify(early));
+      await chrome.evaluate("window.__arkpileUiReady = true");
+      await new Promise(r => setTimeout(r, 300));
+      assert(await chrome.evaluate("!!document.getElementById('arkpile-boot-watchdog')"),
+        "loading dismissed before min 900ms");
+      const gone = await chrome.waitFor("!document.getElementById('arkpile-boot-watchdog')", 3000);
       const elapsed = Date.now() - t0;
-      assert(shown && elapsed >= 3800, "watchdog appeared at " + elapsed + "ms");
+      assert(gone && elapsed >= 850, "dismissed at " + elapsed + "ms");
+      /* Stall path: reload, never ready, reset appears after 4s. */
+      const t1 = Date.now();
+      await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test?stall=1" });
+      const stalled = await chrome.waitFor(
+        "document.getElementById('arkpile-boot-watchdog')?.classList.contains('stalled')", 7000);
+      const stallElapsed = Date.now() - t1;
+      assert(stalled && stallElapsed >= 3800, "reset gate at " + stallElapsed + "ms");
       const ui = await chrome.evaluate(`(() => { const d = document.getElementById('arkpile-boot-watchdog');
-        return { text: d.innerText, cls: d.className,
-          stage: document.getElementById('arkpile-boot-stage')?.textContent,
+        return { text: d.innerText, stage: document.getElementById('arkpile-boot-stage')?.textContent,
           reset: !!document.getElementById('arkpile-boot-reset'),
           mark: !!d.querySelector('svg.mark'), bar: !!d.querySelector('.bar i') }; })()`);
-      assert(/ArkPile/.test(ui.text) && /Preserving what matters/.test(ui.text), "branding missing: " + ui.text);
-      assert(/Opening your pile/.test(ui.stage || ""), "stage text: " + ui.stage);
-      assert(ui.reset && ui.mark && ui.bar, "reset/mark/shimmer missing " + JSON.stringify(ui));
-      await new Promise(r => setTimeout(r, 700)); // fade-in completes
+      assert(/ArkPile/.test(ui.text) && /Preserving what matters/.test(ui.text), "branding missing");
+      assert(ui.reset && ui.mark && ui.bar, "reset/mark/shimmer missing");
+      await new Promise(r => setTimeout(r, 700));
       const shot = await chrome.page("Page.captureScreenshot", { format: "png" });
       const shotPath = join(TMP, "watchdog-loading.png");
       writeFileSync(shotPath, Buffer.from(shot.result.data, "base64"));
-      /* uiReady dismisses it (fade out + remove) */
-      await chrome.evaluate("window.__arkpileUiReady = true");
-      const gone = await chrome.waitFor("!document.getElementById('arkpile-boot-watchdog')", 3000);
-      assert(gone, "watchdog did not dismiss on uiReady");
-      return `hidden at 1.5s, branded screen at ${elapsed}ms, screenshot ${shotPath}, dismisses on ready`;
+      try { writeFileSync(join(API_DIR, "tests/screenshots/watchdog-loading.png"), Buffer.from(shot.result.data, "base64")); } catch {}
+      return `branded from first paint, min display ${elapsed}ms, reset at ${stallElapsed}ms, screenshot ${shotPath}`;
     });
 
     await test("browser boot workers.dev (auth overlay, no console errors)", async () => {

@@ -13,7 +13,7 @@
 
   const css = document.createElement("style");
   css.textContent = `
-    #shared-bar{position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;z-index:9000;cursor:pointer;
+    #shared-bar{min-width:118px;justify-content:center;animation:sharedFade .45s ease both;position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;z-index:9000;cursor:pointer;
       display:flex;gap:6px;align-items:center;background:rgba(255,250,238,.94);border:1px solid #e2d5b8;
       border-radius:999px;padding:5px 6px 5px 12px;font:600 12.5px/1.2 system-ui,sans-serif;color:#3d3627;
       box-shadow:0 4px 18px rgba(61,54,39,.16);backdrop-filter:blur(6px)}
@@ -23,6 +23,7 @@
     #shared-bar:not(.open) button{display:none}
     #shared-bar .dot{width:8px;height:8px;border-radius:50%;background:#3e7c59;flex:none}
     #shared-bar .dot.busy{background:#d99a3d;animation:sharedPulse 1s infinite alternate}
+    @keyframes sharedFade{from{opacity:0}to{opacity:1}}
     @keyframes sharedPulse{from{opacity:.4}to{opacity:1}}
     #shared-overlay{position:fixed;inset:0;z-index:10000;background:#f7f2e7;display:flex;
       align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif}
@@ -54,15 +55,17 @@
       background:#b5452f;color:#fff;font:700 12px system-ui;padding:5px 11px;cursor:pointer;flex:none}
     #shared-statusbar button.dismiss{background:transparent;color:#6b6250;font-size:15px;
       line-height:1;padding:6px 7px;margin:-4px -8px -4px -4px}
+    .mock-pill{visibility:hidden}
     .shared-phone-only{position:absolute;left:6px;bottom:6px;z-index:3;background:rgba(61,54,39,.88);
       color:#fff8e8;border-radius:999px;padding:3px 8px;font:700 10.5px system-ui,sans-serif;pointer-events:none}
     .tile-media{position:relative}
     #viewer-sync-state{font:600 12.5px system-ui,sans-serif;color:#3e7c59;margin-top:2px}
     #viewer-sync-state.local-only{color:#b5452f}
     #lib-sync-count{font:600 12.5px system-ui,sans-serif;color:#6b6250;margin:6px 2px}
-    @media (prefers-reduced-motion:reduce){#shared-bar .dot.busy{animation:none}
+    @media (prefers-reduced-motion:reduce){#shared-bar{animation:none}#shared-bar .dot.busy{animation:none}
       #shared-statusbar .fill{transition:none}}`;
   document.head.appendChild(css);
+  try { if (localStorage.getItem("arkpile_session_known")) document.documentElement.classList.add("arkpile-shared-known"); } catch (e) {}
   const fixCopy = () => { document.querySelectorAll("p,div,span").forEach(el => {
     if (el.children.length) return;
     if (el.textContent.includes("Everything happens on this device")) el.textContent = el.textContent.replace("Everything happens on this device.", "Face detection stays on this device; photos go to your shared family pile.");
@@ -123,6 +126,7 @@
     const proc = $s("#add-processing");
     return !!(proc && !proc.hidden && proc.offsetParent !== null);
   }
+  let statusShownAt = 0, statusLabel = "", statusTimer = null;
   function renderStatusBar() {
     let el = $s("#shared-statusbar");
     if (!el) {
@@ -141,7 +145,20 @@
         ((priority[a.id] ?? 9) - (priority[b.id] ?? 9)) || (a.ts - b.ts));
     const active = tasks.find(t => !t.failed);
     const shown = active || tasks[0];
-    if (!shown) { el.className = ""; el.style.display = "none"; return; }
+    if (!shown) {
+      const wait = 800 - (Date.now() - statusShownAt);
+      if (statusShownAt && wait > 0) { clearTimeout(statusTimer);
+        statusTimer = setTimeout(renderStatusBar, wait); return; }
+      statusShownAt = 0; statusLabel = "";
+      el.className = ""; el.style.display = "none"; return; }
+    const nextLabel = shown.label;
+    if (statusLabel && nextLabel !== statusLabel && !shown.failed &&
+        Date.now() - statusShownAt < 800) {
+      clearTimeout(statusTimer);
+      statusTimer = setTimeout(renderStatusBar, 800 - (Date.now() - statusShownAt));
+      return; // single stable label, min 800ms display
+    }
+    if (nextLabel !== statusLabel) { statusLabel = nextLabel; statusShownAt = Date.now(); }
     el.className = "show" + (shown.failed ? " failed" : "");
     el.style.display = "flex";
     const extra = tasks.length > 1 ? " · +" + (tasks.length - 1) + " more" : "";
@@ -184,14 +201,15 @@
   }
   function setStatus(text, busy) {
     const el = $s("#shared-status");
-    if (el) el.textContent = /shared \u2713$/.test(text) ? syncCountLabel() : text.replace(/^[^·]+· /,"");
+    if (el && !busy) el.textContent = syncCountLabel(); // busy: dot only, no label flicker
     const dot = $s("#shared-dot"); if (dot) dot.className = "dot" + (busy ? " busy" : "");
   }
   /* ---------- local-vs-shared visibility ----------
      Library All counts the local catalog union; the shared pile may
      hold fewer (interrupted upload, lost file handles). Every count
      must explain itself: chip + Library line + tile badge + viewer. */
-  let serverTotal = null;
+  let serverTotal = Number(localStorage.getItem("arkpile_server_total") || NaN);
+  if (!Number.isFinite(serverTotal)) serverTotal = null;
   function syncCounts() {
     let shared = 0; const localOnly = [];
     try {
@@ -407,7 +425,7 @@
     if ($s("#shared-bar")) return;
     const bar = document.createElement("div");
     bar.id = "shared-bar";
-    bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${me.name}</span>
+    bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${syncCountLabel()}</span>
       <button id="sh-refs" title="Sync face reference photos">Faces</button>
       ${me.is_admin ? '<button id="sh-invite-btn" class="ghost">Invite</button>' : ""}
       <button id="sh-out" class="ghost">Sign out</button>`;
@@ -486,7 +504,7 @@
     let data, firstPage;
     try {
       [data, firstPage] = await Promise.all([bootstrapP, firstPageP]);
-      if (data.total != null) serverTotal = data.total;
+      if (data.total != null) { serverTotal = data.total; try{localStorage.setItem("arkpile_server_total",String(serverTotal));}catch(e){} }
     } catch (e) { if (first) failTask("sync", "Couldn't load shared pile (" + friendly(e).slice(0, 90) + ")",
       () => pull(true).catch(() => {})); throw e; }
     /* Delta boot assumes the local catalog survived. If it was cleared
@@ -1628,6 +1646,8 @@
   }
 
   async function startShared() {
+    try { localStorage.setItem("arkpile_session_known", "1"); } catch (e) {}
+    fixCopy();
     window.__arkpileUiReady = true;
     showBar();
     installHooks();
