@@ -1,0 +1,696 @@
+// ArkPile Phase 1 — shared pile MVP.
+// One origin: this Worker serves the ArkPile app (proxied from the
+// published GitHub Pages build, CSP widened only for S3 + model host,
+// shared-mode script injected), the JSON API, passkey auth, and
+// presigned S3 URLs. Photo bytes go phone <-> S3 directly.
+// Face descriptors never reach this Worker: only tags, box
+// coordinates/labels, and reference-photo keys sync.
+const BUCKET = "arkpile-family-archive";
+const REGION = "ap-southeast-1";
+const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
+const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
+const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
+const SHARED_JS = __SHARED_JS__;
+const ICON_192_B64 = __ICON_192_B64__;
+const ICON_512_B64 = __ICON_512_B64__;
+const APPLE_ICON_B64 = __APPLE_ICON_B64__;
+const MANIFEST = {
+  name: "ArkPile", short_name: "ArkPile",
+  description: "Sort family photos into piles, tag people, preserve what matters.",
+  start_url: "/", scope: "/", display: "standalone",
+  background_color: "#f7f2e7", theme_color: "#f7f2e7",
+  icons: [
+    { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" },
+    { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
+  ],
+};
+function pngResponse(b64) {
+  return new Response(unb64url(b64.replace(/\+/g, "-").replace(/\//g, "_")),
+    { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" } });
+}
+const SESSION_DAYS = 30;
+
+/* ---------- small helpers ---------- */
+const enc = new TextEncoder(), dec = new TextDecoder();
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+async function sha256(data) {
+  const buf = typeof data === "string" ? enc.encode(data) : data;
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+}
+async function sha256hex(s) { return hex(await sha256(s)); }
+async function hmac(key, msg) {
+  const k = typeof key === "string" ? enc.encode(key) : key;
+  const ck = await crypto.subtle.importKey("raw", k, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", ck, enc.encode(msg)));
+}
+function b64url(bytes) {
+  let s = ""; const b = new Uint8Array(bytes);
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function unb64url(s) {
+  s = String(s || "").replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  const bin = atob(s), out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+const rand = n => b64url(crypto.getRandomValues(new Uint8Array(n)));
+const nowISO = () => new Date().toISOString();
+const json = (obj, status = 200, headers = {}) =>
+  new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers } });
+const err = (msg, status = 400) => json({ error: msg }, status);
+
+/* ---------- S3 presign (SigV4) ---------- */
+async function signingKey(env, date) {
+  let k = await hmac("AWS4" + env.AWS_SECRET_ACCESS_KEY, date);
+  k = await hmac(k, REGION); k = await hmac(k, "s3"); k = await hmac(k, "aws4_request");
+  return k;
+}
+async function presign(env, method, key, expires = 900, extra = {}) {
+  const now = new Date(), amz = now.toISOString().replace(/[:-]|\.\d{3}/g, ""), date = amz.slice(0, 8);
+  const scope = `${date}/${REGION}/s3/aws4_request`;
+  const params = {
+    ...extra,
+    "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+    "X-Amz-Credential": `${env.AWS_ACCESS_KEY_ID}/${scope}`,
+    "X-Amz-Date": amz, "X-Amz-Expires": String(expires), "X-Amz-SignedHeaders": "host",
+  };
+  // Canonical query: sorted by name, RFC3986-encoded (URLSearchParams
+  // encodes space as +, which S3 canonicalisation does not accept).
+  const qs = Object.keys(params).sort()
+    .map(n => `${encodeURIComponent(n)}=${encodeURIComponent(params[n])}`).join("&");
+  const canonPath = "/" + key.split("/").map(encodeURIComponent).join("/");
+  const canon = `${method}\n${canonPath}\n${qs}\nhost:${S3_HOST}\n\nhost\nUNSIGNED-PAYLOAD`;
+  const sts = `AWS4-HMAC-SHA256\n${amz}\n${scope}\n${await sha256hex(canon)}`;
+  const sig = hex(await hmac(await signingKey(env, date), sts));
+  return `https://${S3_HOST}${canonPath}?${qs}&X-Amz-Signature=${sig}`;
+}
+/* Signed S3 request from the Worker itself (list/head only — photo
+   bytes still travel phone <-> S3 directly). */
+async function s3SignedFetch(env, method, key, query = {}) {
+  const now = new Date(), amz = now.toISOString().replace(/[:-]|\.\d{3}/g, ""), date = amz.slice(0, 8);
+  const scope = `${date}/${REGION}/s3/aws4_request`;
+  const qs = Object.keys(query).sort()
+    .map(n => `${encodeURIComponent(n)}=${encodeURIComponent(query[n])}`).join("&");
+  const canonPath = key ? "/" + key.split("/").map(encodeURIComponent).join("/") : "/";
+  const payloadHash = await sha256hex("");
+  const canon = `${method}\n${canonPath}\n${qs}\nhost:${S3_HOST}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amz}\n\nhost;x-amz-content-sha256;x-amz-date\n${payloadHash}`;
+  const sts = `AWS4-HMAC-SHA256\n${amz}\n${scope}\n${await sha256hex(canon)}`;
+  const sig = hex(await hmac(await signingKey(env, date), sts));
+  return fetch(`https://${S3_HOST}${canonPath}${qs ? "?" + qs : ""}`, {
+    method,
+    headers: {
+      "x-amz-date": amz, "x-amz-content-sha256": payloadHash,
+      Authorization: `AWS4-HMAC-SHA256 Credential=${env.AWS_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}`,
+    },
+  });
+}
+/* First staging object key for a hash, or "" — lets the client recover
+   originals that landed before their catalog row was created. */
+async function stagingKeyFor(env, hash) {
+  try {
+    const r = await s3SignedFetch(env, "GET", "", {
+      "list-type": "2", prefix: `staging/${hash}/`, "max-keys": "1",
+    });
+    if (!r.ok) return "";
+    const xml = await r.text();
+    const m = xml.match(/<Key>([^<]+)<\/Key>/);
+    return m ? m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">") : "";
+  } catch (e) { return ""; }
+}
+const KEY_RE = /^(staging|previews|face-references|rejects|manifest|archive)\/[A-Za-z0-9._\-/]+$/;
+const HASH_RE = /^[a-f0-9]{64}$/;
+
+/* ---------- minimal CBOR decoder (WebAuthn attestation) ---------- */
+function cborDecode(bytes, offset = 0) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = offset;
+  function readArg(ai) {
+    if (ai < 24) return ai;
+    if (ai === 24) return dv.getUint8(pos++);
+    if (ai === 25) { const v = dv.getUint16(pos); pos += 2; return v; }
+    if (ai === 26) { const v = dv.getUint32(pos); pos += 4; return v; }
+    if (ai === 27) { const v = Number(dv.getBigUint64(pos)); pos += 8; return v; }
+    throw new Error("cbor arg");
+  }
+  function decode() {
+    const ib = dv.getUint8(pos++), major = ib >> 5, ai = ib & 31;
+    if (major === 7) {
+      if (ai === 20) return false; if (ai === 21) return true; if (ai === 22) return null;
+      if (ai === 25) { pos += 2; return 0; }
+      if (ai === 26) { const v = dv.getFloat32(pos); pos += 4; return v; }
+      if (ai === 27) { const v = dv.getFloat64(pos); pos += 8; return v; }
+      throw new Error("cbor simple");
+    }
+    const arg = readArg(ai);
+    switch (major) {
+      case 0: return arg;
+      case 1: return -1 - arg;
+      case 2: { const v = bytes.slice(pos, pos + arg); pos += arg; return v; }
+      case 3: { const v = dec.decode(bytes.slice(pos, pos + arg)); pos += arg; return v; }
+      case 4: { const a = []; for (let i = 0; i < arg; i++) a.push(decode()); return a; }
+      case 5: { const m = new Map(); for (let i = 0; i < arg; i++) { const k = decode(); m.set(k, decode()); } return m; }
+      case 6: return decode();
+      default: throw new Error("cbor major");
+    }
+  }
+  const value = decode();
+  return { value, bytesRead: pos - offset };
+}
+
+/* ---------- WebAuthn ---------- */
+function parseAuthData(buf) {
+  const rpIdHash = buf.slice(0, 32);
+  const flags = buf[32];
+  const counter = new DataView(buf.buffer, buf.byteOffset).getUint32(33);
+  let credId = null, coseKey = null;
+  if (flags & 0x40) { // attested credential data present
+    const credIdLen = new DataView(buf.buffer, buf.byteOffset).getUint16(53);
+    credId = buf.slice(55, 55 + credIdLen);
+    coseKey = cborDecode(buf, 55 + credIdLen).value;
+  }
+  return { rpIdHash, flags, counter, credId, coseKey };
+}
+function coseToJwk(cose) {
+  const kty = cose.get(1), alg = cose.get(3);
+  if (kty === 2 && alg === -7) { // EC2 P-256 ES256
+    return { kty: "EC", crv: "P-256", x: b64url(cose.get(-2)), y: b64url(cose.get(-3)), alg: "ES256" };
+  }
+  if (kty === 3 && alg === -257) { // RSA RS256
+    return { kty: "RSA", n: b64url(cose.get(-1)), e: b64url(cose.get(-2)), alg: "RS256" };
+  }
+  throw new Error("unsupported passkey algorithm");
+}
+async function verifyAssertion(jwk, authData, clientDataJSON, signature) {
+  const hash = await sha256(clientDataJSON);
+  const signed = new Uint8Array(authData.length + hash.length);
+  signed.set(authData); signed.set(hash, authData.length);
+  let key, algo, sig = signature;
+  if (jwk.alg === "ES256") {
+    key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y },
+      { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    algo = { name: "ECDSA", hash: "SHA-256" };
+    // WebAuthn ES256 signatures are ASN.1 DER; WebCrypto wants raw r||s.
+    sig = derToRaw(signature);
+  } else {
+    key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e },
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    algo = { name: "RSASSA-PKCS1-v1_5" };
+  }
+  return crypto.subtle.verify(algo, key, sig, signed);
+}
+function derToRaw(der) {
+  let pos = 0;
+  if (der[pos++] !== 0x30) throw new Error("bad sig");
+  pos++; // sequence length (short form for P-256)
+  const readInt = () => {
+    if (der[pos++] !== 0x02) throw new Error("bad sig");
+    const len = der[pos++];
+    let v = der.slice(pos, pos + len); pos += len;
+    while (v.length > 32 && v[0] === 0) v = v.slice(1);
+    const out = new Uint8Array(32); out.set(v, 32 - v.length);
+    return out;
+  };
+  const r = readInt(), s = readInt();
+  const raw = new Uint8Array(64); raw.set(r); raw.set(s, 32);
+  return raw;
+}
+async function checkClientData(clientDataJSON, expectedType, expectedChallenge, origin) {
+  const cd = JSON.parse(dec.decode(clientDataJSON));
+  if (cd.type !== expectedType) throw new Error("clientData type");
+  if (cd.challenge !== expectedChallenge) throw new Error("challenge mismatch");
+  if (cd.origin !== origin) throw new Error("origin mismatch");
+  return cd;
+}
+
+/* ---------- sessions / users ---------- */
+async function sessionUser(env, req) {
+  const cookie = req.headers.get("Cookie") || "";
+  const m = cookie.match(/(?:^|;\s*)arkpile_session=([^;]+)/);
+  if (!m) return null;
+  const tokenHash = await sha256hex(m[1]);
+  const row = await env.DB.prepare(
+    "SELECT s.expires_at, u.id, u.name, u.is_admin FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?")
+    .bind(tokenHash).first();
+  if (!row || new Date(row.expires_at) < new Date()) return null;
+  return { id: row.id, name: row.name, is_admin: !!row.is_admin };
+}
+async function createSession(env, userId, label) {
+  const token = rand(32);
+  const expires = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
+  await env.DB.prepare("INSERT INTO sessions (token_hash,user_id,expires_at,created_at,label) VALUES (?,?,?,?,?)")
+    .bind(await sha256hex(token), userId, expires, nowISO(), label || "").run();
+  return `arkpile_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`;
+}
+async function event(env, hash, actor, action, detail) {
+  try {
+    await env.DB.prepare("INSERT INTO events (hash,actor,action,detail,created_at) VALUES (?,?,?,?,?)")
+      .bind(hash || "", actor || "", action, typeof detail === "string" ? detail : JSON.stringify(detail || {}), nowISO()).run();
+  } catch (e) { /* activity log must never break the action */ }
+}
+
+/* ---------- items ---------- */
+function entryFromRow(row) {
+  let entry = {};
+  try { entry = JSON.parse(row.entry_json || "{}"); } catch (e) {}
+  return { ...entry, hash: row.hash, version: row.version, added_by: row.added_by || "",
+    staging_key: row.staging_key || "", preview_key: row.preview_key || "", status: row.status || "staging" };
+}
+async function itemPayload(env, row) {
+  const e = entryFromRow(row);
+  if (row.preview_key) e.preview_url = await presign(env, "GET", row.preview_key, 3600);
+  const isVideo = /^video\//.test(row.media_type || "") || /\.(mov|mp4|m4v|webm|3gp)$/i.test(row.filename || "");
+  if (isVideo && row.staging_key) e.original_url = await presign(env, "GET", row.staging_key, 3600);
+  return e;
+}
+async function upsertItem(env, user, body, isCreate) {
+  const entry = body.entry || {};
+  const hash = String(body.hash || entry.hash || "");
+  if (!HASH_RE.test(hash)) return err("bad hash");
+  // Never store descriptors, even if a client sends them.
+  delete entry.desc; delete entry.descriptor; delete entry.descriptors;
+  if (Array.isArray(entry.faceBoxes)) entry.faceBoxes = entry.faceBoxes.map(f => {
+    const { desc, descriptor, ...rest } = f || {}; return rest;
+  });
+  const existing = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
+  if (existing && isCreate) {
+    await event(env, hash, user.name, "also_added", {});
+    return json({ ok: true, deduped: true, item: await itemPayload(env, existing) });
+  }
+  let people = Array.isArray(entry.people) ? entry.people.slice(0, 8) : [];
+  if (existing) {
+    let prev = {}; try { prev = JSON.parse(existing.entry_json || "{}"); } catch (e) {}
+    const prevPeople = Array.isArray(prev.people) ? prev.people : [];
+    const incomingAuto = entry.peopleSource === "auto";
+    const existingManual = prev.peopleSource === "manual" || prev.peopleSource === "mixed";
+    if (incomingAuto && existingManual) {
+      people = prevPeople; entry.people = prevPeople; entry.peopleSource = prev.peopleSource;
+      entry.autoPeople = prev.autoPeople || [];
+    } else if (body.version != null && Number(body.version) !== existing.version && !incomingAuto) {
+      // Stale human edit racing another human edit: union, never lose a tag.
+      people = [...new Set([...prevPeople, ...people])].slice(0, 8);
+      entry.people = people;
+    }
+  }
+  const version = existing ? existing.version + 1 : 1;
+  const stagingKey = body.staging_key || (existing && existing.staging_key) || "";
+  const previewKey = body.preview_key || (existing && existing.preview_key) || "";
+  if (stagingKey && (!KEY_RE.test(stagingKey) || !stagingKey.startsWith(`staging/${hash}/`)))
+    return err("bad staging key");
+  if (previewKey && previewKey !== `previews/${hash}.jpg`) return err("bad preview key");
+  await env.DB.prepare(`INSERT INTO items (hash,filename,media_type,captured_at,date_source,size_bytes,duration_s,
+      people,favourite,delete_marked,burst_group,burst_status,caption,keeper_score,face_boxes,status,version,
+      updated_by,updated_at,entry_json,staging_key,preview_key,added_by,added_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(hash) DO UPDATE SET filename=excluded.filename,media_type=excluded.media_type,
+      captured_at=excluded.captured_at,date_source=excluded.date_source,size_bytes=excluded.size_bytes,
+      duration_s=excluded.duration_s,people=excluded.people,favourite=excluded.favourite,
+      delete_marked=excluded.delete_marked,burst_group=excluded.burst_group,burst_status=excluded.burst_status,
+      caption=excluded.caption,keeper_score=excluded.keeper_score,face_boxes=excluded.face_boxes,
+      version=excluded.version,updated_by=excluded.updated_by,updated_at=excluded.updated_at,
+      entry_json=excluded.entry_json,staging_key=excluded.staging_key,preview_key=excluded.preview_key`)
+    .bind(hash, String(entry.name || ""), String(entry.type || ""), entry.date || null,
+      String(entry.dateSource || ""), Number(entry.size) || 0,
+      entry.duration != null ? Number(entry.duration) : null,
+      JSON.stringify(people), entry.fav ? 1 : 0, entry.del ? 1 : 0,
+      String(entry.burstGroup || ""), entry.burstReviewed === true ? "reviewed" : entry.burstReviewed === false ? "unreviewed" : "",
+      String(entry.notes || ""), Number(entry.keeper) || 0,
+      JSON.stringify(entry.faceBoxes || []), existing ? existing.status : "staging", version,
+      user.name, nowISO(), JSON.stringify(entry), stagingKey, previewKey,
+      existing ? existing.added_by : user.name, existing ? existing.added_at : nowISO()).run();
+  // item_people with provenance
+  const source = entry.peopleSource === "auto" ? "auto" : "manual";
+  for (const person of people) {
+    await env.DB.prepare(`INSERT INTO item_people (hash,person,source,added_by,added_at) VALUES (?,?,?,?,?)
+      ON CONFLICT(hash,person) DO UPDATE SET removed_by=NULL,removed_at=NULL,
+        source=CASE WHEN item_people.source='manual' THEN 'manual' ELSE excluded.source END`)
+      .bind(hash, person, source, user.name, nowISO()).run();
+  }
+  const removed = await env.DB.prepare(
+    "SELECT person FROM item_people WHERE hash=? AND removed_at IS NULL").bind(hash).all();
+  for (const r of removed.results || []) {
+    if (!people.includes(r.person) && source === "manual") {
+      await env.DB.prepare("UPDATE item_people SET removed_by=?,removed_at=? WHERE hash=? AND person=?")
+        .bind(user.name, nowISO(), hash, r.person).run();
+    }
+  }
+  await event(env, hash, user.name, isCreate ? "added" : "updated", { people });
+  const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
+  return json({ ok: true, deduped: false, item: await itemPayload(env, row) });
+}
+
+/* ---------- app serving ---------- */
+async function serveApp(req, env, ctx) {
+  const cache = caches.default;
+  const cacheKey = new Request("https://arkpile-app-cache/index-v1");
+  let html = null;
+  const hit = await cache.match(cacheKey);
+  if (hit) html = await hit.text();
+  if (!html) {
+    const r = await fetch(APP_SOURCE, { cf: { cacheTtl: 300 } });
+    if (!r.ok) return new Response("ArkPile app source unavailable", { status: 502 });
+    html = await r.text();
+    ctx.waitUntil(cache.put(cacheKey, new Response(html, { headers: { "Cache-Control": "max-age=300" } })));
+  }
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self' data: 'unsafe-inline' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    `img-src 'self' blob: data: https://${S3_HOST}`,
+    `media-src 'self' blob: https://${S3_HOST}`,
+    "font-src 'self' data:",
+    `connect-src 'self' blob: data: https://${S3_HOST} https://andrewlimcj.github.io`,
+    "worker-src 'self' blob:",
+    "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self' data:",
+  ].join("; ");
+  html = html
+    .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
+      `<meta http-equiv="Content-Security-Policy" content="${csp}">`)
+    .replace('const FACE_MODEL_URL="assets/face-model";', `const FACE_MODEL_URL="${MODEL_BASE}";`)
+    .replace(/<link rel="manifest" href="[^"]*">/, '<link rel="manifest" href="/manifest.webmanifest">')
+    .replace(/<link rel="apple-touch-icon" href="[^"]*">/, '<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
+    .replace("</body>", '<script src="/shared.js"></script></body>');
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+/* ---------- router ---------- */
+export default {
+  async fetch(req, env, ctx) {
+    const u = new URL(req.url);
+    const path = u.pathname;
+    try {
+      if (path === "/" || path === "/index.html") return serveApp(req, env, ctx);
+      if (path === "/manifest.webmanifest") return new Response(JSON.stringify(MANIFEST),
+        { headers: { "Content-Type": "application/manifest+json", "Cache-Control": "public, max-age=3600" } });
+      if (path === "/icon-192.png") return pngResponse(ICON_192_B64);
+      if (path === "/icon-512.png") return pngResponse(ICON_512_B64);
+      if (path === "/apple-touch-icon.png") return pngResponse(APPLE_ICON_B64);
+      if (path === "/assets/heic/libheif-bundle.js") {
+        const r = await fetch("https://andrewlimcj.github.io/arkpile/assets/heic/libheif-bundle.js",
+          { cf: { cacheTtl: 86400, cacheEverything: true } });
+        if (!r.ok) return err("heic decoder unavailable", 502);
+        return new Response(r.body, { headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=86400" } });
+      }
+      if (path === "/shared.js") return new Response(SHARED_JS,
+        { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" } });
+      if (path === "/health") {
+        const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM items").first();
+        const users = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
+        return json({ ok: true, service: "arkpile-api", phase: 1, items: r.n, users: users.n,
+          aws_secrets_set: !!(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) });
+      }
+      if (!path.startsWith("/api/")) return err("not found", 404);
+
+      const origin = u.origin, rpId = u.hostname;
+      const body = req.method === "POST" || req.method === "PUT"
+        ? await req.json().catch(() => ({})) : {};
+
+      /* ----- auth: register (invite or signed-in add-device) ----- */
+      if (path === "/api/auth/register/options" && req.method === "POST") {
+        const user = await sessionUser(env, req);
+        let invite = null, name = "", existingUserId = null, isAdmin = 0;
+        if (user) { name = user.name; existingUserId = user.id; }
+        else {
+          const codeHash = await sha256hex(String(body.invite || "").trim().toUpperCase());
+          invite = await env.DB.prepare("SELECT * FROM invites WHERE code_hash=?").bind(codeHash).first();
+          if (!invite || invite.used_at || new Date(invite.expires_at) < new Date())
+            return err("invite code not valid", 401);
+          name = invite.name; existingUserId = invite.existing_user_id; isAdmin = invite.is_admin;
+          invite._hash = codeHash;
+        }
+        const challenge = rand(32), cid = rand(16);
+        const userId = existingUserId || ("u-" + rand(12));
+        await env.DB.prepare("INSERT INTO challenges (id,kind,user_id,invite_hash,challenge,expires_at) VALUES (?,?,?,?,?,?)")
+          .bind(cid, "register", userId, invite ? invite._hash : "", challenge,
+            new Date(Date.now() + 5 * 60e3).toISOString()).run();
+        const existing = await env.DB.prepare("SELECT id FROM credentials WHERE user_id=?").bind(userId).all();
+        return json({
+          challenge_id: cid, name,
+          options: {
+            challenge, rp: { id: rpId, name: "ArkPile" },
+            user: { id: b64url(enc.encode(userId)), name, displayName: name },
+            pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+            authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+            attestation: "none", timeout: 120000,
+            excludeCredentials: (existing.results || []).map(c => ({ type: "public-key", id: c.id })),
+          },
+          _is_admin: isAdmin,
+        });
+      }
+      if (path === "/api/auth/register/verify" && req.method === "POST") {
+        const ch = await env.DB.prepare("SELECT * FROM challenges WHERE id=? AND kind='register'")
+          .bind(String(body.challenge_id || "")).first();
+        if (!ch || new Date(ch.expires_at) < new Date()) return err("challenge expired", 401);
+        await env.DB.prepare("DELETE FROM challenges WHERE id=?").bind(ch.id).run();
+        const clientDataJSON = unb64url(body.clientDataJSON);
+        await checkClientData(clientDataJSON, "webauthn.create", ch.challenge, origin);
+        const att = cborDecode(unb64url(body.attestationObject)).value;
+        const authData = att.get("authData");
+        const parsed = parseAuthData(authData);
+        const rpHash = await sha256(rpId);
+        if (hex(parsed.rpIdHash) !== hex(rpHash)) return err("rp mismatch", 401);
+        if (!(parsed.flags & 0x01)) return err("user presence missing", 401);
+        const credId = b64url(parsed.credId);
+        const jwk = coseToJwk(parsed.coseKey);
+        let user = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(ch.user_id).first();
+        if (!user) {
+          let name = "Member", isAdmin = 0;
+          if (ch.invite_hash) {
+            const invite = await env.DB.prepare("SELECT * FROM invites WHERE code_hash=?").bind(ch.invite_hash).first();
+            if (!invite || invite.used_at) return err("invite already used", 401);
+            name = invite.name; isAdmin = invite.is_admin;
+          } else return err("no invite", 401);
+          await env.DB.prepare("INSERT INTO users (id,name,is_admin,created_at) VALUES (?,?,?,?)")
+            .bind(ch.user_id, name, isAdmin, nowISO()).run();
+          user = { id: ch.user_id, name, is_admin: isAdmin };
+        }
+        await env.DB.prepare(`INSERT INTO credentials (id,user_id,public_key,counter,transports,created_at)
+          VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+          .bind(credId, user.id, JSON.stringify(jwk), parsed.counter,
+            JSON.stringify(body.transports || []), nowISO()).run();
+        if (ch.invite_hash)
+          await env.DB.prepare("UPDATE invites SET used_by=?,used_at=? WHERE code_hash=?")
+            .bind(user.id, nowISO(), ch.invite_hash).run();
+        await event(env, "", user.name, "passkey_registered", {});
+        const cookie = await createSession(env, user.id, "passkey");
+        return json({ ok: true, user: { id: user.id, name: user.name, is_admin: !!user.is_admin } },
+          200, { "Set-Cookie": cookie });
+      }
+      /* ----- auth: login ----- */
+      if (path === "/api/auth/login/options" && req.method === "POST") {
+        const challenge = rand(32), cid = rand(16);
+        await env.DB.prepare("INSERT INTO challenges (id,kind,user_id,invite_hash,challenge,expires_at) VALUES (?,?,?,?,?,?)")
+          .bind(cid, "login", "", "", challenge, new Date(Date.now() + 5 * 60e3).toISOString()).run();
+        return json({ challenge_id: cid, options: {
+          challenge, rpId, timeout: 120000, userVerification: "preferred", allowCredentials: [],
+        }});
+      }
+      if (path === "/api/auth/login/verify" && req.method === "POST") {
+        const ch = await env.DB.prepare("SELECT * FROM challenges WHERE id=? AND kind='login'")
+          .bind(String(body.challenge_id || "")).first();
+        if (!ch || new Date(ch.expires_at) < new Date()) return err("challenge expired", 401);
+        await env.DB.prepare("DELETE FROM challenges WHERE id=?").bind(ch.id).run();
+        const cred = await env.DB.prepare(
+          "SELECT c.*, u.name, u.is_admin FROM credentials c JOIN users u ON u.id=c.user_id WHERE c.id=?")
+          .bind(String(body.id || "")).first();
+        if (!cred) return err("unknown passkey", 401);
+        const clientDataJSON = unb64url(body.clientDataJSON);
+        await checkClientData(clientDataJSON, "webauthn.get", ch.challenge, origin);
+        const authData = unb64url(body.authenticatorData);
+        const parsed = parseAuthData(authData);
+        const rpHash = await sha256(rpId);
+        if (hex(parsed.rpIdHash) !== hex(rpHash)) return err("rp mismatch", 401);
+        if (!(parsed.flags & 0x01)) return err("user presence missing", 401);
+        const ok = await verifyAssertion(JSON.parse(cred.public_key), authData, clientDataJSON,
+          unb64url(body.signature));
+        if (!ok) return err("signature invalid", 401);
+        if (parsed.counter > 0 && cred.counter > 0 && parsed.counter <= cred.counter)
+          return err("counter replay", 401);
+        await env.DB.prepare("UPDATE credentials SET counter=?,last_used_at=? WHERE id=?")
+          .bind(parsed.counter, nowISO(), cred.id).run();
+        const cookie = await createSession(env, cred.user_id, "passkey");
+        return json({ ok: true, user: { id: cred.user_id, name: cred.name, is_admin: !!cred.is_admin } },
+          200, { "Set-Cookie": cookie });
+      }
+      if (path === "/api/auth/logout" && req.method === "POST") {
+        const cookie = req.headers.get("Cookie") || "";
+        const m = cookie.match(/(?:^|;\s*)arkpile_session=([^;]+)/);
+        if (m) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?")
+          .bind(await sha256hex(m[1])).run();
+        return json({ ok: true }, 200,
+          { "Set-Cookie": "arkpile_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0" });
+      }
+      /* ----- invites (admin session or bootstrap test token) ----- */
+      if (path === "/api/admin/invites" && req.method === "POST") {
+        const user = await sessionUser(env, req);
+        const testOk = env.TEST_TOKEN && req.headers.get("x-arkpile-test") === env.TEST_TOKEN;
+        if (!testOk && !(user && user.is_admin)) return err("unauthorized", 401);
+        const name = String(body.name || "").trim().slice(0, 40);
+        if (!name) return err("name required");
+        let existingUserId = body.existing_user_id || null;
+        if (!existingUserId && body.for_existing_name) {
+          const u2 = await env.DB.prepare("SELECT id FROM users WHERE name=?").bind(name).first();
+          if (u2) existingUserId = u2.id;
+        }
+        const code = (rand(9).replace(/[^A-Za-z0-9]/g, "X").toUpperCase().slice(0, 12));
+        const pretty = code.slice(0, 4) + "-" + code.slice(4, 8) + "-" + code.slice(8, 12);
+        await env.DB.prepare(`INSERT INTO invites (code_hash,name,is_admin,existing_user_id,expires_at,created_at)
+          VALUES (?,?,?,?,?,?)`)
+          .bind(await sha256hex(pretty), name, body.is_admin ? 1 : 0, existingUserId,
+            new Date(Date.now() + 7 * 864e5).toISOString(), nowISO()).run();
+        return json({ ok: true, invite: pretty, name, expires_days: 7 });
+      }
+
+      /* ----- everything below needs a session ----- */
+      const user = await sessionUser(env, req);
+      if (!user) return err("unauthorized", 401);
+
+      if (path === "/api/me") return json({ user });
+      if (path === "/api/bootstrap") {
+        const [people, items, memories, refs, activity] = await Promise.all([
+          env.DB.prepare("SELECT name,birthdate FROM people ORDER BY sort_order").all(),
+          env.DB.prepare("SELECT * FROM items ORDER BY captured_at").all(),
+          env.DB.prepare("SELECT * FROM memories").all(),
+          env.DB.prepare("SELECT * FROM face_refs WHERE deleted_at IS NULL").all(),
+          env.DB.prepare("SELECT hash,actor,action,created_at FROM events ORDER BY id DESC LIMIT 30").all(),
+        ]);
+        return json({
+          user,
+          people: (people.results || []).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),
+          items: await Promise.all((items.results || []).map(r => itemPayload(env, r))),
+          memories: (memories.results || []).map(m => ({
+            id: m.id, name: m.name, date: m.date || null, coverHash: m.cover_hash || "",
+            coverFocal: m.cover_focal ? JSON.parse(m.cover_focal) : null,
+            memberHashes: JSON.parse(m.member_hashes || "[]"),
+            created: m.created || "", updated: m.updated || "",
+          })),
+          refs: await Promise.all((refs.results || []).map(async r => ({
+            id: r.id, person: r.person, src: r.src, added_by: r.added_by,
+            url: await presign(env, "GET", r.s3_key, 3600),
+          }))),
+          activity: activity.results || [],
+        });
+      }
+      if (path === "/api/presign" && req.method === "POST") {
+        const method = body.method, key = String(body.key || "");
+        if (!["PUT", "GET"].includes(method) || !KEY_RE.test(key) || key.includes(".."))
+          return err("bad presign request");
+        return json({ url: await presign(env, method, key, method === "GET" ? 3600 : 900) });
+      }
+      if (path === "/api/presign/batch" && req.method === "POST") {
+        const reqs = (Array.isArray(body.requests) ? body.requests : []).slice(0, 300);
+        const urls = [];
+        for (const r of reqs) {
+          const method = r && r.method, key = String((r && r.key) || "");
+          if (!["PUT", "GET"].includes(method) || !KEY_RE.test(key) || key.includes(".."))
+            return err("bad presign request");
+          urls.push(await presign(env, method, key, method === "GET" ? 3600 : 3600));
+        }
+        return json({ urls });
+      }
+      if (path === "/api/presign/multipart" && req.method === "POST") {
+        const key = String(body.key || ""), action = String(body.action || "");
+        if (!KEY_RE.test(key) || key.includes("..") || !key.startsWith("staging/"))
+          return err("bad multipart request");
+        if (action === "create")
+          return json({ url: await presign(env, "POST", key, 3600, { uploads: "" }) });
+        const uploadId = String(body.upload_id || "");
+        if (!/^[A-Za-z0-9._\-+/=]{8,512}$/.test(uploadId)) return err("bad upload id");
+        if (action === "part") {
+          const part = Number(body.part_number);
+          if (!Number.isInteger(part) || part < 1 || part > 10000) return err("bad part number");
+          return json({ url: await presign(env, "PUT", key, 3600,
+            { partNumber: String(part), uploadId }) });
+        }
+        if (action === "complete")
+          return json({ url: await presign(env, "POST", key, 3600, { uploadId }) });
+        if (action === "abort")
+          return json({ url: await presign(env, "DELETE", key, 3600, { uploadId }) });
+        return err("bad multipart action");
+      }
+      if (path === "/api/items/check" && req.method === "POST") {
+        const hashes = (Array.isArray(body.hashes) ? body.hashes : []).filter(h => HASH_RE.test(h)).slice(0, 500);
+        if (!hashes.length) return json({ existing: [], staging: {} });
+        const ph = hashes.map(() => "?").join(",");
+        const rows = await env.DB.prepare(`SELECT hash FROM items WHERE hash IN (${ph})`).bind(...hashes).all();
+        const existing = (rows.results || []).map(r => r.hash);
+        // Orphan recovery: originals in staging with no catalog row yet.
+        const staging = {};
+        if (body.check_staging) {
+          const missing = hashes.filter(h => !existing.includes(h)).slice(0, 200);
+          let i = 0;
+          await Promise.all(Array.from({ length: Math.min(8, missing.length) }, async () => {
+            while (i < missing.length) {
+              const h = missing[i++];
+              const k = await stagingKeyFor(env, h);
+              if (k) staging[h] = k;
+            }
+          }));
+        }
+        return json({ existing, staging });
+      }
+      const previewMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/preview$/);
+      if (previewMatch && req.method === "POST") {
+        const key = String(body.preview_key || "");
+        if (key !== `previews/${previewMatch[1]}.jpg`) return err("bad preview key");
+        const r = await env.DB.prepare("UPDATE items SET preview_key=?,updated_by=?,updated_at=? WHERE hash=?")
+          .bind(key, user.name, nowISO(), previewMatch[1]).run();
+        if (!r.meta || !r.meta.changes) return err("item not found", 404);
+        return json({ ok: true });
+      }
+      if (path === "/api/items" && req.method === "POST") return upsertItem(env, user, body, true);
+      const itemMatch = path.match(/^\/api\/items\/([a-f0-9]{64})$/);
+      if (itemMatch && req.method === "PUT") return upsertItem(env, user, { ...body, hash: itemMatch[1] }, false);
+      if (path === "/api/people" && req.method === "PUT") {
+        const people = (Array.isArray(body.people) ? body.people : []).slice(0, 8)
+          .filter(p => p && typeof p.name === "string" && p.name.trim());
+        await env.DB.prepare("DELETE FROM people").run();
+        for (let i = 0; i < people.length; i++)
+          await env.DB.prepare("INSERT INTO people (id,name,birthdate,sort_order) VALUES (?,?,?,?)")
+            .bind("p-" + i, people[i].name.trim(), people[i].birthdate || null, i).run();
+        await event(env, "", user.name, "people_updated", { people: people.map(p => p.name) });
+        return json({ ok: true });
+      }
+      const memMatch = path.match(/^\/api\/memories\/([A-Za-z0-9\-]+)$/);
+      if (memMatch && req.method === "PUT") {
+        const m = body.memory || {};
+        await env.DB.prepare(`INSERT INTO memories (id,name,date,cover_hash,member_hashes,cover_focal,created,updated,updated_by)
+          VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,date=excluded.date,
+          cover_hash=excluded.cover_hash,member_hashes=excluded.member_hashes,cover_focal=excluded.cover_focal,
+          updated=excluded.updated,updated_by=excluded.updated_by`)
+          .bind(memMatch[1], String(m.name || "").slice(0, 80), m.date || null, m.coverHash || "",
+            JSON.stringify(Array.isArray(m.memberHashes) ? m.memberHashes.slice(0, 5000) : []),
+            m.coverFocal ? JSON.stringify(m.coverFocal) : null,
+            m.created || nowISO(), nowISO(), user.name).run();
+        return json({ ok: true });
+      }
+      if (memMatch && req.method === "DELETE") {
+        await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(memMatch[1]).run();
+        await event(env, "", user.name, "memory_deleted", { id: memMatch[1] });
+        return json({ ok: true });
+      }
+      if (path === "/api/refs" && req.method === "POST") {
+        const { id, person, src, key } = body;
+        if (!id || !person || !KEY_RE.test(String(key || "")) || !String(key).startsWith("face-references/"))
+          return err("bad ref");
+        await env.DB.prepare(`INSERT INTO face_refs (id,person,s3_key,src,added_by,created_at) VALUES (?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET deleted_at=NULL`)
+          .bind(String(id), String(person), String(key), src === "learned" ? "learned" : "enrolled",
+            user.name, nowISO()).run();
+        return json({ ok: true });
+      }
+      const refMatch = path.match(/^\/api\/refs\/([A-Za-z0-9\-]+)$/);
+      if (refMatch && req.method === "DELETE") {
+        await env.DB.prepare("UPDATE face_refs SET deleted_at=? WHERE id=?")
+          .bind(nowISO(), refMatch[1]).run();
+        return json({ ok: true });
+      }
+      return err("not found", 404);
+    } catch (e) {
+      return json({ error: String(e && e.message || e) }, 500);
+    }
+  },
+};
