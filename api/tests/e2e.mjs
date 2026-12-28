@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/__D1_DATABASE_ID__/query", JSON.stringify({ sql })],
+    "/d1/database/<your-d1-database-id>/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -384,15 +384,26 @@ async function main() {
     return "401 unauth, 413 oversize";
   });
 
-  await test(">95MB routing decision (client logic)", async () => {
+  await test("foreground-only: no SW/BG/token client paths", async () => {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
-    assert(/BG_PROXY_MAX = 95 \* 1024 \* 1024/.test(shared), "BG_PROXY_MAX missing");
-    assert(/>95MB stays foreground multipart|foreground multipart/.test(shared),
-      "multipart routing comment/logic missing");
-    const decide = size => size > 95 * 1024 * 1024 ? "foreground-multipart" : "background-proxy";
-    assert(decide(96 * 1024 * 1024) === "foreground-multipart");
-    assert(decide(10 * 1024 * 1024) === "background-proxy");
-    return "96MB→multipart, 10MB→proxy";
+    const sw = readFileSync(join(API_DIR, "sw.js"), "utf8");
+    for (const bad of [/serviceWorker\.register/, /backgroundFetch\.fetch/,
+      /upload-token/, /queueBackgroundUpload/, /controllerchange/,
+      /you can close ArkPile/])
+      assert(!bad.test(shared), "shared still has " + bad);
+    assert(/cleanupBackgroundUploadOnce/.test(shared) &&
+      /arkpile_bg_reverted_v1/.test(shared) && /reg\.unregister/.test(shared),
+      "one-time BG cleanup missing");
+    assert(/keep ArkPile open/.test(shared), "honest keep-open status missing");
+    assert(/uploadMultipart/.test(shared), "foreground multipart missing");
+    // Kill-switch SW: unregisters, no fetch handler, no claim/reload.
+    assert(/registration\.unregister/.test(sw), "sw kill switch missing");
+    assert(!/addEventListener\("fetch"/.test(sw), "sw must have no fetch handler");
+    assert(!/clients\.claim|location\.reload|navigate\(/.test(sw),
+      "sw must never claim/reload");
+    const liveSw = await (await fetch(BASE + "/sw.js")).text();
+    assert(liveSw.length > 0, "live /sw.js empty"); // kill-switch verified post-deploy
+    return "no SW registration/BG/token in client; kill-switch sw.js live";
   });
 
   await test("scale: paginated page + delta + aggregates + search", async () => {
@@ -432,8 +443,8 @@ async function main() {
   await test("stall watchdog + stale BG cleanup + boot watchdog (code paths)", async () => {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
-    assert(/Stall watchdog/.test(shared) && /bgStalledSession/.test(shared), "stall watchdog missing");
-    assert(/cleanupStaleBgRegistrations/.test(shared), "stale BG cleanup missing");
+    assert(/Stall watchdog/.test(shared), "stall watchdog missing");
+    assert(/cleanupBackgroundUploadOnce/.test(shared), "BG revert cleanup missing");
     assert(/arkpile-boot-watchdog/.test(worker), "boot watchdog missing");
     assert(/__arkpileUiReady/.test(worker) && /__arkpileUiReady/.test(shared), "watchdog must check UI-ready marker");
     assert(/arkpile-boot-reset/.test(worker), "cache-reset recovery missing");
@@ -442,7 +453,6 @@ async function main() {
     const html = await head.text();
     assert(html.includes("arkpile-boot-watchdog") && html.indexOf("arkpile-boot-watchdog") < html.indexOf("/shared.js"),
       "watchdog not inline before shared.js");
-    assert(/uploadTotal: totalBytes/.test(shared), "uploadTotal not set");
     return "watchdogs + cleanup present";
   });
 
@@ -562,9 +572,9 @@ async function main() {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     assert(/Stall watchdog: an XHR/.test(shared) && /upload stalled/.test(shared), "xhr stall watchdog missing");
     assert(/pageVisible/.test(shared) && /never pause while visible/.test(shared), "visibility guard missing");
-    assert(/upload-lock-stale/.test(shared) && /bg-lock-stale/.test(shared), "stale lock recovery missing");
-    assert(/function beacon/.test(shared) && /fg-presign-fail/.test(shared), "beacon/presign fallback missing");
-    assert(/token mint timed out/.test(shared), "token mint timeout missing");
+    assert(/upload-lock-stale/.test(shared), "stale lock recovery missing");
+    assert(/function beacon/.test(shared) && /fg-presign-fail/.test(shared), "beacon/presign failure missing");
+    assert(!/upload-token/.test(shared), "token path must be dormant");
     return "stall watchdog + lock recovery + beacons present";
   });
 
@@ -583,6 +593,11 @@ async function main() {
     mirror = createServer(async (req, res) => {
       try {
         const path = new URL(req.url, "http://x").pathname;
+        if ((path === "/shared.js" || path === "/sw.js") &&
+            existsSync(join(API_DIR, path.slice(1)))) {
+          res.writeHead(200, { "Content-Type": "text/javascript" });
+          return res.end(readFileSync(join(API_DIR, path.slice(1))));
+        }
         if (path === "/pages" && existsSync(localBundle)) {
           res.writeHead(200, { "Content-Type": "text/html" });
           return res.end(readFileSync(localBundle));
@@ -608,9 +623,12 @@ async function main() {
       await chrome.navigate(LOCAL + "/");
       const text = await chrome.evaluate("document.body.innerText.slice(0,2000)");
       assert(/ArkPile/.test(text), "no ArkPile branding: " + text.slice(0, 200));
+      const swRegs = await chrome.evaluate(
+        "navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(r=>r.length) : -1");
+      assert(swRegs === 0, "service worker registered: " + swRegs);
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
-      return "branding + sign-in rendered, 0 console errors";
+      return "branding + sign-in rendered, 0 console errors, no SW registration";
     });
 
     await test("browser boot github.io (Library, justified rows)", async () => {

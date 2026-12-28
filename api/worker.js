@@ -2,16 +2,18 @@
 // One origin: this Worker serves the ArkPile app (proxied from the
 // published GitHub Pages build, CSP widened only for S3 + model host,
 // shared-mode script injected), the JSON API, passkey auth, and
-// presigned S3 URLs. Photo bytes normally go phone <-> S3 directly;
-// same-origin /api/upload proxy exists for Android Background Fetch
-// (which cannot do CORS preflight to presigned S3).
+// presigned S3 URLs. Photo bytes go phone <-> S3 directly,
+// foreground only (background upload reverted 28 Dec 2026 at
+// Andrew's direction). /api/upload proxy + upload-token endpoints
+// remain dormant: no client calls them. /sw.js is a kill switch
+// that unregisters old service workers; client never registers.
 // Face descriptors never reach this Worker: only tags, box
 // coordinates/labels, and reference-photo keys sync.
 const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-memfix2";
+const APP_VERSION = "2026-12-28-fgonly1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;

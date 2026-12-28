@@ -200,8 +200,7 @@
         else localOnly.push(hash);
       }
     } catch (e) {}
-    const withFile = localOnly.filter(h => !bgQueuedHashes.has(h) &&
-      state.items.some(x => x.hash === h && x.file));
+    const withFile = localOnly.filter(h => state.items.some(x => x.hash === h && x.file));
     /* Authoritative: shared = server total (bootstrap/page), not stale
        localStorage knownRemote intersection. Local-only = distinct
        catalog hashes the server does not know. */
@@ -647,275 +646,38 @@
     }
     return urls;
   }
-  /* ---------- Background Fetch via same-origin proxy ----------
-     Presigned S3 PUT cannot run in Background Fetch (CORS preflight
-     unsupported). Same-origin PUT /api/upload/:hash can: Worker
-     streams to S3. ONE backgroundFetch.fetch() per batch (per-item
-     jobs caused download prompts / 5-fetch limit). Proxy cap 95MB
-     (Cloudflare 100MB request cap); larger files foreground multipart.
-     Only claim "you can close ArkPile" after the OS accepts queue. */
-  const BG_PROXY_MAX = 95 * 1024 * 1024;
-  /* Batch ids embed the app version that queued them. A registration
-     from an older build (or one still at 0 uploaded on load) is stale:
-     abort it and show the honest local-only state instead of
-     resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-memfix2";
-  const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
-  const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
-  function bgRegistrationIsStale(id, reg) {
-    if (!String(id).startsWith("arkpile-")) return false;
-    if (reg && reg.result === "success") return false;
-    if (!String(id).startsWith(BG_ID_PREFIX)) return true;  // pre-current build
-    return !reg || !(reg.uploaded > 0);                     // stalled at 0
-  }
-  let swReg = null, bgReady = null;
-  function bgIdb() {
-    return new Promise((resolve, reject) => {
-      const req = indexedDB.open("arkpile-bg", 1);
-      req.onupgradeneeded = () => req.result.createObjectStore("pending", { keyPath: "hash" });
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-  }
+  /* ---------- background upload REVERTED (28 Dec 2026, Andrew) ----------
+     Foreground-only upload. Background Fetch + service worker caused
+     splash hangs / update reloads and never proved itself on device.
+     Worker upload-proxy + token endpoints stay dormant (no client
+     calls). Parked; revisit only with on-device testing. One-time
+     cleanup: abort stale Background Fetch registrations and
+     unregister the old SW. No reload, ever: updates apply on next
+     cold start. PWA installability needs manifest + icons only. */
   const bgTimeout = (promise, ms) => Promise.race([promise,
     new Promise(r => setTimeout(() => r(null), ms))]);
-  async function bgIdbAll() {
+  async function cleanupBackgroundUploadOnce() {
+    try { if (localStorage.getItem("arkpile_bg_reverted_v1")) return; } catch (e) {}
     try {
-      const rows = await bgTimeout((async () => {
-        const db = await bgIdb();
-        return await new Promise((resolve, reject) => {
-          const req = db.transaction("pending").objectStore("pending").getAll();
-          req.onsuccess = () => resolve(req.result || []);
-          req.onerror = () => reject(req.error);
-        });
-      })(), 800);
-      return rows || [];
-    } catch (e) { return []; }
-  }
-  async function initServiceWorker() {
-    if (!("serviceWorker" in navigator)) return;
-    try {
-      const hadController = !!navigator.serviceWorker.controller;
-      swReg = await bgTimeout(navigator.serviceWorker.register(
-        "/sw.js?v=" + BG_APP_VERSION,
-        { scope: "/", updateViaCache: "none" }), 5000);
-      if (!swReg) return; // registration hung: foreground queue remains
-      swReg.update().catch(() => {});
-      let swReloaded = false;
-      navigator.serviceWorker.addEventListener("controllerchange", () => {
-        /* Reload once for a genuine update — never on first install,
-           never more than once per 10 minutes across sessions, so a
-           SW update can never loop the PWA splash screen. */
-        if (!hadController || swReloaded) return;
-        try {
-          const last = Number(localStorage.getItem("arkpile_sw_reloaded_at") || 0);
-          if (Date.now() - last < 10 * 60 * 1000) return;
-          localStorage.setItem("arkpile_sw_reloaded_at", String(Date.now()));
-        } catch (e) { return; }
-        swReloaded = true;
-        location.reload();
-      });
-      navigator.serviceWorker.addEventListener("message", e => {
-        const m = e.data || {};
-        if (m.type === "arkpile-bg-success") {
-          bgQueuedHashes.clear(); bgActiveId = null;
-          clearTask("upload");
-          banner("Background upload complete ✓", 4000);
-          pull(false).catch(() => {});
-        } else if (m.type === "arkpile-bg-fail" || m.type === "arkpile-bg-abort") {
-          // Stale/legacy batch we aborted on load: never resurrect its
-          // claim; fall through to the honest local-only state.
-          if (staleBgIds.has(m.id) ||
-              (m.id && String(m.id).startsWith("arkpile-") &&
-               !String(m.id).startsWith(BG_ID_PREFIX))) {
-            if (bgActiveId === m.id) bgActiveId = null;
-            if (!uploading) clearTask("upload");
-            handleLocalOnly();
-            return;
-          }
-          // No re-upload if bytes landed: staging reconcile decides.
-          if (bgStallFallback) return; // watchdog already fell back foreground
-          bgQueuedHashes.clear(); bgActiveId = null;
-          reconciled = false; reconcileOrphans().catch(() => {});
-          const reason = m.reason || m.failureReason || "";
-          failTask("upload", "Background upload paused" +
-            (reason ? " (" + reason + ")" : "") + " — open ArkPile to retry",
-            () => uploadNewItems().catch(() => {}), "Retry",
-            "bg-fail:" + (m.id || "") + ":" + reason);
+      if ("serviceWorker" in navigator) {
+        const regs = await bgTimeout(
+          navigator.serviceWorker.getRegistrations().catch(() => []), 3000) || [];
+        for (const reg of regs) {
+          try {
+            const bf = reg.backgroundFetch;
+            if (bf) for (const id of await bgTimeout(bf.getIds().catch(() => []), 2000) || []) {
+              if (!String(id).startsWith("arkpile-")) continue;
+              const r = await bgTimeout(bf.get(id).catch(() => null), 2000);
+              if (r && r.result !== "success") await bgTimeout(r.abort().catch(() => {}), 2000);
+            }
+          } catch (e) {}
+          try { await bgTimeout(reg.unregister().catch(() => {}), 3000); } catch (e) {}
         }
-      });
-      await bgTimeout(cleanupStaleBgRegistrations(), 4000); // never blocks boot
-      const pending = await bgIdbAll();
-      if (pending.length) { reconciled = false; reconcileOrphans(); }
-    } catch (e) { swReg = null; /* foreground queue remains */ }
-  }
-
-  /* On load, enumerate Background Fetch registrations. Abort stale
-     ones (older build, or still 0 uploaded), clear their status task,
-     and show "N on this phone only — re-add to share" via
-     handleLocalOnly. Only a current-build batch with bytes moving
-     reattaches its progress claim. */
-  async function cleanupStaleBgRegistrations() {
-    if (!swReg || !swReg.backgroundFetch) return 0;
-    const ids = await bgTimeout(swReg.backgroundFetch.getIds().catch(() => []), 2000) || [];
-    let cleaned = 0;
-    for (const id of ids) {
-      if (!String(id).startsWith("arkpile-")) continue;
-      const reg = await bgTimeout(swReg.backgroundFetch.get(id).catch(() => null), 2000);
-      if (!reg) continue;
-      if (bgRegistrationIsStale(id, reg)) {
-        staleBgIds.add(id); cleaned++;
-        if (bgActiveId === id) bgActiveId = null;
-        try { await bgTimeout(reg.abort(), 2000); } catch (e) {}
-      } else if (!bgActiveId && reg.result !== "success") {
-        bgActiveId = id; watchBgRegistration(reg, 0);
+        if (regs.length) beacon("bg-reverted-cleanup", regs.length + " SW unregistered", true);
       }
-    }
-    if (cleaned) {
-      const records = await bgIdbAll();
-      for (const r of records) {
-        if (staleBgIds.has(r.bgId)) {
-          bgQueuedHashes.delete(r.hash);
-          r.state = "stale-aborted";
-          await bgIdbPut(r).catch(() => {});
-        }
-      }
-      if (!uploading) clearTask("upload");
-      handleLocalOnly();
-    }
-    return cleaned;
-  }
-  function bgIdbPut(record) {
-    return bgIdb().then(db => new Promise((resolve, reject) => {
-      const tx = db.transaction("pending", "readwrite");
-      tx.objectStore("pending").put(record);
-      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
-    }));
-  }
-  let bgPeakPct = 0;
-  const bgQueuedHashes = new Set(); // hashes owned by a live BG batch
-  let bgActiveId = null, bgStallFallback = false, bgStalledSession = false;
-  const bgToasted = new Set();
-  function watchBgRegistration(reg, totalBytes, jobs, onStall) {
-    bgPeakPct = 0;
-    let settled = false, visibleMs = 0, lastTick = Date.now();
-    const update = () => {
-      if (settled || staleBgIds.has(reg.id)) { settled = true; return; }
-      if (reg.result === "failure" || reg.failureReason) {
-        settled = true;
-        staleBgIds.add(reg.id);
-        bgQueuedHashes.clear(); bgActiveId = null;
-        bgStalledSession = true;  // never re-queue BG this session
-        if (jobs && jobs.length && onStall) {
-          banner("Background upload failed (" + (reg.failureReason || "failure") +
-            ") — uploading here instead; keep ArkPile open", 6000);
-          onStall(jobs);
-        } else {
-          failTask("upload", "Background upload paused (" +
-            (reg.failureReason || "failure") + ") — re-add to share",
-            () => uploadNewItems().catch(() => {}), "Retry",
-            "bg-fail:" + reg.id + ":" + (reg.failureReason || ""));
-        }
-        return;
-      }
-      if (reg.result === "success") { settled = true; return; }
-      const total = reg.uploadTotal || totalBytes || 1;
-      const pct = Math.min(100, Math.round((reg.uploaded || 0) / total * 100));
-      bgPeakPct = Math.max(bgPeakPct, pct);   // monotonic, no flicker
-      setTask("upload", "Uploading in background · " + bgPeakPct +
-        "% — you can close ArkPile", bgPeakPct);
-    };
-    if (reg.addEventListener) reg.addEventListener("progress", update);
-    update();
-    // Stall watchdog: BG accepted but uploaded stays 0 while page is
-    // open (metered pause, permission, Chrome quirk) -> abort and
-    // fall back to foreground instead of flickering at 0% forever.
-    {
-      // Covers fresh batches (jobs -> foreground fallback) and batches
-      // reattached after refresh (no file handles -> honest re-add).
-      let lastUploaded = reg.uploaded || 0;
-      const timer = setInterval(() => {
-        const now = Date.now();
-        if (!document.hidden) visibleMs += now - lastTick;
-        lastTick = now;
-        if (settled || reg.result || staleBgIds.has(reg.id)) {
-          clearInterval(timer); return;
-        }
-        if ((reg.uploaded || 0) > lastUploaded) {
-          lastUploaded = reg.uploaded || 0; visibleMs = 0; return;
-        }
-        if (visibleMs >= 15000) {
-          settled = true; clearInterval(timer);
-          staleBgIds.add(reg.id);
-          bgQueuedHashes.clear(); bgActiveId = null;
-          Promise.resolve(reg.abort && reg.abort()).catch(() => {});
-          if (jobs && jobs.length && onStall) {
-            bgStallFallback = true; bgStalledSession = true;
-            banner("Background upload stalled — uploading here instead; keep ArkPile open", 6000);
-            onStall(jobs);
-          } else {
-            if (!uploading) clearTask("upload");
-            handleLocalOnly();
-          }
-        }
-      }, 1000);
-    }
-  }
-  async function queueBackgroundUpload(jobs, onStall) {
-    if (!swReg || !swReg.backgroundFetch || bgActiveId || bgStalledSession) return false;
-    if (!jobs.length || jobs.some(j => j.item.file.size > BG_PROXY_MAX)) return false;
-    const bgId = BG_ID_PREFIX + Date.now().toString(36);
-    const requests = [], records = [];
-    beacon("bg-queue", jobs.length + " jobs");
-    try {
-      // Parallel token mint with overall timeout: sequential mints for
-      // a 15-item batch could hang the queue before any network upload.
-      const out = await Promise.race([
-        api("/api/upload-token/batch", { method: "POST",
-          body: JSON.stringify({ requests: jobs.map(job => ({
-            hash: job.item.hash, name: job.stagingKey.split("/").pop() })) }) }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("token mint timed out")), 15000)),
-      ]);
-      jobs.forEach((job, i) => {
-        const t = (out.tokens || [])[i] || {};
-        job._bgToken = t.token || ""; job._bgName = t.name || job.stagingKey.split("/").pop();
-        if (!job._bgToken) beacon("bg-token-item-fail",
-          String(job.item.name || "") + " " + (t.error || "no token"), true);
-      });
-      if (jobs.some(j => !j._bgToken)) return false; // fg handles the rest honestly
-    } catch (e) { beacon("bg-token-fail", friendly(e)); return false; }
-    for (const job of jobs) {
-      const entry = catalogEntryFor(job.item);
-      delete entry.desc; delete entry.descriptor; delete entry.descriptors;
-      rememberPending(job.item.hash, job.stagingKey, entry);
-      records.push({ hash: job.item.hash, bgId, entry,
-        stagingKey: job.stagingKey, previewKey: "", state: "queued" });
-      requests.push(new Request(
-        "/api/upload/" + job.item.hash + "?name=" +
-          encodeURIComponent(job._bgName) + "&size=" + job.item.file.size +
-          "&t=" + encodeURIComponent(job._bgToken),
-        { method: "PUT", body: job.item.file, credentials: "include",
-          headers: { "Content-Type": job.item.file.type || "application/octet-stream" } }));
-    }
-    for (const r of records) await bgTimeout(bgIdbPut(r), 5000);
-    const totalBytes = jobs.reduce((a, j) => a + j.item.file.size, 0);
-    let reg;
-    try {
-      reg = await Promise.race([swReg.backgroundFetch.fetch(bgId, requests, {
-        title: "ArkPile: uploading " + jobs.length + " item" + (jobs.length === 1 ? "" : "s"),
-        icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
-        uploadTotal: totalBytes,
-        downloadTotal: jobs.length * 4096,
-      }), new Promise((_, rej) => setTimeout(() => rej(new Error("background queue timed out")), 15000))]);
-    } catch (e) { return false; }   // caller falls back to foreground
-    bgActiveId = bgId; bgStallFallback = false;
-    jobs.forEach(j => bgQueuedHashes.add(j.item.hash));
-    watchBgRegistration(reg, totalBytes, jobs, onStall);
-    if (!bgToasted.has(bgId)) {
-      bgToasted.add(bgId);
-      banner("Uploading in background — you can close ArkPile ✓", 5000);
-    }
-    return true;
+    } catch (e) {}
+    try { localStorage.setItem("arkpile_bg_reverted_v1", "1"); } catch (e) {}
+    handleLocalOnly();
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   async function withRetry(fn, tries = 3) {
@@ -1448,12 +1210,9 @@
     }
   }
   async function uploadBatch() {
-    if (bgActiveId && !bgQueuedHashes.size) {
-      beacon("bg-lock-stale", bgActiveId); bgActiveId = null; // dead BG lock
-    }
     await repairHashes(state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash)));
-    const mine = state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash) && !bgQueuedHashes.has(x.hash));
-    if (!mine.length) { if (!bgActiveId) clearTask("upload"); handleLocalOnly(); return; }
+    const mine = state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash));
+    if (!mine.length) { clearTask("upload"); handleLocalOnly(); return; }
     beacon("upload-check", mine.length + " items");
     setTask("upload", "Checking " + mine.length + " item" + (mine.length === 1 ? "" : "s") + " to upload…");
     let existing = [], staging = {};
@@ -1491,17 +1250,7 @@
       return { item, stagingKey: "staging/" + item.hash + "/" + safeName,
         previewKey: "previews/" + item.hash + ".jpg", loaded: 0 };
     });
-    // Background Fetch via same-origin proxy for eligible jobs;
-    // >95MB stays foreground multipart. Mixed batches do both.
-    const bgJobs = jobs.filter(j => j.item.file.size <= BG_PROXY_MAX);
-    const fgJobs = jobs.filter(j => j.item.file.size > BG_PROXY_MAX);
-    if (bgJobs.length) setTask("upload", "Queueing background upload…");
-    if (bgJobs.length && await queueBackgroundUpload(bgJobs,
-        () => uploadNewItems().catch(() => {})).catch(() => false)) {
-      if (!fgJobs.length) { decorateSyncUI(); return; }
-      await uploadJobsForeground(fgJobs, recovered);
-      return;
-    }
+    // Foreground only: parallel lanes, honest keep-open status.
     await uploadJobsForeground(jobs, recovered);
   }
   async function uploadJobsForeground(jobs, recovered) {
@@ -1510,27 +1259,17 @@
       urls = await presignBatch(jobs.flatMap(j => [
         { method: "PUT", key: j.stagingKey }, { method: "PUT", key: j.previewKey }]));
     } catch (e) {
-      // Presign failed: fall back to same-origin proxy PUT (session
-      // auth) for eligible jobs instead of failing the whole batch.
       beacon("fg-presign-fail", friendly(e));
-      const eligible = jobs.filter(j => j.item.file.size <= BG_PROXY_MAX);
-      if (!eligible.length) {
-        failTask("upload", "Upload couldn't start (" + friendly(e).slice(0, 90) + ")",
-          () => uploadNewItems().catch(() => {}));
-        banner("Couldn't start upload — " + friendly(e), 5000);
-        return;
-      }
-      eligible.forEach(j => { j.proxy = true; });
-      banner("Direct upload unavailable — uploading via ArkPile instead", 5000);
+      failTask("upload", "Upload couldn't start (" + friendly(e).slice(0, 90) + ")",
+        () => uploadNewItems().catch(() => {}));
+      banner("Couldn't start upload — " + friendly(e), 5000);
+      return;
     }
     if (urls) jobs.forEach((j, i) => {
       j.stagingUrl = urls[i * 2]; j.previewUrl = urls[i * 2 + 1];
-      if (!j.stagingUrl && j.item.file.size <= BG_PROXY_MAX) {
-        j.proxy = true;
-        beacon("fg-presign-item-fail", String(j.item.name || ""), true);
-      }
+      if (!j.stagingUrl) beacon("fg-presign-item-fail", String(j.item.name || ""), true);
     });
-    beacon("fg-start", jobs.length + " jobs proxy=" + jobs.filter(j => j.proxy).length);
+    beacon("fg-start", jobs.length + " jobs foreground");
     const totalBytes = jobs.reduce((a, j) => a + (j.item.file.size || 0), 0) || 1;
     let done = 0, failed = 0, lastBanner = 0, peakPct = 0;
     const failedNames = [], failedHashes = [];
@@ -1569,12 +1308,7 @@
         for (;;) {
           await waitUntilVisible();
           try {
-            if (job.proxy) {
-              const fname = job.stagingKey.split("/").pop();
-              await putWithProgress("/api/upload/" + item.hash + "?name=" +
-                encodeURIComponent(fname) + "&size=" + item.file.size, item.file,
-                l => { job.loaded = Math.max(job.loaded, l); progress(); });
-            } else if (item.file.size > 10 * 1024 * 1024)
+            if (item.file.size > 10 * 1024 * 1024)
               await uploadMultipart(item, job.stagingKey,
                 l => { job.loaded = Math.max(job.loaded, l); progress(); });
             else {
@@ -1874,7 +1608,7 @@
     window.__arkpileUiReady = true;
     showBar();
     installHooks();
-    bgReady = initServiceWorker();
+    cleanupBackgroundUploadOnce().catch(() => {});
     setStatus("Loading shared pile…", true);
     window.__arkpileBootStage = "sync";
     beacon("boot-sync-start", "catalog=" + state.catalog.size, true);
