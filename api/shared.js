@@ -51,6 +51,12 @@
     #shared-statusbar .label{position:relative;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     #shared-statusbar button{position:relative;pointer-events:auto;border:0;border-radius:999px;
       background:#b5452f;color:#fff;font:700 12px system-ui;padding:5px 11px;cursor:pointer}
+    .shared-phone-only{position:absolute;left:6px;bottom:6px;z-index:3;background:rgba(61,54,39,.88);
+      color:#fff8e8;border-radius:999px;padding:3px 8px;font:700 10.5px system-ui,sans-serif;pointer-events:none}
+    .tile-media{position:relative}
+    #viewer-sync-state{font:600 12.5px system-ui,sans-serif;color:#3e7c59;margin-top:2px}
+    #viewer-sync-state.local-only{color:#b5452f}
+    #lib-sync-count{font:600 12.5px system-ui,sans-serif;color:#6b6250;margin:6px 2px}
     @media (prefers-reduced-motion:reduce){#shared-bar .dot.busy{animation:none}
       #shared-statusbar .fill{transition:none}}`;
   document.head.appendChild(css);
@@ -60,7 +66,8 @@
     if (el.textContent.trim() === "ON THIS DEVICE") { el.style.display = "none"; return; }
     if (el.textContent.includes("Stored only on this device")) el.textContent = el.textContent.replace("Stored only on this device.", "Shared with your family pile.");
   }); };
-  new MutationObserver(() => fixCopy()).observe(document.documentElement, {childList:true, subtree:true});
+  new MutationObserver(() => { fixCopy(); scheduleDecorate(); })
+    .observe(document.documentElement, {childList:true, subtree:true});
 
   function banner(msg, ms) {
     let el = $s("#shared-banner");
@@ -95,7 +102,8 @@
       shown.failed ? "100%" : (shown.pct == null ? "35%" : Math.min(100, shown.pct) + "%");
     let btn = el.querySelector("button");
     if (shown.failed && shown.retry) {
-      if (!btn) { btn = document.createElement("button"); btn.textContent = "Retry"; el.appendChild(btn); }
+      if (!btn) { btn = document.createElement("button"); el.appendChild(btn); }
+      btn.textContent = shown.actionLabel || "Retry";
       btn.onclick = () => { const r = shown.retry; clearTask(shown.id); r(); };
     } else if (btn) btn.remove();
   }
@@ -104,13 +112,112 @@
     renderStatusBar();
   }
   function clearTask(id) { if (bgTasks.delete(id)) renderStatusBar(); }
-  function failTask(id, label, retry) {
-    bgTasks.set(id, { id, label, pct: 100, failed: true, retry, ts: Date.now() });
+  function failTask(id, label, retry, actionLabel) {
+    bgTasks.set(id, { id, label, pct: 100, failed: true, retry, actionLabel, ts: Date.now() });
     renderStatusBar();
   }
   function setStatus(text, busy) {
-    const el = $s("#shared-status"); if (el) el.textContent = text.replace(/^[^·]+· /,"");
+    const el = $s("#shared-status");
+    if (el) el.textContent = /shared \u2713$/.test(text) ? syncCountLabel() : text.replace(/^[^·]+· /,"");
     const dot = $s("#shared-dot"); if (dot) dot.className = "dot" + (busy ? " busy" : "");
+  }
+  /* ---------- local-vs-shared visibility ----------
+     Library All counts the local catalog union; the shared pile may
+     hold fewer (interrupted upload, lost file handles). Every count
+     must explain itself: chip + Library line + tile badge + viewer. */
+  function syncCounts() {
+    let shared = 0; const localOnly = [];
+    try {
+      for (const hash of state.catalog.keys()) {
+        if (knownRemote.has(hash)) shared++;
+        else localOnly.push(hash);
+      }
+    } catch (e) {}
+    const withFile = localOnly.filter(h =>
+      state.items.some(x => x.hash === h && x.file));
+    return { shared, localOnly, withFile,
+      total: shared + localOnly.length };
+  }
+  function syncCountLabel() {
+    const c = syncCounts();
+    if (!c.total) return "shared \u2713";
+    return c.localOnly.length
+      ? c.shared + " shared \u00b7 " + c.localOnly.length + " on this phone"
+      : c.shared + " shared \u2713";
+  }
+  function openAdd() {
+    const btn = document.querySelector('[data-goto="add"]') ||
+      document.querySelector("#btn-lib-add");
+    if (btn) { btn.click(); return; }
+    const panel = $s("#panel-add");
+    if (panel) { panel.classList.remove("hidden"); panel.scrollIntoView(); }
+  }
+  let decorateTimer = null, decorating = false;
+  function decorateSyncUI() {
+    if (decorating || !me) return;
+    decorating = true;
+    try {
+      const c = syncCounts();
+      const localSet = new Set(c.localOnly);
+      const status = $s("#shared-status");
+      if (status && !/Uploading|Syncing|Loading|Adding|Checking|Learning/.test(status.textContent))
+        status.textContent = syncCountLabel();
+      const libCount = $s("#lib-sync-count");
+      if (libCount) {
+        const label = c.total ? syncCountLabel() +
+          (c.localOnly.length ? " \u2014 Library shows all " + c.total : "") : "";
+        if (libCount.textContent !== label) libCount.textContent = label;
+        libCount.style.display = label ? "" : "none";
+      }
+      document.querySelectorAll("[data-lib-open]").forEach(tile => {
+        const hash = tile.getAttribute("data-lib-open");
+        const media = tile.querySelector(".tile-media") || tile;
+        let badge = media.querySelector(":scope > .shared-phone-only");
+        if (localSet.has(hash)) {
+          if (!badge) {
+            badge = document.createElement("span");
+            badge.className = "shared-phone-only";
+            badge.textContent = "on this phone";
+            media.appendChild(badge);
+          }
+        } else if (badge) badge.remove();
+      });
+      const viewer = $s("#viewer-card");
+      if (viewer && state.viewerHashes && state.viewerIdx >= 0) {
+        const hash = state.viewerHashes[state.viewerIdx];
+        let line = viewer.querySelector("#viewer-sync-state");
+        if (!line) {
+          line = document.createElement("p");
+          line.id = "viewer-sync-state";
+          const head = viewer.querySelector(".viewer-head div") || viewer;
+          head.appendChild(line);
+        }
+        const local = localSet.has(hash);
+        const text = local ? "On this phone only \u2014 not shared yet" : "Shared \u2713";
+        if (line.textContent !== text) line.textContent = text;
+        line.classList.toggle("local-only", local);
+      }
+    } catch (e) {} finally { decorating = false; }
+  }
+  function scheduleDecorate() {
+    clearTimeout(decorateTimer);
+    decorateTimer = setTimeout(decorateSyncUI, 250);
+  }
+  /* Local-only items: upload automatically while file handles exist;
+     otherwise say exactly how many need re-adding, tappable to Add. */
+  function handleLocalOnly() {
+    if (!me) return;
+    const c = syncCounts();
+    decorateSyncUI();
+    if (!c.localOnly.length) { clearTask("localonly"); return; }
+    if (c.withFile.length) {
+      clearTask("localonly");
+      uploadNewItems().catch(() => {});
+      return;
+    }
+    failTask("localonly",
+      c.localOnly.length + " on this phone only \u2014 re-add to share",
+      openAdd, "Re-add");
   }
   async function api(path, opts) {
     const r = await fetch(path, { credentials: "same-origin", ...opts,
@@ -227,6 +334,7 @@
       () => pull(true).catch(() => {})); throw e; }
     if (first) clearTask("sync");
     applyingRemote = true;
+    knownRemote.clear();   // bootstrap is authoritative, not localStorage
     try {
       const names = data.people.map(p => p.name);
       if (names.length && JSON.stringify(names) !== JSON.stringify(PEOPLE)) setPeople(names);
@@ -259,6 +367,8 @@
       if (changed || first) { renderLibrary(); renderPiles(); updateSteps(); }
       setStatus(me.name + " · shared ✓", false);
       backfillPreviews(data.items).catch(() => {});
+      repairBlackVideoPreviews(data.items).catch(() => {});
+      handleLocalOnly();
       return data;
     } finally { applyingRemote = false; }
   }
@@ -385,32 +495,119 @@
     return /^video\//.test(item.type || "") ||
       /\.(mov|mp4|m4v|webm|3gp)$/i.test(item.name || "");
   }
-  function videoPosterFromUrl(url) {
-    return new Promise(resolve => {
-      const video = document.createElement("video");
-      video.muted = true; video.playsInline = true; video.preload = "auto";
-      video.crossOrigin = "anonymous"; video.src = url;
-      let settled = false;
-      const done = blob => { if (!settled) { settled = true; video.removeAttribute("src"); resolve(blob); } };
-      const timer = setTimeout(() => done(null), 20000);
-      video.addEventListener("error", () => { clearTimeout(timer); done(null); }, { once: true });
-      video.addEventListener("loadedmetadata", () => {
-        const dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 2;
-        try { video.currentTime = Math.max(0, Math.min(1, dur / 2)); }
-        catch (e) { clearTimeout(timer); done(null); }
-      }, { once: true });
-      video.addEventListener("seeked", () => {
-        clearTimeout(timer);
-        try {
-          const scale = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight));
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-          canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-          canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-          canvas.toBlob(b => done(b), "image/jpeg", 0.82);
-        } catch (e) { done(null); }
-      }, { once: true });
+  function canvasLuminance(canvas) {
+    try {
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const w = Math.min(32, canvas.width), h = Math.min(32, canvas.height);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      let sum = 0, n = 0;
+      for (let i = 0; i < data.length; i += 16) {
+        sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+        n++;
+      }
+      return n ? sum / n : 0;
+    } catch (e) { return 255; }
+  }
+  /* Posters grabbed at t\u22480/1s are often fade-in black frames — the
+     black Library tiles. Try several seek points, keep first non-black. */
+  async function videoPosterFromUrl(url) {
+    const video = document.createElement("video");
+    video.muted = true; video.playsInline = true; video.preload = "auto";
+    video.crossOrigin = "anonymous";
+    // Blob source seeks reliably where a streamed presigned URL may not.
+    let objectUrl = "";
+    try {
+      const res = await fetch(url);
+      if (res.ok) { objectUrl = URL.createObjectURL(await res.blob()); }
+    } catch (e) {}
+    video.src = objectUrl || url;
+    video.style.cssText = "position:fixed;width:2px;height:2px;opacity:0;pointer-events:none";
+    document.body.appendChild(video);
+    const waitEvent = (name, ms) => new Promise(resolve => {
+      const t = setTimeout(() => resolve(false), ms);
+      video.addEventListener(name, () => { clearTimeout(t); resolve(true); }, { once: true });
     });
+    try {
+      if (!await waitEvent("loadedmetadata", 15000)) return null;
+      await waitEvent("canplay", 8000);
+      // Some browsers won't seek a never-played clip; nudge it.
+      try { await video.play(); video.pause(); } catch (e) {}
+      const dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const times = dur
+        ? [...new Set([0.5, 1, dur * 0.25, dur * 0.5, dur * 0.75]
+            .map(t => Math.max(0, Math.min(t, Math.max(0, dur - 0.05)))) )]
+        : [0.5, 1, 2, 3, 5];   // streamed/WebM: duration unknown
+      const seekTo = async t => {
+        // Register before seeking and poll currentTime: a stale
+        // "seeked" can otherwise resolve before the seek lands.
+        const done = waitEvent("seeked", 8000);
+        video.currentTime = t;
+        await done;
+        for (let i = 0; i < 40 && Math.abs(video.currentTime - t) > 0.35; i++)
+          await sleep(100);
+        return Math.abs(video.currentTime - t) <= 0.35;
+      };
+      for (const t of times) {
+        if (!await seekTo(t)) continue;
+        const scale = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+        if (canvasLuminance(canvas) < 12) continue;   // fade-in black frame
+        return await new Promise(res => canvas.toBlob(res, "image/jpeg", 0.82));
+      }
+      return null;
+    } catch (e) { return null; }
+    finally { video.removeAttribute("src"); video.remove();
+      if (objectUrl) URL.revokeObjectURL(objectUrl); }
+  }
+  /* Existing shared video previews may be black posters: check once per
+     hash, regenerate from the original at a non-black frame, replace. */
+  const blackChecked = new Set(JSON.parse(
+    localStorage.getItem("arkpile_preview_checked") || "[]"));
+  const saveBlackChecked = () => { try {
+    localStorage.setItem("arkpile_preview_checked",
+      JSON.stringify([...blackChecked].slice(-2000))); } catch (e) {} };
+  let blackRepairRunning = false;
+  async function repairBlackVideoPreviews(items) {
+    if (blackRepairRunning || !Array.isArray(items)) return;
+    const candidates = items.filter(it => it && it.hash && it.preview_url &&
+      it.original_url && isVideoItem(it) && !blackChecked.has(it.hash));
+    if (!candidates.length) return;
+    blackRepairRunning = true;
+    let repaired = 0;
+    try {
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(3, candidates.length) }, async () => {
+        while (next < candidates.length) {
+          const item = candidates[next++];
+          try {
+            const blob = await (await fetch(item.preview_url)).blob();
+            const canvas = await imageToCanvas(blob, 64);
+            if (canvasLuminance(canvas) >= 12) { blackChecked.add(item.hash); continue; }
+            const poster = (typeof videoPosterBlob === "function"
+              ? await videoPosterBlob({ url: item.original_url, duration: item.duration })
+              : null) || await videoPosterFromUrl(item.original_url);
+            if (!poster) { blackChecked.add(item.hash); continue; }
+            const putUrl = await presign("PUT", "previews/" + item.hash + ".jpg");
+            await putWithProgress(putUrl, poster, () => {});
+            await api("/api/items/" + item.hash + "/preview", { method: "POST",
+              body: JSON.stringify({ preview_key: "previews/" + item.hash + ".jpg" }) });
+            if (typeof storePreview === "function") storePreview(item.hash, poster).catch(() => {});
+            else state.previews.set(item.hash, URL.createObjectURL(poster));
+            blackChecked.add(item.hash);
+            repaired++;
+          } catch (e) { /* retry next pull; not marked checked */ }
+        }
+      }));
+      saveBlackChecked();
+      if (repaired) {
+        banner("Fixed " + repaired + " black video preview" + (repaired === 1 ? "" : "s") + " \u2713", 4000);
+        if (typeof renderLibrary === "function") renderLibrary();
+        scheduleDecorate();
+      }
+    } finally { blackRepairRunning = false; }
   }
   async function previewBlobFor(item, originalUrl) {
     // 1. Preview already on this device (IndexedDB blob / data URL).
@@ -432,7 +629,10 @@
     }
     // 3. Decode the staging original on this device.
     if (!originalUrl) return null;
-    if (isVideoItem(item)) return videoPosterFromUrl(originalUrl);
+    if (isVideoItem(item))
+      return (typeof videoPosterBlob === "function"
+        ? await videoPosterBlob({ url: originalUrl, duration: item.duration })
+        : null) || videoPosterFromUrl(originalUrl);
     const res = await fetch(originalUrl);
     if (!res.ok) throw new Error("original download " + res.status);
     const original = await res.blob();
@@ -696,6 +896,7 @@
     banner(failed
       ? "Shared pile updated ✓ — " + failed + " didn't upload, re-add to retry"
       : "Shared pile updated ✓ (" + (done + recovered) + ")", 4000);
+    decorateSyncUI();
     pull(false).catch(() => {});
   }
   /* Recover originals that landed without a catalog row (interrupted
@@ -732,6 +933,7 @@
       }
       saveKnown();
       clearTask("recovery");
+      handleLocalOnly();
       if (recovered) {
         banner("Recovered " + recovered + " photo" + (recovered === 1 ? "" : "s") +
           " already uploaded ✓", 4500);
@@ -860,6 +1062,7 @@
     catalogPut = function (entry) {
       const r = origCatalogPut(entry);
       queuePush(entry);
+      scheduleDecorate();
       return r;
     };
     const origAddFiles = addFiles;
