@@ -2422,6 +2422,20 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
   .face-box.uncertain.selected,.face-box.selected + .face-tag-label,
   .face-box.uncertain{animation:none!important}
 }
+/* video tile placeholder: a clip with no usable poster still reads as a
+   video (play glyph, duration, date/name) — never a plain black tile */
+.tile-placeholder.video-placeholder{height:100%;background:linear-gradient(150deg,#f6e3d6,#e3efe4);color:var(--muted)}
+.tile-placeholder.video-placeholder .play-glyph{display:grid;place-items:center;width:38px;height:38px;
+  border-radius:50%;background:rgba(30,22,14,.55);color:#fff;font-size:15px;padding-left:3px;
+  box-shadow:0 2px 8px rgba(0,0,0,.25)}
+.tile-placeholder.video-placeholder b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile-placeholder.video-placeholder span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* sync-state hooks filled by the shared layer; empty = local mode, hidden */
+#lib-sync-count{margin:0;padding:2px 16px 4px;color:var(--muted);font-size:12.5px;font-weight:600}
+#lib-sync-count:empty{display:none}
+#viewer-sync-state{margin-top:2px;color:var(--muted);font-size:12.5px;font-weight:600}
+#viewer-sync-state:empty{display:none}
+.spot .video-placeholder,.spot-card .video-placeholder{position:absolute;inset:0}
 </style>
 
 </head>
@@ -2456,6 +2470,7 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
     <div id="clear-library-panel" class="confirm-panel hidden" role="alertdialog" aria-labelledby="clear-library-title" aria-describedby="clear-library-desc" style="margin:12px 16px 0"></div>
     <div id="lib-photos-view">
       <div class="people-chips" id="people-chips" role="group" aria-label="Filter by person"></div>
+      <p id="lib-sync-count" aria-live="polite"></p>
       <div class="active-filters" id="active-filters" role="status" aria-label="Active library filters"></div>
       <div id="spotlight"></div>
       <div id="lib-stats" hidden></div>
@@ -3922,40 +3937,156 @@ function renderPreviewStatus(current){
   const clearVBtn=$("#btn-clear-videos");
   if(clearVBtn&&!clearVBtn.dataset.armed)clearVBtn.disabled=!state.videos.size;
 }
+/* Near-black frame detection by sampled luminance. Clips that fade in
+   from black (or start on a black title frame) used to get a plain black
+   Library tile because the poster was grabbed at one fixed seek time.
+   A frame counts as near-black only when it is essentially all black:
+   mean luminance <= 12/255 and under 1% of sampled pixels brighter
+   than 60 — a merely dark scene still becomes the poster. */
+function canvasLuminanceStats(canvas){
+  try{
+    const w=32,h=32;
+    const c=document.createElement("canvas");c.width=w;c.height=h;
+    const ctx=c.getContext("2d",{willReadFrequently:true});
+    ctx.drawImage(canvas,0,0,w,h);
+    const data=ctx.getImageData(0,0,w,h).data;
+    let sum=0,bright=0,n=0;
+    for(let i=0;i<data.length;i+=4){
+      const lum=0.2126*data[i]+0.7152*data[i+1]+0.0722*data[i+2];
+      sum+=lum;if(lum>60)bright++;n++;
+    }
+    return n?{mean:sum/n,brightFrac:bright/n}:null;
+  }catch(e){return null;} /* tainted/unreadable: never call it black */
+}
+function isNearBlackCanvas(canvas){
+  const st=canvasLuminanceStats(canvas);
+  return !!(st&&st.mean<=12&&st.brightFrac<0.01);
+}
+async function dataURLIsNearBlack(url){
+  try{
+    const img=new Image();
+    await new Promise((res,rej)=>{img.onload=res;img.onerror=rej;img.src=url;});
+    const c=document.createElement("canvas");
+    c.width=Math.max(1,img.naturalWidth);c.height=Math.max(1,img.naturalHeight);
+    c.getContext("2d").drawImage(img,0,0);
+    return isNearBlackCanvas(c);
+  }catch(e){return true;} /* unreadable thumb: re-grab from the clip */
+}
 async function makePreviewBlob(item){
-  if(item.isVideo&&item.keyframeThumb)return dataURLToBlob(item.keyframeThumb);
+  if(item.isVideo&&item.keyframeThumb&&!(await dataURLIsNearBlack(item.keyframeThumb)))
+    return dataURLToBlob(item.keyframeThumb);
   if(item.isVideo)return videoPosterBlob(item);
   const canvas=await imageToCanvas(item.file,800); /* HEIC decodes on-device where the browser can't */
   return await new Promise(res=>canvas.toBlob(res,"image/jpeg",0.82));
 }
-function videoPosterBlob(item){
-  return new Promise(resolve=>{
-    const video=document.createElement("video");
-    video.muted=true;video.playsInline=true;video.preload="metadata";video.src=item.url;
-    const done=blob=>{video.removeAttribute("src");resolve(blob);};
-    const timer=setTimeout(()=>done(null),8000);
-    video.addEventListener("error",()=>{clearTimeout(timer);done(null);},{once:true});
-    video.addEventListener("loadedmetadata",()=>{
-      if(isFinite(video.duration)&&video.duration>0&&item.duration==null){
-        item.duration=video.duration;saveItem(item);
-      }
-      const dur=isFinite(video.duration)?video.duration:2;
-      const at=(item.posterTime!=null&&item.posterTime<dur)?item.posterTime:Math.min(1,dur/2);
-      try{video.currentTime=Math.max(0,at);}catch(e){clearTimeout(timer);done(null);}
-    },{once:true});
-    video.addEventListener("seeked",()=>{
-      clearTimeout(timer);
+/* Try several seek times and take the first frame that is not near-black.
+   All black / unreadable returns null, so the tile shows the designed
+   video placeholder instead of a black rectangle. */
+async function videoPosterBlob(item){
+  if(!item||!item.url)return null;
+  const video=document.createElement("video");
+  video.muted=true;video.playsInline=true;video.preload="metadata";
+  const seekTo=t=>new Promise(resolve=>{
+    if(Math.abs(video.currentTime-t)<0.04&&video.readyState>=2){resolve(true);return;}
+    let done=false;
+    const finish=ok=>{if(done)return;done=true;clearTimeout(timer);
+      video.removeEventListener("seeked",onSeeked);resolve(ok);};
+    const onSeeked=()=>finish(video.readyState>=2);
+    const timer=setTimeout(()=>finish(video.readyState>=2),4000);
+    video.addEventListener("seeked",onSeeked);
+    try{video.currentTime=t;}catch(e){finish(false);}
+  });
+  try{
+    const loaded=await new Promise(resolve=>{
+      const timer=setTimeout(()=>resolve(false),8000);
+      video.addEventListener("loadedmetadata",()=>{clearTimeout(timer);resolve(true);},{once:true});
+      video.addEventListener("error",()=>{clearTimeout(timer);resolve(false);},{once:true});
+      video.src=item.url;
+    });
+    if(!loaded||!video.videoWidth||!video.videoHeight)return null;
+    /* Some WebM recordings report Infinity until seeked to the end. */
+    if(!isFinite(video.duration)){
+      try{
+        video.currentTime=1e7;
+        await new Promise(res=>{
+          const t=setTimeout(res,4000);
+          video.addEventListener("durationchange",()=>{clearTimeout(t);res();},{once:true});
+        });
+      }catch(e){/* fall through to absolute seek times */}
+    }
+    if(isFinite(video.duration)&&video.duration>0&&item.duration==null){
+      item.duration=video.duration;saveItem(item);
+    }
+    const dur=isFinite(video.duration)&&video.duration>0?video.duration:null;
+    const raw=dur?[item.posterTime,0.5,1,dur*0.25,dur*0.5]
+      :[item.posterTime,0.5,1,2,4,8];
+    const candidates=[];
+    raw.forEach(t=>{
+      if(t==null||!isFinite(t))return;
+      const at=dur?Math.max(0,Math.min(t,Math.max(0,dur-0.05))):Math.max(0,t);
+      if(!candidates.some(c=>Math.abs(c-at)<0.15))candidates.push(at);
+    });
+    for(const at of candidates){
+      if(!await seekTo(at))continue;
       try{
         const scale=Math.min(1,800/Math.max(video.videoWidth,video.videoHeight));
         const canvas=document.createElement("canvas");
         canvas.width=Math.max(1,Math.round(video.videoWidth*scale));
         canvas.height=Math.max(1,Math.round(video.videoHeight*scale));
         canvas.getContext("2d").drawImage(video,0,0,canvas.width,canvas.height);
-        canvas.toBlob(b=>done(b),"image/jpeg",0.82);
-      }catch(e){done(null);}
-    },{once:true});
-  });
+        if(isNearBlackCanvas(canvas))continue;
+        const blob=await new Promise(res=>canvas.toBlob(res,"image/jpeg",0.82));
+        if(blob)return blob;
+      }catch(e){/* try the next seek time */}
+    }
+    return null;
+  }finally{
+    try{video.pause();video.removeAttribute("src");video.load();}catch(e){}
+  }
 }
+/* Designed video placeholder for tiles/covers/thumbs with no usable
+   poster: play glyph + duration + date/name, never plain black. */
+function videoPlaceholderHTML(dateLabel,name,duration,compact){
+  if(compact)return '<span class="ph video-placeholder-compact" aria-hidden="true">▶</span>';
+  const sub=[duration?fmtDuration(duration):"",dateLabel?name:""].filter(Boolean).join(" · ");
+  return '<span class="tile-placeholder video-placeholder" data-video-placeholder="1">'+
+    '<span class="play-glyph" aria-hidden="true">▶</span>'+
+    '<b>'+esc(dateLabel||name||"Video")+'</b>'+
+    (sub?'<span>'+esc(sub)+'</span>':"")+'</span>';
+}
+function videoPreviewImgAttrs(dateLabel,name,duration,compact){
+  return ' data-video-preview="1" data-ph-date="'+esc(dateLabel||"")+
+    '" data-ph-name="'+esc(name||"")+'" data-ph-duration="'+esc(duration||"")+'"'+
+    (compact?' data-ph-compact="1"':"");
+}
+/* A video preview image that fails to load, or loads as a near-black
+   frame (posters made before the multi-seek fix, or by another device),
+   swaps to the designed placeholder instead of showing black. */
+function swapVideoPreviewToPlaceholder(img){
+  if(!img||!img.parentNode||img.dataset.phSwapped)return;
+  img.dataset.phSwapped="1";
+  const wrap=document.createElement("span");
+  wrap.innerHTML=videoPlaceholderHTML(img.dataset.phDate,img.dataset.phName,
+    Number(img.dataset.phDuration)||null,!!img.dataset.phCompact);
+  if(wrap.firstChild)img.replaceWith(wrap.firstChild);
+}
+document.addEventListener("error",e=>{
+  const img=e.target;
+  if(img&&img.tagName==="IMG"&&img.dataset&&img.dataset.videoPreview)
+    swapVideoPreviewToPlaceholder(img);
+},true);
+document.addEventListener("load",e=>{
+  const img=e.target;
+  if(!img||img.tagName!=="IMG"||!img.dataset||!img.dataset.videoPreview)return;
+  try{
+    const c=document.createElement("canvas");
+    c.width=Math.max(1,img.naturalWidth);c.height=Math.max(1,img.naturalHeight);
+    c.getContext("2d").drawImage(img,0,0);
+    if(isNearBlackCanvas(c))swapVideoPreviewToPlaceholder(img);
+  }catch(err){/* cross-origin preview we cannot sample: keep the image */}
+},true);
+window.ArkPileVideoPoster={videoPosterBlob,isNearBlackCanvas,canvasLuminanceStats,
+  videoPlaceholderHTML,swapVideoPreviewToPlaceholder};
 async function clearStoredPreviews(){
   state.previewGeneration++;
   state.previews.forEach((url,hash)=>state.previewCancelled.add(hash));
@@ -5018,10 +5149,11 @@ function heicPlaceholderHTML(item,sub){
 function thumbHTML(item,cls){
   if(item.isVideo){
     const poster=item.keyframeThumb||state.previews.get(item.hash);
-    return poster?'<img src="'+poster+'" alt="" loading="lazy">'
+    return poster?'<img src="'+poster+'" alt="" loading="lazy"'+
+        videoPreviewImgAttrs("",item.name,item.duration,true)+'>'
       :(previewPending(item.hash)||state.addBusy)
         ?'<span class="skel-block skel-fill" aria-hidden="true"></span>'
-        :'<span class="ph" aria-hidden="true">🎬</span>';
+        :videoPlaceholderHTML("",item.name,item.duration,true);
   }
   const src=itemDisplaySrc(item);
   if(src)return '<img src="'+src+'" alt="" loading="lazy">';
@@ -6995,7 +7127,9 @@ async function extractVideoFrames(item,onProgress){
       try{
         const canvas=captureVideoCanvas(video,1280);
         const thumbCanvas=captureVideoCanvas(video,800);
+        const lum=canvasLuminanceStats(thumbCanvas);
         frames.push({time:Math.round(times[i]*100)/100,canvas,
+          meanLum:lum?lum.mean:null,nearBlack:isNearBlackCanvas(thumbCanvas),
           thumb:thumbCanvas.toDataURL("image/jpeg",0.8),faces:[]});
       }catch(e){/* one unreadable frame must not sink the clip */}
       await nextFrame(); /* let progress paint; keep the page responsive */
@@ -7087,7 +7221,8 @@ function aggregateVideoFaces(item,refs){
 function bestVideoFrameIndex(item){
   let best=0,bestScore=-Infinity;
   (item.videoFrames||[]).forEach((frame,i)=>{
-    let score=0;
+    /* a near-black frame never wins the poster slot over a visible one */
+    let score=frame.nearBlack?-100:0;
     (frame.faces||[]).forEach(f=>{
       score+=(f.desc?2:0.5)+(f.score||0)+Math.min(1.2,(f.box.w*f.box.h)*6);
       if(PEOPLE.includes(f.label))score+=1.6;
@@ -7108,7 +7243,7 @@ function refreshVideoAfterManual(item,frameIdx){
   item.posterFrameIdx=idx;item._posterLocked=true;
   item.posterTime=item.videoFrames[idx].time;
   item.keyframeThumb=item.videoFrames[idx].thumb||item.keyframeThumb;
-  if(item.keyframeThumb){
+  if(item.keyframeThumb&&!item.videoFrames[idx].nearBlack){
     const blob=dataURLToBlob(item.keyframeThumb);
     if(blob)storePreview(item.hash,blob).then(()=>{
       if(!$("#view-library").classList.contains("hidden"))renderLibrary();
@@ -7514,7 +7649,7 @@ function applyFaceResults(item,refs){
     if(!item._posterLocked){
       item.posterFrameIdx=best;
       item.posterTime=item.videoFrames[best].time;
-      const thumb=item.videoFrames[best].thumb||"";
+      const thumb=item.videoFrames[best].nearBlack?"":(item.videoFrames[best].thumb||"");
       if(thumb&&thumb!==item.keyframeThumb){
         item.keyframeThumb=thumb;
         const blob=dataURLToBlob(thumb);
@@ -9114,10 +9249,22 @@ function memoryChipsHTML(hash){
 }
 function coverMediaHTML(row,emptyIcon,emptyTitle,emptySub,focal){
   const preview=row?state.previews.get(row.hash):null;
-  if(row&&preview)return '<img src="'+preview+'" alt="" loading="lazy"'+focalStyleAttr(row,focal)+'>';
+  if(row&&preview){
+    const d=rowDate(row);
+    return '<img src="'+preview+'" alt="" loading="lazy"'+focalStyleAttr(row,focal)+
+      (isVideoRow(row)?videoPreviewImgAttrs(
+        d?d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"",
+        row.name,row.duration,false):"")+'>';
+  }
   if(row&&previewPending(row.hash))
     return '<span class="skel-block skel-fill" aria-hidden="true"></span>'+
       (isHeicRow(row)?'<span class="tile-decoding">Decoding HEIC…</span>':"");
+  if(row&&isVideoRow(row)){
+    const d=rowDate(row);
+    return videoPlaceholderHTML(
+      d?d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"",
+      row.name,row.duration,false);
+  }
   return '<span class="tile-placeholder"><span class="big" aria-hidden="true">'+emptyIcon+'</span>'+
     '<b>'+esc(emptyTitle)+'</b>'+(emptySub?'<span>'+esc(emptySub)+'</span>':"")+'</span>';
 }
@@ -9142,13 +9289,20 @@ function libTileHTML(r,i,opts){
     '<span class="tile-media">'+
     (opts.selectable?'<span class="select-check" aria-hidden="true">✓</span>':"")+
     (preview
-      ?'<img src="'+preview+'" alt="" loading="lazy">'
+      ?'<img src="'+preview+'" alt="" loading="lazy"'+
+        (isVideoRow(r)?videoPreviewImgAttrs(
+          d?d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"",
+          r.name,r.duration,false):"")+'>'
       :previewPending(r.hash)
         ?'<span class="skel-block skel-fill" aria-hidden="true"></span>'+
          (isHeicRow(r)?'<span class="tile-decoding">Decoding HEIC…</span>':"")
-        :'<span class="tile-placeholder"><span class="big" aria-hidden="true">'+(isVideoRow(r)?"🎬":"🖼️")+'</span>'+
-        '<b>'+esc(d?d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):r.name)+'</b>'+
-        '<span>'+esc(shortPlaceholderReason(r))+'</span></span>')+
+        :isVideoRow(r)
+          ?videoPlaceholderHTML(
+            d?d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"",
+            r.name,r.duration,false)
+          :'<span class="tile-placeholder"><span class="big" aria-hidden="true">🖼️</span>'+
+          '<b>'+esc(d?d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):r.name)+'</b>'+
+          '<span>'+esc(shortPlaceholderReason(r))+'</span></span>')+
     (isVideoRow(r)?'<span class="tile-video" aria-hidden="true">▶'+(r.duration?" "+fmtDuration(r.duration):"")+'</span>':"")+
     
     (r.fav?'<span class="tile-fav'+(autoTagged?" has-auto":"")+
@@ -10532,7 +10686,8 @@ function renderViewer(direction){
     :"";
   const viewerHTML=
     '<div class="row between viewer-head"><div><h3>'+esc(d?d.toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"long",year:"numeric"}):"Photo")+'</h3>'+
-    '<p class="small muted" style="margin-top:2px">'+(state.viewerIdx+1)+' of '+state.viewerHashes.length+'</p></div>'+
+    '<p class="small muted" style="margin-top:2px">'+(state.viewerIdx+1)+' of '+state.viewerHashes.length+'</p>'+
+    '<p id="viewer-sync-state" aria-live="polite"></p></div>'+
     '<button class="btn nav-arrow" id="viewer-close" aria-label="Close viewer">✕</button></div>'+
     '<div class="viewer-media'+(playableSrc?" has-video":"")+'" id="viewer-media"'+
       (!playableSrc&&!imgSrc&&previewPending(row.hash)
@@ -11870,7 +12025,13 @@ const catalogRows=()=>Array.from(state.catalog.values());
 const plural=(n,w)=>n+" "+w+(n===1?"":"s");
 function coverImg(row,icon,focal){
   const p=row?state.previews.get(row.hash):null;
-  if(p)return '<img src="'+p+'" alt="" loading="lazy"'+focalStyleAttr(row,focal)+'>';
+  if(p){
+    const d=rowDate(row);
+    return '<img src="'+p+'" alt="" loading="lazy"'+focalStyleAttr(row,focal)+
+      (isVideoRow(row)?videoPreviewImgAttrs(
+        d?d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"",
+        row.name,row.duration,false):"")+'>';
+  }
   if(row&&previewPending(row.hash))
     return '<span class="skel-block skel-fill" aria-hidden="true"></span>'+
       (isHeicRow(row)?'<span class="tile-decoding">Decoding HEIC…</span>':"");
