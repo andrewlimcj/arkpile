@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-facesprogress1";
+const APP_VERSION = "2026-12-28-uploadverify1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -375,7 +375,20 @@ async function upsertItem(env, user, body, isCreate) {
     const { desc, descriptor, ...rest } = f || {}; return rest;
   });
   const existing = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
-  if (existing && isCreate) {
+  if (!existing && !isCreate) return err("item not found", 404); // edits never create rows
+  if (isCreate && (!existing || !existing.staging_key)) {
+    // Row creation requires a verified original in staging.
+    const sk = String(body.staging_key || "");
+    if (!sk || !KEY_RE.test(sk) || !sk.startsWith(`staging/${hash}/`))
+      return err("staging_key required", 400);
+    let found = "";
+    for (let i = 0; i < 4 && found !== sk; i++) {
+      found = await stagingKeyFor(env, hash);
+      if (found !== sk) await new Promise(r => setTimeout(r, 400 * (i + 1)));
+    }
+    if (found !== sk) return err("original not in staging", 409);
+  }
+  if (existing && isCreate && existing.staging_key) {
     await event(env, hash, user.name, "also_added", {});
     return json({ ok: true, deduped: true, item: await itemPayload(env, existing) });
   }
@@ -813,6 +826,14 @@ export default {
           watermark: (wm && wm.wm) || "", total: (wm && wm.n) || 0,
         });
       }
+      if (path === "/api/previews/missing" && req.method === "GET") {
+        const limit = Math.min(500, Math.max(1, Number(u.searchParams.get("limit")) || 200));
+        const [rows, tot] = await Promise.all([
+          env.DB.prepare("SELECT * FROM items WHERE staging_key IS NOT NULL AND staging_key<>'' AND (preview_key IS NULL OR preview_key='') ORDER BY captured_at DESC LIMIT ?").bind(limit).all(),
+          env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE staging_key IS NOT NULL AND staging_key<>'' AND (preview_key IS NULL OR preview_key='')").first(),
+        ]);
+        return json({ items: await Promise.all((rows.results||[]).map(r=>itemPayload(env,r))), total_missing: (tot&&tot.n)||0 });
+      }
       if (path === "/api/aggregates" && req.method === "GET") {
         await ensureIndexes(env);
         const [tot, byPerson, piles] = await Promise.all([
@@ -922,8 +943,9 @@ export default {
         const hashes = (Array.isArray(body.hashes) ? body.hashes : []).filter(h => HASH_RE.test(h)).slice(0, 500);
         if (!hashes.length) return json({ existing: [], staging: {} });
         const ph = hashes.map(() => "?").join(",");
-        const rows = await env.DB.prepare(`SELECT hash FROM items WHERE hash IN (${ph})`).bind(...hashes).all();
-        const existing = (rows.results || []).map(r => r.hash);
+        const rows = await env.DB.prepare(`SELECT hash,staging_key FROM items WHERE hash IN (${ph})`).bind(...hashes).all();
+        const existing = (rows.results || []).filter(r => r.staging_key).map(r => r.hash);
+        const missing_staging = (rows.results || []).filter(r => !r.staging_key).map(r => r.hash);
         // Orphan recovery: originals in staging with no catalog row yet.
         const staging = {};
         if (body.check_staging) {
@@ -937,7 +959,7 @@ export default {
             }
           }));
         }
-        return json({ existing, staging });
+        return json({ existing, staging, missing_staging });
       }
       const previewMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/preview$/);
       if (previewMatch && req.method === "POST") {

@@ -8545,6 +8545,8 @@ function monthLabel(key){
 function isHeicRow(r){return /\.(heic|heif|heics|hif)$/i.test(r.name||"")||/heic|heif/i.test(r.type||"");}
 function isVideoRow(r){return (r.type||"").startsWith("video/")||/\.(mov|mp4|m4v|webm|3gp)$/i.test(r.name||"");}
 function shortPlaceholderReason(r){
+  const shared=window.__arkpileKnownRemote&&window.__arkpileKnownRemote.has(r.hash);
+  if(shared)return isVideoRow(r)?"Making poster…":"Making preview…";
   if(isHeicRow(r))return "HEIC — add again for a preview";
   if(isVideoRow(r))return "Video — add again for a poster";
   return "Add again for a preview";
@@ -8791,7 +8793,7 @@ function renderLibrary(force){
   let html="",lastMonth=null;
   shown.forEach((r,i)=>{
     const mk=monthKey(r);
-    if(mk!==lastMonth){html+='<h3 class="month-heading">'+esc(monthLabel(mk))+'</h3><div class="lib-grid">';lastMonth=mk;}
+    if(mk!==lastMonth){const mt=filtered.filter(x=>monthKey(x)===mk).length;html+='<h3 class="month-heading">'+esc(monthLabel(mk))+' <span class="small muted">'+mt+' item'+(mt===1?'':'s')+'</span></h3><div class="lib-grid">';lastMonth=mk;}
     html+=libTileHTML(r,i,{selectable:state.selectMode,selected:state.selectHashes.has(r.hash)});
     const next=shown[i+1];
     if(!next||monthKey(next)!==mk)html+='</div>';
@@ -12713,7 +12715,7 @@ function renderSearchResults(){
   let html="",lastMonth=null;
   rows.slice(0,300).forEach((r,i)=>{
     const mk=monthKey(r);
-    if(mk!==lastMonth){html+='<h3 class="month-heading">'+esc(monthLabel(mk))+'</h3><div class="lib-grid">';lastMonth=mk;}
+    if(mk!==lastMonth){const mt=filtered.filter(x=>monthKey(x)===mk).length;html+='<h3 class="month-heading">'+esc(monthLabel(mk))+' <span class="small muted">'+mt+' item'+(mt===1?'':'s')+'</span></h3><div class="lib-grid">';lastMonth=mk;}
     html+=libTileHTML(r,i,{});
     const next=rows[i+1];
     if(!next||monthKey(next)!==mk)html+="</div>";

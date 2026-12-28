@@ -8,7 +8,7 @@
   const $s = sel => document.querySelector(sel);
   let me = null, applyingRemote = false, pollTimer = null;
   const pendingPush = new Map();       // hash -> {entry, timer}
-  const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]"));
+  const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]")); window.__arkpileKnownRemote = knownRemote;
   const saveKnown = () => { /* memory-only: 200k hashes exceed localStorage; watermark persists instead */ };
 
   const css = document.createElement("style");
@@ -550,16 +550,19 @@
       // Purge local entries the server no longer has (full pull only):
       // previously-shared hashes absent from the authoritative list, and
       // any e2e test fixtures that leaked into a phone catalog.
-      if (wasFullPull || first) {
+      if (true) { // purge e2e every pull, persist to IDB
         const seenHashes = new Set(seenItems.map(i => i.hash));
         let purged = 0;
         for (const [hash, entry] of [...state.catalog]) {
           const isTest = entry && /^e2e[-_]/i.test(entry.name || "");
           if (isTest || (first && wasFullPull && knownRemote.has(hash) && !seenHashes.has(hash))) {
-            state.catalog.delete(hash); state.previews.delete(hash); purged++;
+            state.catalog.delete(hash); state.previews.delete(hash); purged++; (window.__arkpilePurgeHashes=window.__arkpilePurgeHashes||[]).push(hash);
           }
         }
-        if (purged) { beacon("purge-stale", purged + " local entries", true); changed += purged; }
+        if (purged) { beacon("purge-stale", purged + " local entries", true); changed += purged;
+          const dead=[...state.catalog.keys()]; // hashes already removed above; persist via purge list
+          if (window.ArkPilePurgeEntries && window.__arkpilePurgeHashes) window.ArkPilePurgeEntries(window.__arkpilePurgeHashes).catch(()=>{});
+        }
       }
       try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
       if (first) clearTask("sync");
@@ -580,16 +583,17 @@
          defer to idle so boot paints and settles first. */
       const heavy = () => {
         window.__arkpileBootStage = "post-sync-heavy";
-        const needBackfill = seenItems.some(it => it && it.staging_key && !it.preview_key);
-        if (needBackfill) {
-          beacon("backfill-start", "seen=" + seenItems.length, !!first);
-          backfillPreviews(seenItems).catch(() => {});
+        beacon("backfill-check", "seen=" + seenItems.length, !!first);
+        api("/api/previews/missing?limit=200").then(out => {
+          const missing = out.items || [];
+          beacon("backfill-candidates", missing.length + "/" + (out.total_missing ?? missing.length), true);
+          if (missing.length) backfillPreviews(missing).catch(() => {});
           repairBlackVideoPreviews(seenItems).catch(() => {});
-        }
+        }).catch(e => beacon("backfill-check-fail", friendly(e), true));
         handleLocalOnly();
       };
       /* Poll with no changes: no heavy work, no render, no backfill scan. */
-      if (first || changed) {
+      if (true) {
         if (window.requestIdleCallback) requestIdleCallback(heavy, { timeout: 4000 });
         else setTimeout(heavy, 1500);
       }
@@ -1043,7 +1047,7 @@
             previewAttempted.set(item.hash, Date.now());
             const fails = (previewFailCount.get(item.hash) || 0) + 1;
             previewFailCount.set(item.hash, fails);
-            if (fails >= 2) previewDone.add(item.hash); /* stop Retry loops */
+            /* retry after attempted-gate; never permanently give up */
           } finally {
             previewInFlight.delete(item.hash);
             settled++;
@@ -1101,7 +1105,7 @@
     if (!st.uploadId) {
       await waitUntilVisible();
       const createRes = await fetch(await mpUrl("create"), { method: "POST" });
-      if (!createRes.ok) throw new Error("multipart start " + createRes.status);
+      if (!createRes.ok) throw new Error("multipart-create HTTP " + createRes.status);
       const m = (await createRes.text()).match(/<UploadId>([^<]+)<\/UploadId>/);
       if (!m) throw new Error("multipart start: no upload id");
       st.uploadId = m[1]; saveMpState(item.hash, st);
@@ -1149,7 +1153,7 @@
       // Stale upload id (expired/aborted server-side): forget and let
       // the caller retry the whole file once with a fresh upload.
       saveMpState(item.hash, null);
-      throw new Error("multipart complete failed");
+      throw new Error("multipart-complete HTTP " + completeRes.status + " " + text.slice(0,80));
     }
     saveMpState(item.hash, null);
   }
@@ -1266,8 +1270,8 @@
     }
   }
   async function uploadBatch() {
-    await repairHashes(state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash)));
-    const mine = state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash));
+    await repairHashes(state.items.filter(x => x.file && x.hash));
+    const mine = state.items.filter(x => x.file && x.hash); // server check: skip only rows WITH staging
     if (!mine.length) { clearTask("upload"); handleLocalOnly(); return; }
     beacon("upload-check", mine.length + " items");
     setTask("upload", "Checking " + mine.length + " item" + (mine.length === 1 ? "" : "s") + " to upload…");
@@ -1386,11 +1390,11 @@
             if (++attempts >= 4) {
               failed++; failedNames.push(item.name); failedHashes.push(item.hash);
               beacon("fg-file-fail", String(item.name || "").slice(0, 50) +
-                " size=" + item.file.size + " err=" + friendly(e), true);
+                " size=" + item.file.size + " err=" + String(e&&e.message||e).slice(0,120), true);
               break;                            // summary toast only, below
             }
             beacon("fg-file-retry", String(item.name || "").slice(0, 50) +
-              " attempt=" + attempts + " err=" + friendly(e), true);
+              " attempt=" + attempts + " err=" + String(e&&e.message||e).slice(0,120), true);
             await sleep(1000 * attempts + Math.random() * 500); // per-file backoff
           }
         }

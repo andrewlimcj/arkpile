@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/REPLACE_WITH_D1_ID/query", JSON.stringify({ sql })],
+    "/d1/database/REDACTED-D1-ID/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -301,6 +301,22 @@ async function main() {
     return "manual kept, no descriptors in catalog";
   });
 
+  await test("upload verification: edit 404, create needs verified staging", async () => {
+    const fake = "f".repeat(64);
+    const put = await api(`/api/items/${fake}`, { method: "PUT", body: JSON.stringify({ entry: { hash: fake, name: "x.jpg" } }), raw: true }).catch(e => e);
+    const noStaging = await api("/api/items", { method: "POST", body: JSON.stringify({ hash: fake, entry: { hash: fake, name: "x.jpg" } }), raw: true }).catch(e => e);
+    const badStaging = await api("/api/items", { method: "POST", body: JSON.stringify({ hash: fake, entry: { hash: fake, name: "x.jpg" }, staging_key: `staging/${fake}/x.jpg` }), raw: true }).catch(e => e);
+    assert(String(put.status||put.message).includes("404"), "edit-create not 404: " + JSON.stringify(put).slice(0,120));
+    assert(String(noStaging.status||noStaging.message).includes("400"), "no-staging not 400");
+    assert(String(badStaging.status||badStaging.message).includes("409"), "unverified staging not 409");
+    return "404/400/409 guards ok";
+  });
+  await test("previews/missing lists shared item without preview", async () => {
+    const out = (await api("/api/previews/missing?limit=200")).body;
+    assert(out.items.some(i => i.hash === h1), "h1 not in missing");
+    assert(out.total_missing >= 1, "total_missing");
+    return "missing=" + out.total_missing;
+  });
   await test("preview presign + attach (backfill path)", async () => {
     const p = await api("/api/presign", { method: "POST",
       body: JSON.stringify({ method: "PUT", key: `previews/${h1}.jpg` }) });
@@ -564,7 +580,7 @@ async function main() {
       body: JSON.stringify({ stage: "error", detail: "e2e stage=render simulated " + RUN }) });
     assert(r.ok, "boot-diag error " + r.status);
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
-    for (const m of [/merge-done/, /render-done/, /render-fail/, /backfill-start/,
+    for (const m of [/merge-done/, /render-done/, /render-fail/, /backfill-candidates/,
       /reconcile-start/, /window-error/, /window-rejection/, /requestIdleCallback\(heavy/])
       assert(m.test(shared), "shared missing " + m);
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
@@ -818,6 +834,44 @@ async function main() {
       assert(pg.status === 200, "page " + i + " " + pg.status);
     }
     return "5x bootstrap+page ok, total authoritative";
+  });
+
+  await test("multipart 30MB video (create/parts/complete + CORS POST)", async () => {
+    const size = 30 * 1024 * 1024, partSize = 5 * 1024 * 1024;
+    const buf = Buffer.alloc(size, 7);
+    const hash = sha256(buf); testHashes.push(hash);
+    const key = `staging/${hash}/e2e-multipart-${RUN}.mp4`; testKeys.push(key);
+    const mp = async (action, extra = {}) => {
+      const r = await api("/api/presign/multipart", { method: "POST",
+        body: JSON.stringify({ action, key, ...extra }) });
+      assert(r.status === 200 && r.body.url, action + " presign " + r.status);
+      return r.body.url;
+    };
+    // CORS preflight for POST (multipart create/complete) must allow origin
+    const createUrl = await mp("create");
+    const pre = await fetch(createUrl, { method: "OPTIONS", headers: {
+      Origin: BASE, "Access-Control-Request-Method": "POST" } });
+    assert((pre.headers.get("access-control-allow-methods") || "").includes("POST"),
+      "CORS POST missing: " + pre.headers.get("access-control-allow-methods"));
+    const cr = await fetch(createUrl, { method: "POST", headers: { Origin: BASE } });
+    assert(cr.ok, "create " + cr.status);
+    const uploadId = (await cr.text()).match(/<UploadId>([^<]+)<\/UploadId>/)[1];
+    const etags = [];
+    for (let i = 0; i < size / partSize; i++) {
+      const url = await mp("part", { upload_id: uploadId, part_number: i + 1 });
+      const r = await fetch(url, { method: "PUT", headers: { Origin: BASE },
+        body: buf.subarray(i * partSize, (i + 1) * partSize) });
+      assert(r.ok && r.headers.get("etag"), "part " + (i + 1) + " " + r.status);
+      etags.push(r.headers.get("etag"));
+    }
+    const xml = "<CompleteMultipartUpload>" + etags.map((e, i) =>
+      `<Part><PartNumber>${i + 1}</PartNumber><ETag>${e}</ETag></Part>`).join("") +
+      "</CompleteMultipartUpload>";
+    const done = await fetch(await mp("complete", { upload_id: uploadId }),
+      { method: "POST", headers: { Origin: BASE, "Content-Type": "application/xml" }, body: xml });
+    const dt = await done.text();
+    assert(done.ok && !/<Error>/.test(dt), "complete " + done.status + " " + dt.slice(0, 120));
+    return "30MB 6 parts complete, CORS POST ok";
   });
   await cleanup();
   await test("production clean after cleanup", async () => {
