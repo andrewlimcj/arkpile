@@ -518,7 +518,7 @@
     }
     applyingRemote = true;
     try {
-      const names = data.people.map(p => p.name);
+      const names = data.people.map(p => p.name).filter(n => !["too-close","unmatched","not-family","family","unknown"].includes(String(n).toLowerCase()));
       if (names.length && JSON.stringify(names) !== JSON.stringify(PEOPLE)) setPeople(names);
       data.people.forEach(p => { if (p.birthdate) state.birthdates[p.name] = p.birthdate; });
       for (const m of data.memories) state.memories.set(m.id, m);
@@ -574,7 +574,7 @@
         " videos=" + state.videos.size, !!first);
       if (changed || first) {
         window.__arkpileBootStage = "render";
-        try { renderLibrary(true); renderPiles(); updateSteps();
+        try { renderLibrary(true); renderPiles(); updateSteps(); if (typeof renderTag === 'function' && typeof currentItem === 'function' && currentItem()) renderTag(); if (typeof renderViewer === 'function' && state.viewerIdx >= 0) renderViewer(); if (typeof renderMemoriesShelf === 'function') renderMemoriesShelf();
           beacon("render-done", "tiles=" + document.querySelectorAll(".lib-grid .tile").length, !!first);
         } catch (e) { beacon("render-fail", friendly(e), true); }
         window.__arkpileBootStage = "render-done";

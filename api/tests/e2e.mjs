@@ -848,6 +848,32 @@ async function main() {
       assert(stable, "library DOM not stable across sync-poll renders");
       return "60 hydrated, Show more (97 more) -> 157 tiles, stable DOM across polls";
     });
+    await test("tag shared preview hydrates main/burst/strip, bogus people filtered", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      const out = await chrome.evaluate(`(() => {
+        setPeople(["PersonA","PersonB","too-close","unmatched","PersonC"]);
+        window.__arkpileSharedPreviews = new Map();
+        const px = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        state.items = [0,1,2].map(i => { const h=String(900+i).padStart(64,"0");
+          window.__arkpileSharedPreviews.set(h, px);
+          return {id:"t"+i,hash:h,name:"seed"+i+".jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+            date:new Date("2026-12-24T00:00:00Z"),people:[],autoPeople:[],faceBoxes:[],faceResults:[{box:{x:.1,y:.1,w:.2,h:.2},label:"too-close",between:["PersonA","PersonB"]}],
+            burstId:"b1",fav:false,del:false,keeper:0,notes:"",url:""}; });
+        state.queueIds = state.items.map(x=>x.id); state.idx = 0; state.queueLabel = "to check";
+        renderPeopleSettings(); renderTag();
+        return {people: PEOPLE.slice(),
+          main: !!document.querySelector("#preview .photo-stage img"),
+          burst: document.querySelectorAll("#burst-box img").length,
+          strip: document.querySelectorAll("#tag-strip img").length,
+          chips: [...document.querySelectorAll("#who-grid .who")].map(b=>b.dataset.who),
+          placeholder: document.querySelector("#preview").innerText.includes("No preview")};
+      })()`);
+      assert(out.main && out.burst === 3 && out.strip === 3 && !out.placeholder, "tag previews not hydrated: " + JSON.stringify(out));
+      assert(!out.people.includes("too-close") && !out.people.includes("unmatched") &&
+        !out.chips.includes("too-close") && !out.chips.includes("unmatched"), "bogus people present: " + JSON.stringify(out));
+      return "main+burst(3)+strip(3) imgs, people=" + out.people.join(",");
+    });
   } catch (e) {
     record("browser suite launch", false, e.message);
   } finally {

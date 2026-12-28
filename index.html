@@ -3072,6 +3072,11 @@ const state={
   catalogLoading:true, /* until catalogLoadAll lands: boot skeletons show */
   previewCurrentHash:"", enrolPending:null,
 };
+function previewFor(hash){
+  return state.previews.get(hash)||
+    (window.__arkpileSharedPreviews&&window.__arkpileSharedPreviews.get(hash))||null;
+}
+window.__arkpilePreviewFor=previewFor;
 /* People are configurable and stored only on this device — the shipped
    app starts blank. Existing installs keep their people: the saved
    config wins, then the face-reference sets already on the device, then
@@ -3079,8 +3084,10 @@ const state={
    catalog (adoptPeople). Nothing about any family is baked in. */
 const MAX_PEOPLE=8;
 const PEOPLE_PALETTE=["#c96f4a","#8a6bb8","#3e7c59","#d99a3d","#4a7fb5","#b55a83","#3d8a80","#8a7f63"];
+const RESERVED_FACE_STATES=new Set(["too-close","unmatched","not-family","family","unknown"]);
 function validPersonName(name){
-  return typeof name==="string"&&/^[\p{L}][\p{L}\p{N}'-]{0,23}$/u.test(name.trim());
+  return typeof name==="string"&&/^[\p{L}][\p{L}\p{N}'-]{0,23}$/u.test(name.trim())&&
+    !RESERVED_FACE_STATES.has(name.trim().toLowerCase());
 }
 function cleanPeopleNames(arr){
   const out=[],seen=new Set();
@@ -3921,7 +3928,7 @@ window.__arkpileHydratePreviewsFor=hydratePreviewsFor;
 function swapTilePreviews(){
   document.querySelectorAll("[data-lib-open]").forEach(tile=>{
     const hash=tile.dataset.libOpen;
-    const url=state.previews.get(hash)||(window.__arkpileSharedPreviews&&window.__arkpileSharedPreviews.get(hash));
+    const url=previewFor(hash);
     if(!url)return;
     const media=tile.querySelector(".tile-media"); if(!media)return;
     const img=media.querySelector("img");
@@ -4630,7 +4637,7 @@ function catalogItemFromRow(row){
     date:row.date?new Date(row.date):new Date(0),dateSource:row.dateSource||"",
     originalDate:row.originalDate||null,originalDateSource:row.originalDateSource||"",
     isHeic,isVideo,
-    url:isVideo?(state.videos.get(row.hash)||""):(state.previews.get(row.hash)||""),
+    url:isVideo?(state.videos.get(row.hash)||""):(previewFor(row.hash)||""),
     people:peopleOf(row),noPeople:isNoPeople(row),legacyFamily:!!row.legacyFamily,fav:!!row.fav,del:!!row.del,
     keeper:row.keeper||0,notes:row.notes||"",
     burstGroup:row.burstGroup||"",burstId:row.burstGroup||null,
@@ -4968,10 +4975,10 @@ function renderCollection(kind,keepScroll){
     '<div class="collection-grid">'+items.map(it=>
       '<div class="burst-card'+(kind==="favourites"?" is-keeper":" is-reject")+'">'+
       '<button class="burst-photo" data-collection-open="'+esc(it.hash)+'" aria-label="View '+esc(it.name)+' big">'+
-      (it.isVideo&&!it.keyframeThumb&&!state.previews.get(it.hash)
+      (it.isVideo&&!it.keyframeThumb&&!previewFor(it.hash)
         ?'<span class="ph">🎬</span>'
-        :!it.isVideo&&!it.url?'<span class="ph">🖼️</span>'
-        :'<img src="'+(it.isVideo?(it.keyframeThumb||state.previews.get(it.hash)):it.url)+'" alt="">')+
+        :!it.isVideo&&!it.url&&!previewFor(it.hash)?'<span class="ph">🖼️</span>'
+        :'<img src="'+(it.isVideo?(it.keyframeThumb||previewFor(it.hash)):(it.url||previewFor(it.hash)))+'" alt="">')+
       '</button><div class="burst-meta"><span class="burst-name">'+esc(it.name)+'</span>'+
       '<span class="small muted">'+esc(peopleLabel(it))+' · '+esc(fmtDate(it.date))+'</span>'+
       (isBurstKeeper(it)?'<span class="burst-status keeper">★ Burst keeper</span>':"")+
@@ -5252,7 +5259,7 @@ function pushUndo(item,extra){
    — but never a HEIC original this browser may not render. Null means
    "placeholder for now" (still decoding, or no preview could be made). */
 function itemDisplaySrc(item){
-  const preview=state.previews.get(item.hash);
+  const preview=previewFor(item.hash);
   if(item.isHeic)return preview||null;
   return item.url||preview||null;
 }
@@ -5268,7 +5275,7 @@ function heicPlaceholderHTML(item,sub){
 }
 function thumbHTML(item,cls){
   if(item.isVideo){
-    const poster=item.keyframeThumb||state.previews.get(item.hash);
+    const poster=item.keyframeThumb||previewFor(item.hash);
     return poster?'<img src="'+poster+'" alt="" loading="lazy"'+
         videoPreviewImgAttrs("",item.name,item.duration,true)+'>'
       :(previewPending(item.hash)||state.addBusy)
@@ -5797,7 +5804,7 @@ function videoKeyframesHTML(item){
       '</div>'+
       '<p style="margin-top:10px"><button class="btn small-btn ghost" data-recheck-video>Check video frames again</button></p></div>';
   }
-  const poster=item.keyframeThumb||state.previews.get(item.hash);
+  const poster=item.keyframeThumb||previewFor(item.hash);
   if(poster&&faceResultsOf(item).length){
     return '<div class="keyframe-area"><p class="small"><b>Faces in this video</b></p>'+
       '<div class="keyframe-stage"><div class="photo-stage"><img src="'+poster+'" alt="Keyframe from '+esc(item.name)+'">'+
@@ -5869,7 +5876,7 @@ function renderTag(direction){
   const stageHTML='<div class="photo-stage"><img src="'+stageSrc+'" alt="'+esc(item.name)+'">'+
     faceBoxesHTML(item,state.selectedFaceIdx,"data-face-box")+'</div>';
   if(item.isVideo&&!item.url){
-    const poster=item.keyframeThumb||state.previews.get(item.hash);
+    const poster=item.keyframeThumb||previewFor(item.hash);
     prev.innerHTML=(poster?'<div class="photo-stage"><img src="'+poster+'" alt="Poster frame from '+esc(item.name)+'">'+
         faceBoxesHTML(item,state.selectedFaceIdx,"data-face-box")+'</div>'
         :'<div class="no-preview"><div class="big" aria-hidden="true">🎬</div><p style="margin-top:10px"><b>'+esc(item.name)+'</b></p></div>')+
@@ -5885,12 +5892,12 @@ function renderTag(direction){
   }else if(item.isVideo){
     const existing=prev.querySelector('video[data-item-id]');
     if(item._videoError&&(!existing||existing.dataset.itemId!==item.id)){
-      const poster=item.keyframeThumb||state.previews.get(item.hash);
+      const poster=item.keyframeThumb||previewFor(item.hash);
       prev.innerHTML=(poster?'<div class="photo-stage"><img src="'+poster+'" alt="Poster frame from '+esc(item.name)+'"></div>':"")+
         '<div class="video-readd"><b>🎬 Can\'t play this format here</b>'+
         '<p>Tagging and export still work.</p></div>';
     }else if(!existing||existing.dataset.itemId!==item.id){
-      const poster=item.keyframeThumb||state.previews.get(item.hash);
+      const poster=item.keyframeThumb||previewFor(item.hash);
       prev.innerHTML='<div class="video-wrap"><video data-item-id="'+esc(item.id)+'" src="'+item.url+'"'+
         (poster?' poster="'+poster+'"':"")+
         ' controls controlsList="nofullscreen nodownload noremoteplayback" disablepictureinpicture disableremoteplayback playsinline webkit-playsinline preload="metadata" aria-label="'+esc(item.name)+'"></video></div>';
@@ -5908,15 +5915,15 @@ function renderTag(direction){
         }
       },{once:true});
     }
-  }else if(!item.url){
+  }else if(!stageSrc){
     prev.innerHTML='<div class="no-preview"><div class="big" aria-hidden="true">🖼️</div>'+
       '<p style="margin-top:10px"><b>'+esc(item.name)+'</b></p>'+
       '<p class="small" style="opacity:.85;margin-top:6px">No preview stored — tag below, or re-add to see it.</p></div>';
-  }else if(item.isHeic&&!state.previews.get(item.hash)){
+  }else if(item.isHeic&&!previewFor(item.hash)){
     prev.innerHTML=heicPlaceholderHTML(item,"No preview yet — tagging and export still work.");
     /* some browsers (Safari) can render HEIC — try, swap in (with boxes) if it loads */
     const probe=new Image();
-    probe.onload=()=>{if(currentItem()===item&&!state.previews.get(item.hash)){
+    probe.onload=()=>{if(currentItem()===item&&!previewFor(item.hash)){
       prev.innerHTML='<div class="photo-stage"><img src="'+item.url+'" alt="'+esc(item.name)+'">'+
         faceBoxesHTML(item,state.selectedFaceIdx,"data-face-box")+'</div>';
       bindTagFaceBoxes(item);}};
@@ -7610,7 +7617,7 @@ async function regenerateRefThumb(person,idOrRef){
   if(ref.id)state.catalog.forEach(row=>{
     (row.faceBoxes||[]).forEach(fb=>{
       if(fb.learnedId===ref.id){
-        const src=state.previews.get(row.hash);
+        const src=previewFor(row.hash);
         if(src)candidates.push({source:src,box:fb,via:"catalog",score:0});
       }
     });
@@ -7634,7 +7641,7 @@ async function regenerateRefThumb(person,idOrRef){
     state.catalog.forEach(row=>{
       if(row.name!==baseName)return;
       const boxes=(row.faceBoxes||[]).filter(fb=>fb.label===person&&fb.manual);
-      const src=state.previews.get(row.hash);
+      const src=previewFor(row.hash);
       if(boxes.length===1&&src)
         candidates.push({source:src,box:boxes[0],via:"catalog-name",score:1});
     });
@@ -9387,7 +9394,7 @@ function memoryChipsHTML(hash){
     mems.map(mem=>'<span class="memory-chip">🗂 '+esc(mem.name)+'</span>').join("")+'</div>';
 }
 function coverMediaHTML(row,emptyIcon,emptyTitle,emptySub,focal){
-  const preview=row?state.previews.get(row.hash):null;
+  const preview=row?previewFor(row.hash):null;
   if(row&&preview){
     const d=rowDate(row);
     return '<img src="'+preview+'" alt="" loading="lazy" decoding="async"'+focalStyleAttr(row,focal)+
@@ -9412,7 +9419,7 @@ function coverMediaHTML(row,emptyIcon,emptyTitle,emptySub,focal){
 function libTileHTML(r,i,opts){
   opts=opts||{};
   const d=rowDate(r);
-  const preview=state.previews.get(r.hash)||(window.__arkpileSharedPreviews&&window.__arkpileSharedPreviews.get(r.hash));
+  const preview=previewFor(r.hash);
   const autoTagged=autoPeopleOf(r).length>0;
   const mems=memoriesForHash(r.hash);
   const selected=!!opts.selected;
@@ -9853,7 +9860,7 @@ function memoryPickerRowHTML(mem,hashes){
   const inside=hashes.filter(h=>mem.memberHashes.includes(h)).length;
   const all=inside===hashes.length&&hashes.length>0;
   const cover=memoryCoverRow(mem);
-  const preview=cover?state.previews.get(cover.hash):null;
+  const preview=cover?previewFor(cover.hash):null;
   return '<button class="memory-pick" data-pick-memory="'+esc(mem.id)+'" aria-pressed="'+String(all)+'" '+
     'aria-label="'+(all?"Remove from":"Add to")+' Memory '+esc(mem.name)+'">'+
     '<span class="pick-cover">'+(preview?'<img src="'+preview+'" alt=""'+focalStyleAttr(cover,mem.coverFocal)+'>':"🗂")+'</span>'+
@@ -9960,7 +9967,7 @@ function openCoverPicker(title,members,currentHash,onPick,returnFocus,currentFoc
       '<div class="cover-picker"><button type="button" class="cover-pick" data-cover-choice="" aria-pressed="'+
         String(!currentHash)+'">Auto</button>'+
       members.slice(0,120).map(r=>{
-        const preview=state.previews.get(r.hash);
+        const preview=previewFor(r.hash);
         const d=rowDate(r);
         return '<button type="button" class="cover-pick" data-cover-choice="'+esc(r.hash)+'" aria-pressed="'+
           String(currentHash===r.hash)+'" aria-label="Use photo from '+esc(d?fmtDay(d):r.name)+' as cover'+
@@ -9976,14 +9983,14 @@ function openCoverPicker(title,members,currentHash,onPick,returnFocus,currentFoc
       const hash=b.dataset.coverChoice;
       if(!hash){await onPick("",null);closeMemoryModal();renderLibrary();return;}
       const row=members.find(r=>r.hash===hash);
-      if(!row||!state.previews.has(hash)){
+      if(!row||!previewFor(hash)){
         await onPick(hash,null);closeMemoryModal();renderLibrary();return;
       }
       showFocal(row);
     }));
   };
   const showFocal=row=>{
-    const preview=state.previews.get(row.hash);
+    const preview=previewFor(row.hash);
     let focal=coverFocalFor(row,currentFocal);
     const faceFocal=faceCentroidFocal(row);
     openMemoryModal(
@@ -10106,7 +10113,7 @@ function openMemoryForm(mem,opts){
         '<div class="cover-picker"><button type="button" class="cover-pick" data-cover-pick="" aria-pressed="'+
           String(!mem.coverHash)+'">Auto</button>'+
         members.slice(0,60).map(r=>{
-          const preview=state.previews.get(r.hash);
+          const preview=previewFor(r.hash);
           const d=rowDate(r);
           return '<button type="button" class="cover-pick" data-cover-pick="'+esc(r.hash)+'" aria-pressed="'+
             String(mem.coverHash===r.hash)+'" aria-label="Use photo from '+esc(d?fmtDay(d):r.name)+' as cover">'+
@@ -10644,7 +10651,7 @@ async function correctViewerFace(row,batch,idx,choice){
   const rememberEl=$("#viewer-remember-face");
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||!!(rememberEl&&rememberEl.checked));
   const source=batch&&batch.isVideo?(face.frameThumb||batch.keyframeThumb||"")
-    :batch?(batch.file||state.previews.get(row.hash)||batch.url):state.previews.get(row.hash);
+    :batch?(batch.file||previewFor(row.hash)||batch.url):previewFor(row.hash);
   if(wantLearn&&!face.desc&&(source||(batch&&batch.isVideo))){
     const panel=$("#face-picker-panel");
     if(panel){
@@ -10709,7 +10716,7 @@ async function addMissedFaceToViewer(row,batch,drawnBox,choice,rememberTicked){
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||rememberTicked);
   const frame=batch&&batch.isVideo&&batch.videoFrames?batch.videoFrames[batch.selectedFrameIdx||0]:null;
   const source=batch&&batch.isVideo?(frame?frame.thumb:(batch.keyframeThumb||""))
-    :batch?(batch.file||state.previews.get(row.hash)||batch.url):state.previews.get(row.hash);
+    :batch?(batch.file||previewFor(row.hash)||batch.url):previewFor(row.hash);
   let desc=null,score=0,box=drawnBox;
   if(PEOPLE.includes(choice)&&(source||(batch&&batch.isVideo))){
     try{
@@ -10779,7 +10786,7 @@ function renderViewer(direction){
   const resume=sameVideo
     ?{time:prevVideo.currentTime,paused:prevVideo.paused}:null;
   const d=rowDate(row);
-  const preview=state.previews.get(row.hash);
+  const preview=previewFor(row.hash);
   const batch=state.items.find(it=>it.hash===row.hash);
   const people=peopleOf(row);
   if(state._viewerHash!==row.hash){state._viewerHash=row.hash;state.viewerFaceIdx=-1;}
@@ -12172,7 +12179,7 @@ let sigChips="",sigSpot="",sigAgeRow="",sigSmart="",sigSearchHome="";
 const catalogRows=()=>Array.from(state.catalog.values());
 const plural=(n,w)=>n+" "+w+(n===1?"":"s");
 function coverImg(row,icon,focal){
-  const p=row?state.previews.get(row.hash):null;
+  const p=row?previewFor(row.hash):null;
   if(p){
     const d=rowDate(row);
     return '<img src="'+p+'" alt="" loading="lazy"'+focalStyleAttr(row,focal)+
@@ -12909,7 +12916,7 @@ function afterPiles(){
 
 /* ---------- Add flow ---------- */
 function itemThumb(it){
-  const p=state.previews.get(it.hash);
+  const p=previewFor(it.hash);
   const src=it.isVideo?(it.keyframeThumb||p):(p||(!it.isHeic?it.url:null));
   if(src)return '<img src="'+src+'" alt="" loading="lazy">';
   if(state.addBusy||previewPending(it.hash))

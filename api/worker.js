@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-libstable1";
+const APP_VERSION = "2026-12-28-tagprev1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -878,7 +878,7 @@ export default {
         const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' THEN 1 ELSE 0 END) AS n FROM items").first();
         return json({
           user, total: totalRow ? totalRow.n : 0,
-          people: (people.results || []).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),
+          people: (people.results || []).filter(p => !["too-close","unmatched","not-family","family","unknown"].includes(String(p.name).toLowerCase())).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),
           items: await Promise.all((items.results || []).map(r => itemPayload(env, r))),
           memories: (memories.results || []).map(m => ({
             id: m.id, name: m.name, date: m.date || null, coverHash: m.cover_hash || "",
@@ -975,7 +975,7 @@ export default {
       if (itemMatch && req.method === "PUT") return upsertItem(env, user, { ...body, hash: itemMatch[1] }, false);
       if (path === "/api/people" && req.method === "PUT") {
         const people = (Array.isArray(body.people) ? body.people : []).slice(0, 8)
-          .filter(p => p && typeof p.name === "string" && p.name.trim());
+          .filter(p => p && typeof p.name === "string" && p.name.trim() && !["too-close","unmatched","not-family","family","unknown"].includes(p.name.trim().toLowerCase()));
         await env.DB.prepare("DELETE FROM people").run();
         for (let i = 0; i < people.length; i++)
           await env.DB.prepare("INSERT INTO people (id,name,birthdate,sort_order) VALUES (?,?,?,?)")
