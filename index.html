@@ -9710,8 +9710,7 @@ function renderMemoriesShelf(){
   }));
 }
 let sigAgeCards="";
-function renderAgeCards(rows){return renderAgeRow(rows);}
-function renderAgeCardsLegacy(rows){
+function renderAgeCards(rows){
   const wrap=$("#age-cards");
   if(!wrap)return;
   if(state.catalogLoading&&!rows.length){
