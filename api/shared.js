@@ -88,6 +88,18 @@
     if (ms) el._t = setTimeout(() => { el.style.display = "none"; }, ms);
   }
 
+  /* Error boundary: never crash silently. Surface once per message. */
+  const seenErrors = new Set();
+  function reportError(label, err) {
+    const msg = String((err && err.message) || err || "unknown").slice(0, 120);
+    if (seenErrors.has(msg)) return; seenErrors.add(msg);
+    try { banner("ArkPile hit a snag (" + msg + ") — photos are safe; tap Retry or refresh", 9000); } catch (e) {}
+    try { failTask("upload", "Something went wrong — tap Retry",
+      () => uploadNewItems().catch(() => {}), "Retry", "err:" + msg); } catch (e) {}
+  }
+  window.addEventListener("error", e => reportError("error", e.error || e.message));
+  window.addEventListener("unhandledrejection", e => reportError("rejection", e.reason));
+
   /* ---------- persistent status bar ----------
      One slim bar for background shared work (upload, previews, faces,
      sync, recovery). Transient banners keep completion/failure
@@ -513,7 +525,7 @@
      from an older build (or one still at 0 uploaded on load) is stale:
      abort it and show the honest local-only state instead of
      resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-bootsplash1";
+  const BG_APP_VERSION = "2026-12-28-uploadfix1";
   const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
   const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
   function bgRegistrationIsStale(id, reg) {
@@ -743,16 +755,16 @@
         { method: "PUT", body: job.item.file, credentials: "include",
           headers: { "Content-Type": job.item.file.type || "application/octet-stream" } }));
     }
-    for (const r of records) await bgIdbPut(r);
+    for (const r of records) await bgTimeout(bgIdbPut(r), 5000);
     const totalBytes = jobs.reduce((a, j) => a + j.item.file.size, 0);
     let reg;
     try {
-      reg = await swReg.backgroundFetch.fetch(bgId, requests, {
+      reg = await Promise.race([swReg.backgroundFetch.fetch(bgId, requests, {
         title: "ArkPile: uploading " + jobs.length + " item" + (jobs.length === 1 ? "" : "s"),
         icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
         uploadTotal: totalBytes,
         downloadTotal: jobs.length * 4096,
-      });
+      }), new Promise((_, rej) => setTimeout(() => rej(new Error("background queue timed out")), 15000))]);
     } catch (e) { return false; }   // caller falls back to foreground
     bgActiveId = bgId; bgStallFallback = false;
     jobs.forEach(j => bgQueuedHashes.add(j.item.hash));
@@ -1180,10 +1192,16 @@
   }
   let uploading = false, uploadAgain = false;
   async function uploadNewItems() {
-    if (uploading) { uploadAgain = true; return; }
-    uploading = true; renderStatusBar();
+    if (uploading) { uploadAgain = true;
+      setTask("upload", "Upload queued — finishing current batch…"); return; }
+    uploading = true;
+    setTask("upload", "Preparing upload…");
     try {
       do { uploadAgain = false; await uploadBatch(); } while (uploadAgain);
+    } catch (e) {
+      failTask("upload", "Upload couldn't start (" + friendly(e).slice(0, 80) + ") — tap Retry",
+        () => uploadNewItems().catch(() => {}), "Retry", "upload-start:" + friendly(e));
+      banner("Upload couldn't start — " + friendly(e), 6000);
     } finally {
       uploading = false; renderStatusBar();
       if (backfillQueued) { const q = backfillQueued; backfillQueued = null; backfillPreviews(q); }
@@ -1191,7 +1209,8 @@
   }
   async function uploadBatch() {
     const mine = state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash) && !bgQueuedHashes.has(x.hash));
-    if (!mine.length) return;
+    if (!mine.length) { if (!bgActiveId) clearTask("upload"); handleLocalOnly(); return; }
+    setTask("upload", "Checking " + mine.length + " item" + (mine.length === 1 ? "" : "s") + " to upload…");
     let existing = [], staging = {};
     try {
       const out = await api("/api/items/check", { method: "POST",
@@ -1231,6 +1250,7 @@
     // >95MB stays foreground multipart. Mixed batches do both.
     const bgJobs = jobs.filter(j => j.item.file.size <= BG_PROXY_MAX);
     const fgJobs = jobs.filter(j => j.item.file.size > BG_PROXY_MAX);
+    if (bgJobs.length) setTask("upload", "Queueing background upload…");
     if (bgJobs.length && await queueBackgroundUpload(bgJobs,
         () => uploadNewItems().catch(() => {})).catch(() => false)) {
       if (!fgJobs.length) { decorateSyncUI(); return; }
@@ -1498,7 +1518,8 @@
       addBatchProcessing = true; renderStatusBar();
       try {
         const r = await origAddFiles(fileList, sourceLabel);
-        uploadNewItems().catch(() => {});
+        setTask("upload", "Preparing upload…");
+        uploadNewItems().catch(e => reportError("upload", e));
         return r;
       } finally { addBatchProcessing = false; renderStatusBar(); }
     };

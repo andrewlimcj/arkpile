@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-bootsplash1";
+const APP_VERSION = "2026-12-28-uploadfix1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -130,7 +130,7 @@ async function stagingKeyFor(env, hash) {
 async function logUpload(env, req, hash, status, reason, auth) {
   try { await env.DB.prepare("INSERT INTO upload_log (ts,hash_prefix,status,reason,content_type,content_length,auth,kind) VALUES (?,?,?,?,?,?,?,?)")
     .bind(nowISO(), String(hash||"").slice(0,12), status, String(reason||"").slice(0,120),
-      (req.headers.get("Content-Type")||"").slice(0,80), Number(req.headers.get("Content-Length")||0),
+      (req.headers.get("Content-Type")||"").slice(0,80), Number(req.headers.get("Content-Length")||new URL(req.url).searchParams.get("size")||0),
       auth||"", new URL(req.url).searchParams.get("kind")||"original").run(); } catch(e) {}
 }
 async function uploadToken(env, hash, name, exp) {
@@ -159,8 +159,27 @@ async function proxyUploadInner(env, req, hash, url) {
     if (!UPLOAD_EXTS.has(ext)) return err("bad file type", 415);
     key = `staging/${hash}/${name}`;
   } else return err("bad kind");
-  if (!len || len > cap) return err("bad size", 413);
+  if (len > cap) return err("too large for proxy", 413);
   if (!req.body) return err("no body");
+  /* Legacy Background Fetch requests may arrive chunked with neither
+     Content-Length nor ?size=. Buffer with a hard cap so S3 gets a
+     known length instead of a 413 loop; declared-size requests keep
+     streaming untouched. */
+  let body = req.body, bodyLen = len;
+  if (!bodyLen) {
+    const chunks = []; let total = 0;
+    const reader = req.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > cap) { try { await reader.cancel(); } catch(e) {}
+        return err("too large for proxy", 413); }
+      chunks.push(value);
+    }
+    if (!total) return err("empty body", 413);
+    body = new Blob(chunks); bodyLen = total;
+  }
   const now = new Date(), amz = now.toISOString().replace(/[:-]|\.\d{3}/g, ""), date = amz.slice(0, 8);
   const scope = `${date}/${REGION}/s3/aws4_request`;
   const canonPath = "/" + key.split("/").map(encodeURIComponent).join("/");
@@ -168,15 +187,15 @@ async function proxyUploadInner(env, req, hash, url) {
   const sts = `AWS4-HMAC-SHA256\n${amz}\n${scope}\n${await sha256hex(canon)}`;
   const sig = hex(await hmac(await signingKey(env, date), sts));
   const r = await fetch(`https://${S3_HOST}${canonPath}`, {
-    method: "PUT", body: req.body,
+    method: "PUT", body,
     headers: {
-      "Content-Type": ctype, "Content-Length": String(len),
+      "Content-Type": ctype, "Content-Length": String(bodyLen),
       "x-amz-date": amz, "x-amz-content-sha256": "UNSIGNED-PAYLOAD",
       Authorization: `AWS4-HMAC-SHA256 Credential=${env.AWS_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}`,
     },
   });
   if (!r.ok) return err("s3 upload " + r.status, 502);
-  return json({ ok: true, key, size: len });
+  return json({ ok: true, key, size: bodyLen });
 }
 async function proxyUpload(env, req, hash, url, auth) {
   const res = await proxyUploadInner(env, req, hash, url);
