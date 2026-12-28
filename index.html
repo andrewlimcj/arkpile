@@ -2551,6 +2551,9 @@ body.lib-compact .lib-grid{--jr-h:84px}
 .memories-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 16px}
 .memory-cover{display:block;overflow:hidden;border-radius:var(--r16)}
 .age-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 16px}
+
+/* UI-J onboarding */
+.onboard-card{text-align:left}.onboard-card h3{font-size:var(--t20)}
 </style>
 
 </head>
@@ -2721,6 +2724,10 @@ body.lib-compact .lib-grid{--jr-h:84px}
         <span class="step"><span class="n">4</span><span class="step-label">Archive</span></span>
       </nav>
       <div id="add-choose">
+        <div class="choose-card onboard-card" id="onboard-card" hidden>
+          <h3>Start your pile</h3>
+          <p class="privacy-line">1 Add photos · 2 Tag who's in them · 3 Promote ready items to your archive.</p>
+        </div>
         <div class="choose-card">
           <h3>Choose photos &amp; videos</h3>
           <p class="privacy-line">Originals untouched · face data stays on this device</p>
@@ -13795,6 +13802,6 @@ document.addEventListener("DOMContentLoaded",setup);
 })();
 </script>
 
-<script>(()=>{const b=document.getElementById("btn-density");if(!b)return;const apply=on=>{document.body.classList.toggle("lib-compact",on);b.setAttribute("aria-pressed",on);b.textContent=on?"Comfortable grid":"Compact grid";};apply(localStorage.getItem("arkpile_density")==="compact");b.onclick=()=>{const on=!document.body.classList.contains("lib-compact");localStorage.setItem("arkpile_density",on?"compact":"comfortable");apply(on);};})();</script></body>
+<script>(()=>{const b=document.getElementById("btn-density");if(!b)return;const apply=on=>{document.body.classList.toggle("lib-compact",on);b.setAttribute("aria-pressed",on);b.textContent=on?"Comfortable grid":"Compact grid";};apply(localStorage.getItem("arkpile_density")==="compact");b.onclick=()=>{const on=!document.body.classList.contains("lib-compact");localStorage.setItem("arkpile_density",on?"compact":"comfortable");apply(on);};})();</script><script>(()=>{const c=document.getElementById("onboard-card");if(!c)return;const check=()=>{try{c.hidden=!(window.state&&state.catalog&&state.catalog.size===0);}catch(e){c.hidden=false;}};check();setInterval(check,4000);})();</script></body>
 
 </html>
