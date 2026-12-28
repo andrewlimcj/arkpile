@@ -550,7 +550,7 @@ async function main() {
       assert(m.test(worker), "worker missing " + m);
     const bundle = readFileSync(join(homedir(), "workspace/github-pages/arkpile/index.html"), "utf8");
     for (const m of [/storedPreviews/, /bootBeacon\("videos-done"/,
-      /bootBeacon\("refs-done"/, /MAX_BOOT_PREVIEW_URLS=240/, /MAX_BOOT_VIDEO_URLS=120/,
+      /bootBeacon\("refs-done"/, /MAX_PREVIEW_URLS=60/, /storedVideos/,
       /libShown\|\|60/, /decoding="async"/])
       assert(m.test(bundle), "bundle missing " + m);
     assert(!/\+\+n%50===0\)\{try\{renderLibrary/.test(bundle),
@@ -736,7 +736,6 @@ async function main() {
     try { mirror?.close(); } catch {}
   }
 
-  await cleanup();
   await test("repeated bootstrap/page (no cross-request promise)", async () => {
     for (let i = 0; i < 5; i++) {
       const b = await api("/api/bootstrap?lite=1");
@@ -746,6 +745,7 @@ async function main() {
     }
     return "5x bootstrap+page ok, total authoritative";
   });
+  await cleanup();
   await test("production clean after cleanup", async () => {
     const r = await api("/health");
     assert(r.body.items === baseline.items && r.body.users === baseline.users,
