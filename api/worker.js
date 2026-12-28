@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-bgstale1";
+const APP_VERSION = "2026-12-28-bgtoken1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -127,11 +127,26 @@ async function stagingKeyFor(env, hash) {
 /* Same-origin upload proxy: streams body to S3, UNSIGNED-PAYLOAD,
    no whole-file buffering. Cloudflare request-body cap is 100MB on
    Free/Pro, so proxy cap 95MB; larger uses foreground multipart. */
+async function logUpload(env, req, hash, status, reason, auth) {
+  try { await env.DB.prepare("INSERT INTO upload_log (ts,hash_prefix,status,reason,content_type,content_length,auth,kind) VALUES (?,?,?,?,?,?,?,?)")
+    .bind(nowISO(), String(hash||"").slice(0,12), status, String(reason||"").slice(0,120),
+      (req.headers.get("Content-Type")||"").slice(0,80), Number(req.headers.get("Content-Length")||0),
+      auth||"", new URL(req.url).searchParams.get("kind")||"original").run(); } catch(e) {}
+}
+async function uploadToken(env, hash, name, exp) {
+  const secret = env.TEST_TOKEN || env.AWS_SECRET_ACCESS_KEY || "arkpile";
+  return exp + "." + hex(await hmac(secret, `upload:${hash}:${name}:${exp}`));
+}
+async function validUploadToken(env, hash, name, token) {
+  const m = String(token||"").match(/^(\d+)\.([a-f0-9]{64})$/);
+  if (!m || Number(m[1]) < Date.now()) return false;
+  return (await uploadToken(env, hash, name, m[1])) === token;
+}
 const UPLOAD_EXTS = new Set(["jpg","jpeg","png","gif","webp","heic","heif","avif","mp4","mov","m4v","webm","3gp"]);
 const UPLOAD_MAX = 95 * 1024 * 1024;
-async function proxyUpload(env, req, hash, url) {
+async function proxyUploadInner(env, req, hash, url) {
   const kind = url.searchParams.get("kind") || "original";
-  const len = Number(req.headers.get("Content-Length") || 0);
+  const len = Number(req.headers.get("Content-Length") || url.searchParams.get("size") || 0);
   const ctype = (req.headers.get("Content-Type") || "application/octet-stream").split(";")[0].trim();
   if (!/^(image|video)\//.test(ctype) && ctype !== "application/octet-stream")
     return err("bad content type", 415);
@@ -162,6 +177,13 @@ async function proxyUpload(env, req, hash, url) {
   });
   if (!r.ok) return err("s3 upload " + r.status, 502);
   return json({ ok: true, key, size: len });
+}
+async function proxyUpload(env, req, hash, url, auth) {
+  const res = await proxyUploadInner(env, req, hash, url);
+  let reason = "ok";
+  if (!res.ok) { try { reason = (await res.clone().json()).error || res.status; } catch(e) { reason = res.status; } }
+  await logUpload(env, req, hash, res.status, reason, auth);
+  return res;
 }
 const KEY_RE = /^(staging|previews|face-references|rejects|manifest|archive)\/[A-Za-z0-9._\-/]+$/;
 const HASH_RE = /^[a-f0-9]{64}$/;
@@ -592,14 +614,42 @@ export default {
         return json({ ok: true, invite: pretty, name, expires_days: 7 });
       }
 
+      /* ----- upload: signed token (Background Fetch may not send
+         the session cookie) or session ----- */
+      const uploadMatch = path.match(/^\/api\/upload\/([a-f0-9]{64})$/);
+      if (uploadMatch && req.method === "PUT") {
+        const name = String(u.searchParams.get("name") || (uploadMatch[1] + ".jpg"))
+          .replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
+        if (await validUploadToken(env, uploadMatch[1], name, u.searchParams.get("t")))
+          return proxyUpload(env, req, uploadMatch[1], u, "token");
+        const su = await sessionUser(env, req);
+        if (su) return proxyUpload(env, req, uploadMatch[1], u, "session");
+        await logUpload(env, req, uploadMatch[1], 401, "unauthorized",
+          req.headers.get("Cookie") ? "cookie-invalid" : "no-cookie");
+        return err("unauthorized", 401);
+      }
+      if (path === "/api/admin/upload-log" && req.method === "GET" &&
+          env.TEST_TOKEN && req.headers.get("x-arkpile-test") === env.TEST_TOKEN) {
+        const rows = await env.DB.prepare("SELECT * FROM upload_log ORDER BY id DESC LIMIT 50").all();
+        return json({ log: rows.results || [] });
+      }
       /* ----- everything below needs a session ----- */
       const user = await sessionUser(env, req);
       if (!user) return err("unauthorized", 401);
 
       if (path === "/api/me") return json({ user });
-      const uploadMatch = path.match(/^\/api\/upload\/([a-f0-9]{64})$/);
-      if (uploadMatch && req.method === "PUT")
-        return proxyUpload(env, req, uploadMatch[1], u);
+      if (path === "/api/upload-token" && req.method === "POST") {
+        const hash = String(body.hash || ""), name = String(body.name || "")
+          .replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
+        if (!/^[a-f0-9]{64}$/.test(hash) || !name) return err("bad token request");
+        const exp = Date.now() + 24 * 3600e3;
+        return json({ token: await uploadToken(env, hash, name, exp), expires_at: exp });
+      }
+      if (path === "/api/admin/upload-log" && req.method === "GET") {
+        if (!user.is_admin) return err("unauthorized", 401);
+        const rows = await env.DB.prepare("SELECT * FROM upload_log ORDER BY id DESC LIMIT 50").all();
+        return json({ log: rows.results || [] });
+      }
       if (path === "/api/bootstrap") {
         const [people, items, memories, refs, activity] = await Promise.all([
           env.DB.prepare("SELECT name,birthdate FROM people ORDER BY sort_order").all(),

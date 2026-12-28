@@ -501,7 +501,7 @@
      from an older build (or one still at 0 uploaded on load) is stale:
      abort it and show the honest local-only state instead of
      resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-bgstale1";
+  const BG_APP_VERSION = "2026-12-28-bgtoken1";
   const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
   const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
   function bgRegistrationIsStale(id, reg) {
@@ -636,10 +636,19 @@
       if (settled || staleBgIds.has(reg.id)) { settled = true; return; }
       if (reg.result === "failure" || reg.failureReason) {
         settled = true;
-        failTask("upload", "Background upload paused (" +
-          (reg.failureReason || "failure") + ") — open ArkPile to retry",
-          () => uploadNewItems().catch(() => {}), "Retry",
-          "bg-fail:" + reg.id + ":" + (reg.failureReason || ""));
+        staleBgIds.add(reg.id);
+        bgQueuedHashes.clear(); bgActiveId = null;
+        bgStalledSession = true;  // never re-queue BG this session
+        if (jobs && jobs.length && onStall) {
+          banner("Background upload failed (" + (reg.failureReason || "failure") +
+            ") — uploading here instead; keep ArkPile open", 6000);
+          onStall(jobs);
+        } else {
+          failTask("upload", "Background upload paused (" +
+            (reg.failureReason || "failure") + ") — re-add to share",
+            () => uploadNewItems().catch(() => {}), "Retry",
+            "bg-fail:" + reg.id + ":" + (reg.failureReason || ""));
+        }
         return;
       }
       if (reg.result === "success") { settled = true; return; }
@@ -691,6 +700,16 @@
     const bgId = BG_ID_PREFIX + Date.now().toString(36);
     const requests = [], records = [];
     for (const job of jobs) {
+      const fname = job.stagingKey.split("/").pop();
+      let token = "";
+      try {
+        const tk = await api("/api/upload-token", { method: "POST",
+          body: JSON.stringify({ hash: job.item.hash, name: fname }) });
+        token = tk.token || "";
+      } catch (e) { return false; }  // foreground fallback
+      job._bgToken = token; job._bgName = fname;
+    }
+    for (const job of jobs) {
       const entry = catalogEntryFor(job.item);
       delete entry.desc; delete entry.descriptor; delete entry.descriptors;
       rememberPending(job.item.hash, job.stagingKey, entry);
@@ -698,7 +717,8 @@
         stagingKey: job.stagingKey, previewKey: "", state: "queued" });
       requests.push(new Request(
         "/api/upload/" + job.item.hash + "?name=" +
-          encodeURIComponent(job.stagingKey.split("/").pop()),
+          encodeURIComponent(job._bgName) + "&size=" + job.item.file.size +
+          "&t=" + encodeURIComponent(job._bgToken),
         { method: "PUT", body: job.item.file, credentials: "include",
           headers: { "Content-Type": job.item.file.type || "application/octet-stream" } }));
     }
