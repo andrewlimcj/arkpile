@@ -1,11 +1,15 @@
-/* ArkPile service worker — Background Fetch uploads (Android Chrome).
-   Originals upload phone -> S3 directly via presigned PUTs queued with
-   the OS, so closing ArkPile no longer pauses them. On success this
+/* ArkPile service worker — legacy Background Fetch cleanup only.
+   Background Fetch uploads were retired 28 Dec 2026 (cross-origin
+   presigned PUT needs a CORS preflight Chrome Background Fetch
+   cannot do; per-item jobs triggered download prompts). No new
+   background fetches are queued. This worker only reconciles any
+   legacy fetch that landed. On success this
    worker creates the catalog row via the API (session cookie included);
    if that fails, the pending record stays in IndexedDB and the page
    reconciles on next open (staging lookup, no re-upload).
    Face descriptors never pass through here. */
 "use strict";
+const SW_VERSION = "2026-12-28-bgfetch-retired1"; // no fetch handler: never caches app shell
 const DB_NAME = "arkpile-bg", STORE = "pending";
 function idb() {
   return new Promise((resolve, reject) => {
@@ -55,7 +59,7 @@ async function completeRecord(record) {
   await idbDelete(record.hash);
 }
 self.addEventListener("install", e => self.skipWaiting());
-self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
+self.addEventListener("activate", e => e.waitUntil((async () => { const keys = await caches.keys(); await Promise.all(keys.map(k => caches.delete(k))); await self.clients.claim(); })()));
 self.addEventListener("backgroundfetchsuccess", e => {
   e.waitUntil((async () => {
     const records = (await idbAll()).filter(r => r.bgId === e.registration.id);

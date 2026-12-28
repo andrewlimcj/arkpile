@@ -9,6 +9,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
+const APP_VERSION = "2026-12-28-bgfetch-retired1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -344,15 +345,15 @@ async function upsertItem(env, user, body, isCreate) {
 /* ---------- app serving ---------- */
 async function serveApp(req, env, ctx) {
   const cache = caches.default;
-  const cacheKey = new Request("https://arkpile-app-cache/index-v1");
+  const cacheKey = new Request("https://arkpile-app-cache/index-" + APP_VERSION);
   let html = null;
   const hit = await cache.match(cacheKey);
   if (hit) html = await hit.text();
   if (!html) {
-    const r = await fetch(APP_SOURCE, { cf: { cacheTtl: 300 } });
+    const r = await fetch(APP_SOURCE + "?v=" + APP_VERSION, { cf: { cacheTtl: 60, cacheEverything: true } });
     if (!r.ok) return new Response("ArkPile app source unavailable", { status: 502 });
     html = await r.text();
-    ctx.waitUntil(cache.put(cacheKey, new Response(html, { headers: { "Cache-Control": "max-age=300" } })));
+    ctx.waitUntil(cache.put(cacheKey, new Response(html, { headers: { "Cache-Control": "max-age=60" } })));
   }
   const csp = [
     "default-src 'self'",
@@ -371,7 +372,7 @@ async function serveApp(req, env, ctx) {
     .replace('const FACE_MODEL_URL="assets/face-model";', `const FACE_MODEL_URL="${MODEL_BASE}";`)
     .replace(/<link rel="manifest" href="[^"]*">/, '<link rel="manifest" href="/manifest.webmanifest">')
     .replace(/<link rel="apple-touch-icon" href="[^"]*">/, '<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
-    .replace("</body>", '<script src="/shared.js"></script></body>');
+    .replace("</body>", '<script src="/shared.js?v=' + APP_VERSION + '"></script></body>');
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
