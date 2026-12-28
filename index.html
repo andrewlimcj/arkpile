@@ -2473,6 +2473,14 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
 .nav-btn,.bottom-nav button{color:var(--nav-off);font-size:var(--t13)}
 .btn.primary,.primary{background:var(--terra);color:#fff}
 @media (prefers-color-scheme:dark){.btn.primary,.primary{color:#2a1608}}
+
+/* UI-A slim header icons */
+.mock-strip{padding:2px 0 10px}
+.slim-tab{font-size:var(--t20)}
+#view-library .ark-mark,#view-memories .ark-mark,#view-search .ark-mark{width:28px;height:28px}
+.nav-btn .ic svg,.bottom-nav .ic svg{width:22px;height:22px;display:block}
+.nav-badge{top:-8px;right:3px;box-shadow:0 0 0 2.5px var(--surface);font-size:var(--t12)}
+.app-foot{display:none}
 </style>
 
 </head>
@@ -2499,7 +2507,7 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
   <section id="view-library" class="screen" role="tabpanel" aria-labelledby="tab-library" aria-label="Library">
     <div class="topbar">
       <div class="mock-strip">
-        <span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Preserving what matters</span></span></span>
+        <span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name slim-tab">Library</span></span></span>
         <span class="mock-pill" id="lib-count-pill">ON THIS DEVICE</span>
       </div>
     </div>
@@ -2564,7 +2572,7 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
   <!-- ============ MEMORIES (mock screen) ============ -->
   <section id="view-memories" class="screen hidden" aria-label="Memories and collections">
     <div class="topbar">
-      <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Memories</span></span></span><span class="mock-pill" id="mem-count-pill">ON THIS DEVICE</span></div>
+      <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name slim-tab">Memories</span></span></span><span class="mock-pill" id="mem-count-pill">ON THIS DEVICE</span></div>
     </div>
     <div id="memories-home"></div>
     <div id="memories-section">
@@ -2588,7 +2596,7 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
   <!-- ============ SEARCH (mock screen, bottom bar only) ============ -->
   <section id="view-search" class="screen hidden" aria-label="Search">
     <div class="topbar">
-      <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Search</span></span></span><span class="mock-pill">ON THIS DEVICE</span></div>
+      <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name slim-tab">Search</span></span></span><span class="mock-pill">ON THIS DEVICE</span></div>
     </div>
     <div class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="People, memories, captions, ages…" aria-label="Search photos by people, Memory, age, filename, caption or date" autocomplete="off"><button class="search-clear" id="search-clear" aria-label="Clear search">✕</button></div>
     <p class="results" id="search-results-line">People, memories, ages, dates.</p>
@@ -2602,7 +2610,7 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
     <!-- PILES / SORT HOME -->
     <section id="panel-piles" class="hidden">
       <div class="topbar">
-        <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Sort</span></span></span><span class="mock-pill" id="sort-count-pill">ON THIS DEVICE</span></div>
+        <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Preserving what matters</span></span></span><span class="mock-pill" id="sort-count-pill">ON THIS DEVICE</span></div>
       </div>
       <div class="sort-hero" id="sort-hero"></div>
       <button class="add-entry" id="add-entry" data-goto="add">＋ &nbsp;Add photos &amp; videos</button>
@@ -2837,10 +2845,10 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
 
 <nav class="bottom-nav" aria-label="Main">
   <span class="nav-pill" aria-hidden="true"></span>
-  <button type="button" class="nav-btn" data-nav="sort"><span class="ic" aria-hidden="true">▦</span><span class="nav-label">Sort</span><span class="nav-badge hidden" id="nav-sort-badge"></span></button>
-  <button type="button" class="nav-btn" data-nav="library" aria-current="page"><span class="ic" aria-hidden="true">▤</span><span class="nav-label">Library</span></button>
-  <button type="button" class="nav-btn" data-nav="memories"><span class="ic" aria-hidden="true">✿</span><span class="nav-label">Memories</span></button>
-  <button type="button" class="nav-btn" data-nav="search"><span class="ic" aria-hidden="true">⌕</span><span class="nav-label">Search</span></button>
+  <button type="button" class="nav-btn" data-nav="sort"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 21 8l-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/></svg></span><span class="nav-label">Sort</span><span class="nav-badge hidden" id="nav-sort-badge"></span></button>
+  <button type="button" class="nav-btn" data-nav="library" aria-current="page"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.8"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="1.8"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="1.8"/><rect x="13" y="13" width="7.5" height="7.5" rx="1.8"/></svg></span><span class="nav-label">Library</span></button>
+  <button type="button" class="nav-btn" data-nav="memories"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5S4 15.3 4 9.6C4 6.5 6.3 4.5 8.8 4.5c1.4 0 2.6.7 3.2 1.7.6-1 1.8-1.7 3.2-1.7C17.7 4.5 20 6.5 20 9.6c0 5.7-8 10.9-8 10.9Z"/></svg></span><span class="nav-label">Memories</span></button>
+  <button type="button" class="nav-btn" data-nav="search"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></span><span class="nav-label">Search</span></button>
 </nav>
 
 <input type="file" id="input-readd-video" class="sr-only-input" tabindex="-1" aria-hidden="true" accept="video/*,.mp4,.mov,.m4v,.webm,.3gp">
