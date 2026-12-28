@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/__D1_DATABASE_ID__/query", JSON.stringify({ sql })],
+    "/d1/database/"+(process.env.ARKPILE_D1_ID||"")+"/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -838,6 +838,144 @@ async function main() {
         assert(ok && Date.now() - t < 10000, "repeat cold boot " + i + " hung");
       }
       return `157/165/25 cold boot uiReady in ${ms}ms (+2 repeats), ${tiles} tiles, ${blobImgs} blob previews, 0 errors`;
+    });
+    await test("age search results tiles visible (no filtered crash)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      await chrome.evaluate(`(() => {
+        if (!PEOPLE.includes("Kid")) PEOPLE.push("Kid");
+        state.birthdates = { Kid: "2023-01-09" }; refreshChildren();
+        state.catalog.clear();
+        for (let i=0;i<60;i++){const h=String(i).padStart(64,"0");
+          state.catalog.set(h,{hash:h,name:"age"+i+".jpg",size:200000,type:"image/jpeg",
+            date:"2026-12-20T00:00:00Z",people:["Kid"],faceBoxes:[]});}
+        document.querySelector('[data-nav="search"]').click();
+        const inp=document.querySelector("#search-input");
+        inp.value="Kid 3y 11m"; inp.dispatchEvent(new Event("input",{bubbles:true}));
+      })()`);
+      await new Promise(r => setTimeout(r, 1500));
+      const tiles = await chrome.evaluate("document.querySelectorAll('#search-results .lib-grid .tile').length");
+      const line = await chrome.evaluate("document.querySelector('#search-results-line').innerText");
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(tiles === 60, `age search tiles=${tiles} line=${line}`);
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return `60 age-search tiles visible, header "${line}"`;
+    });
+    await test("age timelines: both children same card/tap/back path", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      await chrome.evaluate(`(() => {
+        for (const n of ["Kid","Tot"]) if (!PEOPLE.includes(n)) PEOPLE.push(n);
+        state.birthdates = { Kid: "2023-01-09", Tot: "2026-01-26" }; refreshChildren();
+        state.catalog.clear();
+        for (let i=0;i<4;i++){const h=String(i).padStart(64,"0");
+          state.catalog.set(h,{hash:h,name:"age"+i+".jpg",size:200000,type:"image/jpeg",
+            date:"2026-12-20T00:00:00Z",people:[i%2?"Tot":"Kid"],faceBoxes:[]});}
+        
+        document.querySelector('[data-nav="memories"]').click();
+      })()`);
+      await new Promise(r => setTimeout(r, 1200));
+      const cards = await chrome.evaluate(
+        "[...document.querySelectorAll('[data-age-timeline],[data-open-age]')].map(b=>(b.dataset.ageTimeline||b.dataset.openAge)+':'+b.getAttribute('aria-label'))");
+      assert(cards.length === 2, "age cards=" + JSON.stringify(cards) + " html=" + (await chrome.evaluate("document.querySelector('#age-cards').innerHTML.slice(0,300)")));
+      for (const name of ["Kid", "Tot"]) {
+        await chrome.evaluate(`document.querySelector('[data-age-timeline="${name}"],[data-open-age="${name}"]').click()`);
+        await new Promise(r => setTimeout(r, 900));
+        const detail = await chrome.evaluate(
+          "({text:document.querySelector('#lib-detail')?.textContent?.slice(0,200)||'',back:!!document.querySelector('[data-detail-back]')})");
+        assert(detail.text.includes(name), name + " timeline detail missing: " + detail.text);
+        assert(detail.back, name + " timeline has no back navigation");
+        await chrome.evaluate("document.querySelector('[data-detail-back]').click()");
+        await new Promise(r => setTimeout(r, 700));
+      }
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "both age cards open timeline + back: " + cards.join(" | ");
+    });
+    await test("memories growing-up collage fills card (100 seeded, both boys)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      await chrome.evaluate(`(() => {
+        for (const n of ["Kid","Tot"]) if (!PEOPLE.includes(n)) PEOPLE.push(n);
+        state.birthdates = { Kid: "2023-01-09", Tot: "2026-01-26" }; refreshChildren();
+        window.__arkpileSharedPreviews = new Map();
+        state.catalog.clear(); state.memories.clear();
+        for (let i=0;i<100;i++){const h=String(i).padStart(64,"0");
+          const hue=(i*47)%360;
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/><circle cx="200" cy="140" r="70" fill="hsl('+((hue+90)%360)+',70%,75%)"/></svg>'));
+          state.catalog.set(h,{hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
+            date:i<50?"2026-11-20T00:00:00Z":"2026-12-20T00:00:00Z",people:i%2?["Tot","Kid"]:["Kid","Tot"],faceBoxes:[]});}
+        sigAgeRow=""; sigAgeCards=""; sigMemShelf=""; sigSmart="";
+        document.querySelector('[data-nav="memories"]').click();
+      })()`);
+      await new Promise(r => setTimeout(r, 1800));
+      const m = await chrome.evaluate(`(() => [...document.querySelectorAll('[data-age-timeline]')].map(b=>{
+        const card=b.getBoundingClientRect(), cover=b.querySelector('.memory-cover')?.getBoundingClientRect(),
+          col=b.querySelector('.collage')?.getBoundingClientRect(), imgs=[...b.querySelectorAll('.collage img')];
+        return {name:b.dataset.ageTimeline,cardW:Math.round(card.width),coverW:Math.round(cover?.width||0),
+          coverH:Math.round(cover?.height||0),colW:Math.round(col?.width||0),colH:Math.round(col?.height||0),
+          imgs:imgs.length,imgW:imgs.map(x=>Math.round(x.getBoundingClientRect().width))};}))()`);
+      assert(m.length===2, "growing-up cards="+JSON.stringify(m));
+      for (const c of m) assert(c.imgs===4 && c.colW>=c.cardW-2 && c.coverH>=110 && c.imgW.every(w=>w>c.cardW/3),
+        "collage does not fill card: "+JSON.stringify(c));
+      const misc = await chrome.evaluate(`(() => { const badge=document.querySelector('#nav-sort-badge'),
+        icon=document.querySelector('[data-nav="sort"] .ic'), head=document.querySelector('#smart-head'),
+        grid=document.querySelector('#smart-grid');
+        const br=badge.getBoundingClientRect(), ir=icon.getBoundingClientRect();
+        return {badge:badge.textContent, badgeHidden:badge.classList.contains('hidden'),
+          iconCovered: !(br.right<ir.left||br.left>ir.right||br.bottom<ir.top||br.top>ir.bottom),
+          collectionsVisible: head && getComputedStyle(head).display!=="none", smartKids:grid?grid.children.length:0}; })()`);
+      assert(misc.badgeHidden || /^\d+$/.test(misc.badge), "badge not numeric: "+JSON.stringify(misc));
+      assert(!misc.iconCovered, "badge covers Sort icon: "+JSON.stringify(misc));
+      assert(!misc.collectionsVisible || misc.smartKids>0, "Collections heading visible while empty");
+      const shot = await chrome.page("Page.captureScreenshot", { format: "png" });
+      try { writeFileSync(join(API_DIR, "tests/screenshots/memories-collage.png"), Buffer.from(shot.result.data, "base64")); } catch {}
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "collages fill cards "+JSON.stringify(m)+" badge="+misc.badge+" screenshot tests/screenshots/memories-collage.png";
+    });
+    await test("tag G swipe/batch visible, face label not clipped", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot","Parent"]);
+        window.__arkpileSharedPreviews = new Map();
+        const img="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800"><rect width="600" height="800" fill="#7fb3d5"/><rect y="520" width="600" height="280" fill="#e67e22"/><circle cx="300" cy="150" r="80" fill="#f5cba7"/></svg>');
+        state.items=[0,1,2].map(i=>{const h=String(500+i).padStart(64,"0");window.__arkpileSharedPreviews.set(h,img);
+          return {id:"g"+i,hash:h,name:"tag"+i+".jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+            date:new Date("2026-12-24T00:00:00Z"),people:i?["Kid"]:[],autoPeople:i?["Kid"]:[],
+            faceBoxes:[],faceResults:[{box:{x:.38,y:.08,w:.24,h:.16},label:i?"Kid":"too-close",between:["Kid","Tot"]}],
+            fav:false,del:false,keeper:0,notes:"",url:""};});
+        state.queueIds=state.items.map(x=>x.id);state.idx=0;state.queueLabel="Faces to check";
+        state.step="tag";document.querySelector('[data-nav="sort"]').click();renderTag();
+        document.querySelector('#panel-tag').scrollIntoView();
+      })()`);
+      await new Promise(r => setTimeout(r, 1600));
+      const m = await chrome.evaluate(`(() => { const bar=document.querySelector('.tag-swipe-bar'),
+        label=document.querySelector('.face-tag-label'), prev=document.querySelector('#preview'),
+        head=document.querySelector('#panel-tag .flow-head');
+        const lr=label?.getBoundingClientRect(), pr=prev.getBoundingClientRect(), hr=head.getBoundingClientRect();
+        return {bar:bar?bar.innerText.replace(/\n/g," | "):"",barVisible:!!bar&&bar.getBoundingClientRect().height>40,
+          label:label?label.textContent:"",labelTop:Math.round(lr?.top||0),prevTop:Math.round(pr.top),
+          headBottom:Math.round(hr.bottom),labelInside:!!lr&&lr.top>=pr.top-1&&lr.bottom<=pr.bottom+1}; })()`);
+      assert(m.barVisible && /Reject/.test(m.bar) && /Confirm all auto-tags \(2\)/.test(m.bar) && /Keep/.test(m.bar),
+        "G bar not visible: "+JSON.stringify(m));
+      assert(m.label && m.labelInside, "face label clipped: "+JSON.stringify(m));
+      const shot = await chrome.page("Page.captureScreenshot", { format: "png" });
+      try { writeFileSync(join(API_DIR, "tests/screenshots/tag-g.png"), Buffer.from(shot.result.data, "base64")); } catch {}
+      await chrome.evaluate("document.querySelector('#btn-tag-batch').click()");
+      await new Promise(r => setTimeout(r, 700));
+      const after = await chrome.evaluate("({reviewed:state.items.filter(x=>x.autoReviewed).length,bar:document.querySelector('#btn-tag-batch').textContent})");
+      assert(after.reviewed===2, "batch confirm failed: "+JSON.stringify(after));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "G bar visible, label inside preview "+JSON.stringify(m)+", batch confirmed 2, screenshot tests/screenshots/tag-g.png";
     });
     await test("library shared previews hydrate + Show more reveals all", async () => {
       await chrome.navigate(LOCAL + "/pages");
