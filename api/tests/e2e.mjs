@@ -825,7 +825,10 @@ async function main() {
       await chrome.evaluate(`(() => {
         window.__arkpileSharedPreviews = new Map();
         const px = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
-        for (const h of state.catalog.keys()) window.__arkpileSharedPreviews.set(h, px);
+        state.catalog.clear();
+        for (let i=0;i<157;i++){const h=String(i).padStart(64,"0");
+          state.catalog.set(h,{hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",date:"2026-12-01T00:00:00Z",people:[],faceBoxes:[]});
+          window.__arkpileSharedPreviews.set(h, px);}
         state.libShown = 60; renderLibrary(true);
       })()`);
       const first = await chrome.evaluate("({tiles:document.querySelectorAll('.lib-grid .tile').length, imgs:document.querySelectorAll('.lib-grid .tile img').length, more:document.querySelector('#btn-lib-more')?.innerText||''})");
