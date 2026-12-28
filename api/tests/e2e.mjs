@@ -458,9 +458,23 @@ async function main() {
       "/manifest.webmanifest": BASE + "/manifest.webmanifest",
       "/pages": PAGES,
     };
+    /* Prefer the local bundle so the suite tests code BEFORE deploy;
+       fall back to live Pages when no local bundle exists. */
+    const localBundle = join(homedir(), "workspace/github-pages/arkpile/index.html");
+    const localAssets = join(homedir(), "workspace/github-pages/arkpile");
     mirror = createServer(async (req, res) => {
       try {
         const path = new URL(req.url, "http://x").pathname;
+        if (path === "/pages" && existsSync(localBundle)) {
+          res.writeHead(200, { "Content-Type": "text/html" });
+          return res.end(readFileSync(localBundle));
+        }
+        if (path.startsWith("/assets/") && existsSync(join(localAssets, path))) {
+          const ext = path.split(".").pop();
+          const mime = { js: "text/javascript", json: "application/json", bin: "application/octet-stream" }[ext] || "application/octet-stream";
+          res.writeHead(200, { "Content-Type": mime });
+          return res.end(readFileSync(join(localAssets, path)));
+        }
         const target = upstream[path] ||
           (path.startsWith("/assets/") ? "https://andrewlimcj.github.io/arkpile" + path : null);
         if (!target) { res.writeHead(404); return res.end("nf"); }
@@ -566,6 +580,7 @@ async function main() {
           }
           tx.oncomplete=()=>res(1);tx.onerror=()=>rej(tx.error);};
         req.onerror=()=>rej(req.error);})`);
+      chrome.consoleErrors.length = 0;
       const t0 = Date.now();
       await chrome.navigate(LOCAL + "/pages");
       const ready = await chrome.waitFor("!!window.__arkpileUiReady", 15000);
@@ -573,7 +588,18 @@ async function main() {
       assert(ready, "uiReady not set within 15s with 144-item catalog");
       assert(ms < 10000, "cold boot too slow: " + ms + "ms");
       const tiles = await chrome.evaluate("document.querySelectorAll('.lib-grid .tile').length");
-      return `144-item catalog cold boot uiReady in ${ms}ms, ${tiles} tiles`;
+      /* previews load deferred/chunked: wait until blob preview imgs appear,
+         and assert no IDBCursor/console/page errors during the whole boot */
+      const previewsLoaded = await chrome.waitFor(
+        "document.querySelectorAll('.lib-grid .tile img[src^=\"blob:\"]').length >= 10", 30000);
+      const blobImgs = await chrome.evaluate(
+        "document.querySelectorAll('.lib-grid .tile img[src^=\"blob:\"]').length");
+      assert(previewsLoaded, "chunked preview load produced only " + blobImgs + " blob imgs");
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console/page errors during seeded boot: " + errs.join(" | ").slice(0, 300));
+      const snag = await chrome.evaluate("/hit a snag|IDBCursor/.test(document.body.innerText)");
+      assert(!snag, "error-boundary snag toast visible after seeded boot");
+      return `144-item catalog cold boot uiReady in ${ms}ms, ${tiles} tiles, ${blobImgs} blob previews, 0 errors`;
     });
   } catch (e) {
     record("browser suite launch", false, e.message);

@@ -3858,19 +3858,37 @@ function revokePreviewURL(url){
   });
   if(!inUse)URL.revokeObjectURL(url);
 }
+/* Chunked IDB load: fresh transaction per chunk, key-range pagination.
+   Never await/yield between cursor steps — an IDB transaction auto-commits
+   when the event loop turns, so setTimeout(()=>cur.continue()) throws
+   "transaction has finished". Yield BETWEEN chunks instead. */
+async function idbLoadChunked(db,store,onRecord){
+  let lastKey=null;
+  for(;;){
+    const chunk=await new Promise((res,rej)=>{
+      const tx=db.transaction(store,"readonly");
+      const range=lastKey==null?null:IDBKeyRange.lowerBound(lastKey,true);
+      const rq=tx.objectStore(store).openCursor(range);
+      const out=[];let last=null;
+      rq.onsuccess=()=>{const cur=rq.result;
+        if(!cur||out.length>=25){res({out,last,done:!cur});return;}
+        out.push(cur.value);last=cur.key;cur.continue();};
+      rq.onerror=()=>rej(rq.error);
+      tx.onerror=()=>rej(tx.error);
+    });
+    for(const r of chunk.out)onRecord(r);
+    if(chunk.done||chunk.last==null)return;
+    lastKey=chunk.last;
+    await new Promise(r=>setTimeout(r,0)); /* yield between transactions */
+  }
+}
 async function loadPreviews(db){
   try{
-    await new Promise((res,rej)=>{
-      const tx=db.transaction("previews","readonly");
-      const rq=tx.objectStore("previews").openCursor();let n=0;
-      rq.onsuccess=()=>{const cur=rq.result;if(!cur){res();return;}
-        const r=cur.value;
-        if(r&&r.hash&&r.blob&&!state.previews.has(r.hash)){
-          state.previews.set(r.hash,URL.createObjectURL(r.blob));
-          state.previewSizes.set(r.hash,r.size||r.blob.size||0);
-        }
-        if(++n%25===0)setTimeout(()=>cur.continue(),0);else cur.continue();};
-      rq.onerror=()=>rej(rq.error);
+    await idbLoadChunked(db,"previews",r=>{
+      if(r&&r.hash&&r.blob&&!state.previews.has(r.hash)){
+        state.previews.set(r.hash,URL.createObjectURL(r.blob));
+        state.previewSizes.set(r.hash,r.size||r.blob.size||0);
+      }
     });
   }catch(e){state.previewStorageOk=false;}
 }
@@ -4147,17 +4165,11 @@ function videoBytesTotal(){
 }
 async function loadVideos(db){
   try{
-    await new Promise((res,rej)=>{
-      const tx=db.transaction("videos","readonly");
-      const rq=tx.objectStore("videos").openCursor();let n=0;
-      rq.onsuccess=()=>{const cur=rq.result;if(!cur){res();return;}
-        const r=cur.value;
-        if(r&&r.hash&&r.blob&&!state.videos.has(r.hash)){
-          state.videos.set(r.hash,URL.createObjectURL(r.blob));
-          state.videoSizes.set(r.hash,r.size||r.blob.size||0);
-        }
-        if(++n%25===0)setTimeout(()=>cur.continue(),0);else cur.continue();};
-      rq.onerror=()=>rej(rq.error);
+    await idbLoadChunked(db,"videos",r=>{
+      if(r&&r.hash&&r.blob&&!state.videos.has(r.hash)){
+        state.videos.set(r.hash,URL.createObjectURL(r.blob));
+        state.videoSizes.set(r.hash,r.size||r.blob.size||0);
+      }
     });
   }catch(e){state.videoStorageOk=false;}
   renderPreviewStatus(null);
