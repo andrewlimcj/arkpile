@@ -2554,6 +2554,14 @@ body.lib-compact .lib-grid{--jr-h:84px}
 
 /* UI-J onboarding */
 .onboard-card{text-align:left}.onboard-card h3{font-size:var(--t20)}
+
+/* UI-mockexact2 */
+#btn-new-memory{background:var(--terra);color:#fff;border:0;border-radius:var(--r-pill);padding:11px 18px;font-weight:700;min-height:44px}
+.search-box input{border:0;box-shadow:none;background:transparent;outline:none}
+.who-grid,.viewer-people{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.age-timeline-card{display:flex;align-items:center;gap:12px;width:100%;text-align:left}
+.age-timeline-card .thumb{width:56px;height:56px;border-radius:var(--r12);overflow:hidden;flex:none}
+.age-timeline-card .thumb img{width:100%;height:100%;object-fit:cover}
 </style>
 
 </head>
@@ -2653,7 +2661,7 @@ body.lib-compact .lib-grid{--jr-h:84px}
       <div id="memories-shelf"></div>
       <div class="section-head"><h2>Growing up</h2></div>
       <div id="age-cards" aria-label="Age timelines"></div>
-      <div class="section-head"><h2>Smart collections</h2></div>
+      <div class="section-head" id="smart-head"><h2>Collections</h2></div>
       <div class="smart-grid" id="smart-grid"></div>
       <button class="new-mem" id="new-mem">＋ &nbsp;Create a memory</button>
       <details id="age-settings">
@@ -12669,7 +12677,7 @@ function renderAgeRow(rows){
   if(sig===sigAgeRow&&wrap.children.length&&wrap.dataset.ageOwner==="row")return;
   sigAgeRow=sig;wrap.dataset.ageOwner="row";
   if(!shown.length){
-    wrap.innerHTML='<div class="age-card age-empty"><strong>Age timelines</strong><small>Add a birthdate under People &amp; birthdates, then tag that person to build them.</small></div>';
+    wrap.innerHTML='<div class="age-line"><strong>Growing up</strong><span>add a birthdate to start age timelines</span><span class="chev" aria-hidden="true">›</span></div>';
     return;
   }
   /* Clear timeline entries first ("growing up"), then month cards */
@@ -12719,7 +12727,7 @@ function renderSmart(){
   const sig=defs.map(d=>d[1]+d[2]).join("|");
   if(sig===sigSmart&&grid.children.length)return;
   sigSmart=sig;
-  grid.innerHTML=defs.filter(d=>(parseInt(d[2],10)||0)>0).map((d)=>{const i=defs.indexOf(d);
+  const _sh=document.querySelector("#smart-head");if(_sh)_sh.style.display=defs.some(d=>(parseInt(d[2],10)||0)>0)?"":"none";grid.innerHTML=defs.filter(d=>(parseInt(d[2],10)||0)>0).map((d)=>{const i=defs.indexOf(d);
     const n=parseInt(d[2],10)||0;
     return '<button type="button" class="smart'+(d[3]?"":" soon")+'" data-smart="'+i+'" '+
     (d[3]&&n?"":"disabled")+' style="animation-delay:'+(i*45)+'ms">'+
@@ -12790,7 +12798,7 @@ function renderSearchHome(){
     sigSearchHome=sig;
     const recents=recentSearches();
     const tryMonth=now.toLocaleDateString(undefined,{month:"short",year:"numeric"});
-    const tryChips=rows.length?'<p class="try-label">Try</p><div class="examples-row">'+
+    const tryChips=true?'<p class="try-label">Try</p><div class="examples-row">'+
       [tryMonth,"Favourites","Videos","Needs people"].map(t=>
         '<button type="button" class="chip ex-chip" data-term="'+esc(t)+'">'+esc(t)+"</button>").join("")+"</div>":"";
     home.innerHTML=tryChips+
