@@ -2534,6 +2534,14 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
 body.lib-compact{--jr-h:84px}
 body.lib-compact .lib-grid{--jr-h:84px}
 #btn-density{min-height:44px}
+
+/* UI-I memories collages */
+.memories-shelf,.memory-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.memory-card,.mem-card{border-radius:var(--r24);overflow:hidden;background:var(--surface);border:1px solid var(--line);box-shadow:var(--sh1)}
+.age-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.age-card{border-radius:var(--r24);text-align:left;min-height:44px}
+.memory-cover img{outline:1px solid rgba(0,0,0,.1);outline-offset:-1px}
+@media(prefers-color-scheme:dark){.memory-cover img{outline-color:rgba(255,255,255,.1)}}
 </style>
 
 </head>
@@ -9685,7 +9693,7 @@ function renderAgeCards(rows){
     const latest=buckets[buckets.length-1];
     const cover=latest?coverRowFrom(latest.rows.slice().reverse()):null;
     return '<button class="age-card '+personClass(child)+'" data-open-age="'+esc(child)+'" '+
-      'aria-label="Open '+child+' age timeline, '+total+' items in '+buckets.length+' age months">'+
+      'aria-label="Open '+child+' growing up timeline, '+total+' items in '+buckets.length+' age months">'+
       '<span class="memory-cover">'+coverMediaHTML(cover,childIcon(child),
         child+" growing up",total?"":"No tagged photos yet",
         latest?ageCoverFocal(child,latest.months):null)+'</span>'+
