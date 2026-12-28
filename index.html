@@ -753,7 +753,7 @@ details summary,.details-body{padding-inline:16px}
 .memory-card:active{transform:scale(.99)}
 .memory-card.match{border-color:var(--green);box-shadow:0 0 0 2px var(--green-soft)}
 .memory-cover{position:relative;display:block;aspect-ratio:16/10;overflow:hidden;background:var(--surface2);flex:0 0 auto}
-.memory-cover img{width:100%;height:100%;object-fit:cover;display:block;animation:fadeSlideIn .3s var(--ease-out) both}
+.memory-cover img{width:100%;height:100%;object-fit:cover;display:block}
 .memory-cover .tile-placeholder{height:100%}
 .memory-meta{display:flex;flex-direction:column;gap:3px;padding:10px 12px 12px;min-width:0}
 .memory-name{font-family:var(--serif);font-size:19px;font-weight:650;line-height:1.2;
@@ -951,7 +951,6 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .chip small,.people-chips small{color:var(--muted);font-weight:600;font-size:12.5px;margin:0}
 .chip[aria-pressed="true"],.people-chips button[aria-pressed="true"]{background:var(--ink);color:#fff;border-color:var(--ink)}
 .chip[aria-pressed="true"] small,.people-chips button[aria-pressed="true"] small{color:#d8cfbc}
-.chip[aria-pressed="true"] .dot{animation:popIn .24s ease}
 .filter-note{padding:14px 16px 0;font-size:13px;color:var(--muted);display:none}
 .filter-note.show{display:block}.filter-note b{color:var(--ink)}
 
@@ -968,7 +967,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .spot-row::-webkit-scrollbar{display:none}
 .spot,.spot-card{flex:none;width:196px;height:238px;border-radius:24px;overflow:hidden;position:relative;
   scroll-snap-align:start;text-align:left;padding:0;box-shadow:0 8px 22px rgba(90,64,35,.16);
-  background:#e8dcc4;animation:riseIn .35s ease both;transition:transform .18s ease;aspect-ratio:auto}
+  background:#e8dcc4;transition:transform .18s ease;aspect-ratio:auto}
 .spot:active,.spot-card:active{transform:scale(.97)}
 .spot img,.spot-card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .spot .spot-ph,.spot-card .spot-ph{position:absolute;inset:0;display:grid;place-items:center;font-size:52px;
@@ -988,7 +987,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .mosaic,.lib-grid{display:grid;grid-template-columns:repeat(4,1fr);
   grid-auto-rows:calc((min(430px,100vw) - 6px)/4);grid-auto-flow:dense;gap:2px;padding:0}
 .tile{position:relative;overflow:hidden;padding:0;border:0;border-radius:3px;background:#e8dcc4;
-  min-height:0;width:100%;height:100%;display:block;animation:tileIn .32s ease both;text-align:left}
+  min-height:0;width:100%;height:100%;display:block;text-align:left}
 .tile.w2{grid-column:span 2}.tile.h2{grid-row:span 2}
 .tile-media{position:absolute;inset:0;display:block;overflow:hidden;background:#e8dcc4;aspect-ratio:auto}
 .tile-media img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .35s ease;animation:none}
@@ -1004,7 +1003,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .tile-fav.has-auto{right:auto}
 .tile-auto{position:absolute;right:6px;top:6px;z-index:2;background:rgba(62,124,89,.88);color:#fff;
   font-size:10px;font-weight:800;border-radius:999px;padding:2px 6px;width:auto;height:auto;
-  display:block;box-shadow:none;animation:popIn .3s ease both}
+  display:block;box-shadow:none}
 .tile-placeholder{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;
   gap:5px;padding:10px;text-align:center;color:var(--muted);background:linear-gradient(150deg,#f1e9d8,#e8dcc4)}
 .tile-placeholder .big{font-size:28px}
@@ -1074,7 +1073,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .mem-grid,.memories-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:4px 16px;margin:0}
 .mem-card,.memory-card{border-radius:22px;overflow:hidden;position:relative;height:172px;padding:0;
   text-align:left;box-shadow:0 8px 20px rgba(90,64,35,.14);border:0;background:#e8dcc4;width:100%;
-  display:block;animation:riseIn .32s ease both;transition:transform .18s ease}
+  display:block;transition:transform .18s ease}
 .mem-card.wide,.memories-grid .memory-card:first-child{grid-column:1/-1;height:190px}
 .mem-card:active,.memory-card:active{transform:scale(.97)}
 @media(hover:hover){.mem-card:hover,.memory-card:hover,.mini-mem:hover{transform:translateY(-3px)}}
@@ -1091,7 +1090,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .age-row::-webkit-scrollbar,#age-cards::-webkit-scrollbar{display:none}
 .age-grid{display:contents}
 .age-card{flex:none;width:148px;background:var(--card);border:1px solid var(--line);border-radius:20px;
-  padding:12px;text-align:left;display:block;animation:riseIn .32s ease both;transition:transform .18s ease}
+  padding:12px;text-align:left;display:block;transition:transform .18s ease}
 .age-card:active{transform:scale(.97)}
 .age-card .thumb,.age-card .memory-cover{display:block;height:86px;border-radius:13px;overflow:hidden;
   position:relative;margin-bottom:10px;inset:auto}
@@ -1102,7 +1101,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .smart-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding:4px 16px;margin:0}
 .smart,.smart-card{display:flex;align-items:center;gap:11px;background:#f1e9d8;border:0;border-radius:16px;
   padding:14px 13px;text-align:left;font-weight:600;font-size:14.5px;min-height:58px;color:var(--ink);
-  transition:transform .16s ease,background .16s ease;animation:riseIn .32s ease both}
+  transition:transform .16s ease,background .16s ease}
 .smart:active,.smart-card:active{transform:scale(.95)}
 .smart .ic,.smart-card .smart-icon{font-size:19px;width:24px;text-align:center;flex:none;display:block}
 .smart small,.smart-card span.sub{display:block;color:var(--muted);font-weight:600;font-size:11.5px;margin-top:1px}
@@ -1136,7 +1135,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .piles{display:block;margin:0}
 .pile{margin:10px 16px;background:var(--card);border:1px solid var(--line);border-radius:18px;
   padding:17px 16px;display:flex;flex-direction:row;align-items:center;gap:13px;width:calc(100% - 32px);text-align:left;
-  box-shadow:none;min-height:0;transition:transform .16s ease,background .16s ease;animation:riseIn .32s ease both}
+  box-shadow:none;min-height:0;transition:transform .16s ease,background .16s ease}
 .pile:active:not(:disabled){transform:scale(.985)}
 .pile:disabled{opacity:.72;cursor:default}
 .pile .ic{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;font-size:19px;flex:none}
@@ -1173,7 +1172,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .mini-mem-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:2px 16px}
 .mini-mem{border-radius:18px;overflow:hidden;position:relative;height:104px;padding:0;text-align:left;
   box-shadow:0 6px 16px rgba(90,64,35,.14);background:#e8dcc4;width:100%;display:block;
-  animation:riseIn .32s ease both;transition:transform .18s ease}
+  transition:transform .18s ease}
 .mini-mem:active{transform:scale(.97)}
 .mini-mem img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .mini-mem .cap{position:absolute;left:0;right:0;bottom:0;padding:24px 12px 9px;
@@ -1266,7 +1265,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .stage-list li.done{color:#4c463c}
 .stage-list li.done .st{background:var(--green-bg);color:var(--green);font-weight:800}
 .file-list{margin:12px 16px 0;display:grid;gap:8px}
-.file-row{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:11px 13px;animation:riseIn .3s ease both}
+.file-row{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:11px 13px}
 .file-row .frow{display:flex;align-items:center;gap:9px}
 .file-row .thumb{width:38px;height:38px;border-radius:9px;overflow:hidden;position:relative;flex:none;background:#e8dcc4;display:block}
 .file-row .thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
@@ -1277,7 +1276,11 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .fmt-tag{margin-left:auto;flex:none;background:#f1e9d8;color:#8a7c5f;font-size:9.5px;font-weight:800;
   letter-spacing:.07em;border-radius:999px;padding:3px 8px}
 .summary-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 16px 0}
-.summary-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:15px;animation:riseIn .32s ease both}
+.summary-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:15px}
+/* entrance only when JS marks a genuinely first show — never on a
+   count-change re-render, or cards vibrate on every upload tick */
+.card-in{animation:riseIn .32s ease both}
+[data-count-key]{display:inline-block}
 .summary-card .num{font-family:var(--serif);font-size:30px;line-height:1;display:block}
 .summary-card strong{display:block;font-size:13.5px;margin-top:6px}
 .summary-card small{color:var(--muted);font-size:12px;line-height:1.5;display:block;margin-top:2px}
@@ -1427,7 +1430,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .versus,.burst-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px 16px 0;margin:0}
 .versus-card,.burst-card{background:var(--card);border:2px solid var(--line);border-radius:20px;
   overflow:hidden;padding:0;text-align:left;position:relative;display:flex;flex-direction:column;
-  animation:riseIn .32s ease both;transition:border-color .18s ease}
+  transition:border-color .18s ease}
 .versus-card .vart,.burst-card .burst-photo{position:relative;height:190px;display:block;width:100%;
   padding:0;border:0;background:#e8dcc4;flex:none}
 .versus-card .vart img,.burst-card .burst-photo img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
@@ -2309,7 +2312,7 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
   .skel-dots i{opacity:.65}
   .screen-in-next,.screen-in-prev,.nav-badge.badge-pop,.step.done .n,
   .hero-count-pop,#btn-fav.pop,#viewer-fav.pop,.keeper-star.pop,
-  .tile-fav.just-starred,.done-hero.celebrate,.done-hero.celebrate .big-tick,
+  .tile-fav.just-starred,.card-in,.count-pop,.done-hero.celebrate,.done-hero.celebrate .big-tick,
   .sort-hero.hero-celebrate,.sort-hero.hero-celebrate h2{animation:none!important}
   *,*::before,*::after{animation-delay:0s!important}
   #viewer-media.swipe-settle{transition:none}
@@ -2827,21 +2830,45 @@ function staggerIn(scope,selector){
     setTimeout(()=>el.classList.remove("stagger-in"),750);
   });
 }
+/* set text only when it actually changed — re-setting identical text
+   still replaces the text node and can restart layout/animation */
+function setText(el,txt){if(el&&el.textContent!==txt)el.textContent=txt;}
+/* Rapid-update guard for every count surface: a change that follows the
+   previous change to the same surface within a second (bulk upload /
+   shared-sync ticks) just sets the text — no pop, tween or transform,
+   so cards never vibrate. A single isolated change keeps its subtle
+   pop. Call only when the value really changed; every call re-arms
+   the window, so a sustained stream stays calm throughout. */
+const countChangeAt=new Map();
+function countPopAllowed(key){
+  const now=performance.now(),last=countChangeAt.get(key);
+  countChangeAt.set(key,now);
+  return last==null||now-last>=1000;
+}
 /* counts tween + pop when they change between renders (tabular figures,
-   so the width never jitters); first sight of a count stays still */
-const prevCounts=new Map();
+   so the width never jitters); first sight of a count stays still, and
+   rapid-fire changes (bulk upload) set the number with no animation */
+const prevCounts=new Map(),countTweenSeq=new Map();
 function animateCounts(scope){
   if(!scope)return;
   scope.querySelectorAll("[data-count-key]").forEach(el=>{
     const key=el.dataset.countKey,val=Number(el.dataset.count)||0;
     const prev=prevCounts.get(key);
     prevCounts.set(key,val);
-    if(prev==null||prev===val||reducedMotion())return;
+    /* any newer render supersedes an in-flight tween for this key */
+    const seq=(countTweenSeq.get(key)||0)+1;
+    countTweenSeq.set(key,seq);
+    if(prev==null||prev===val){setText(el,String(val));return;}
+    if(reducedMotion()||!countPopAllowed(key)){
+      el.classList.remove("count-changed");
+      setText(el,String(val));
+      return;
+    }
     el.classList.add("count-changed");
     setTimeout(()=>el.classList.remove("count-changed"),360);
     const start=performance.now(),dur=320;
     const frame=now=>{
-      if(!el.isConnected)return;
+      if(!el.isConnected||countTweenSeq.get(key)!==seq)return;
       const t=Math.min(1,(now-start)/dur),e=1-Math.pow(1-t,3);
       el.textContent=String(Math.round(prev+(val-prev)*e));
       if(t<1)requestAnimationFrame(frame);else el.textContent=String(val);
@@ -8892,11 +8919,13 @@ function sortedMemories(){
     return key(b).localeCompare(key(a))||a.name.localeCompare(b.name);
   });
 }
+let sigMemShelf="";
 function renderMemoriesShelf(){
   const shelf=$("#memories-shelf");
   if(!shelf)return;
   const mems=sortedMemories();
   if(state.catalogLoading&&!mems.length){
+    sigMemShelf="";
     shelf.setAttribute("aria-busy","true");
     shelf.innerHTML=skeletonMemoriesHTML("Loading memories");
     return;
@@ -8906,6 +8935,16 @@ function renderMemoriesShelf(){
   const matching=query?mems.filter(mem=>mem.name.toLowerCase().includes(query)
     ||query.split(/[\s,]+/).filter(Boolean).every(t=>mem.name.toLowerCase().includes(t))):[];
   const shown=matching.length?matching:mems;
+  /* rebuild only when what the shelf shows changed — count-change
+     re-renders during a bulk upload must not churn the cards */
+  const sig=query+"#"+CHILDREN.map(c=>c+state.birthdates[c]).join(",")+"#"+
+    shown.map(mem=>{const cover=memoryCoverRow(mem);
+      return [mem.id,mem.name,memoryCountText(mem),memoryRangeText(mem),
+        cover?cover.hash+(state.previews.has(cover.hash)?"p":previewPending(cover.hash)?"w":""):"",
+        mem.coverFocal?mem.coverFocal.hash+":"+mem.coverFocal.x+","+mem.coverFocal.y:"",
+        matching.includes(mem)?"m":""].join(":");}).join("|");
+  if(sig===sigMemShelf&&shelf.children.length)return;
+  sigMemShelf=sig;
   if(!mems.length){
     const nextBday=(()=>{const now=new Date();
       const cand=CHILDREN.map(child=>{
@@ -8952,19 +8991,36 @@ function renderMemoriesShelf(){
     openMemoryForm(null,{prefillName:b.dataset.exampleMemory,returnFocus:b});
   }));
 }
+let sigAgeCards="";
 function renderAgeCards(rows){
   const wrap=$("#age-cards");
   if(!wrap)return;
   if(state.catalogLoading&&!rows.length){
+    sigAgeCards="";wrap.dataset.ageOwner="loading";
     wrap.setAttribute("aria-busy","true");
     wrap.innerHTML=skeletonAgeHTML("Loading age timelines");
     return;
   }
   wrap.removeAttribute("aria-busy");
   if(!CHILDREN.length){
-    wrap.innerHTML='<div class="age-card age-empty"><strong>Age timelines</strong><small>Add a birthdate under People &amp; birthdates to build them.</small></div>';
+    if(sigAgeCards!=="none"||!wrap.children.length){
+      sigAgeCards="none";wrap.dataset.ageOwner="cards";
+      wrap.innerHTML='<div class="age-card age-empty"><strong>Age timelines</strong><small>Add a birthdate under People &amp; birthdates to build them.</small></div>';
+    }
     return;
   }
+  const sig=CHILDREN.map(child=>{
+    const buckets=ageBucketsFor(child,rows);
+    const total=buckets.reduce((sum,b)=>sum+b.rows.length,0);
+    const latest=buckets[buckets.length-1];
+    const cover=latest?coverRowFrom(latest.rows.slice().reverse()):null;
+    const focal=latest?ageCoverFocal(child,latest.months):null;
+    return [child,total,buckets.length,latest?latest.label:"",
+      cover?cover.hash+(state.previews.has(cover.hash)?"p":previewPending(cover.hash)?"w":""):"",
+      focal?focal.hash+":"+focal.x+","+focal.y:"",currentAgeText(child)].join(":");
+  }).join("|");
+  if(sig===sigAgeCards&&wrap.children.length)return;
+  sigAgeCards=sig;wrap.dataset.ageOwner="cards";
   wrap.innerHTML='<div class="age-grid">'+CHILDREN.map(child=>{
     const buckets=ageBucketsFor(child,rows);
     const total=buckets.reduce((sum,b)=>sum+b.rows.length,0);
@@ -11701,19 +11757,21 @@ function updateBadge(){
   const badge=$("#nav-sort-badge");if(!badge)return;
   const c=pileCounts();
   const n=checksTotal(c);
-  badge.textContent=n+" to check";
+  setText(badge,n+" to check");
   badge.classList.toggle("hidden",!n||state.catalogLoading);
-  if(prevBadgeN!=null&&prevBadgeN!==n&&n&&!reducedMotion()){
+  const badgeChanged=prevBadgeN!=null&&prevBadgeN!==n;
+  const badgePop=badgeChanged&&countPopAllowed("nav-badge");
+  if(badgePop&&n&&!reducedMotion()){
     badge.classList.remove("badge-pop");void badge.offsetWidth;
     badge.classList.add("badge-pop");
-  }
+  }else if(badgeChanged)badge.classList.remove("badge-pop");
   prevBadgeN=n;
   const breakdown=checksBreakdown(c).join(" · ");
   const btn=$('[data-nav="sort"]');
   if(btn)btn.setAttribute("aria-label",n?"Sort, "+n+" to check: "+breakdown:"Sort, all clear");
   badge.title=breakdown;
   const pill=$("#sort-count-pill");
-  if(pill){pill.textContent=state.catalogLoading?"LOADING…":n?n+" TO CHECK":"ALL CLEAR";
+  if(pill){setText(pill,state.catalogLoading?"LOADING…":n?n+" TO CHECK":"ALL CLEAR");
     pill.title=breakdown;}
 }
 
@@ -11796,7 +11854,7 @@ function renderSpotlight(rows){
   const mems=sortedMemories();
   if(mems.length)cards.push({k:"Memory",t:mems[0].name,row:memoryCoverRow(mems[0]),icon:"✿",focal:mems[0].coverFocal,
     act:()=>openMemoryDetail(mems[0].id)});
-  const sig=cards.map(c=>c.k+c.t+(c.row?c.row.hash:"")+
+  const sig=cards.map(c=>c.k+c.t+(c.row?c.row.hash+(state.previews.has(c.row.hash)?"p":previewPending(c.row.hash)?"w":""):"")+
     (c.focal?c.focal.hash+":"+c.focal.x+","+c.focal.y:"")).join("|");
   if(sig===sigSpot&&wrap.children.length)return;sigSpot=sig;
   if(!cards.length){wrap.innerHTML="";return;}
@@ -11843,6 +11901,7 @@ function afterLibrary(){
 function renderAgeRow(rows){
   const wrap=$("#age-cards");if(!wrap)return;
   if(state.catalogLoading&&!rows.length){
+    sigAgeRow="";wrap.dataset.ageOwner="loading";
     wrap.setAttribute("aria-busy","true");
     wrap.innerHTML=skeletonAgeHTML("Loading age timelines");
     return;
@@ -11856,8 +11915,25 @@ function renderAgeRow(rows){
   }));
   buckets.sort((a,b)=>b.start-a.start||a.child.localeCompare(b.child));
   const shown=buckets.slice(0,8);
-  const sig=shown.map(b=>b.label+":"+b.rows.length+":"+(coverRowFrom(b.rows)||{}).hash).join("|");
-  sigAgeRow=sig;
+  const coverSig=(b)=>{
+    const cover=coverRowFrom(b.rows,ageCoverHash(b.child,b.months));
+    const focal=ageCoverFocal(b.child,b.months);
+    return (cover?cover.hash+(state.previews.has(cover.hash)?"p":previewPending(cover.hash)?"w":""):"")+
+      (focal?":"+focal.hash+","+focal.x+","+focal.y:"");
+  };
+  const sig=CHILDREN.join(",")+"#"+
+    CHILDREN.map(child=>{
+      const mine=buckets.filter(b=>b.child===child);
+      if(!mine.length)return child+":0";
+      const latest=mine.slice().sort((a,b)=>b.months-a.months)[0];
+      return child+":"+mine.reduce((sum,b)=>sum+b.rows.length,0)+":"+
+        ageMonthsAt(child,new Date())+":"+coverSig(latest);
+    }).join("|")+"#"+
+    shown.map(b=>b.child+":"+b.label+":"+b.rows.length+":"+coverSig(b)).join("|");
+  /* skip the rebuild when nothing shown changed (and the first age
+     renderer hasn't repainted the shared container since) */
+  if(sig===sigAgeRow&&wrap.children.length&&wrap.dataset.ageOwner==="row")return;
+  sigAgeRow=sig;wrap.dataset.ageOwner="row";
   if(!shown.length){
     wrap.innerHTML='<div class="age-card age-empty"><strong>Age timelines</strong><small>Add a birthdate under People &amp; birthdates, then tag that person to build them.</small></div>';
     return;
@@ -11907,6 +11983,7 @@ function renderSmart(){
       ()=>applyQuery("auto-tagged","Auto-tagged")],
   ];
   const sig=defs.map(d=>d[1]+d[2]).join("|");
+  if(sig===sigSmart&&grid.children.length)return;
   sigSmart=sig;
   grid.innerHTML=defs.map((d,i)=>{
     const n=parseInt(d[2],10)||0;
@@ -11940,6 +12017,7 @@ function renderSearchHome(){
   const home=$("#search-home");if(!home)return;
   const rows=catalogRows();
   if(state.catalogLoading&&!rows.length){
+    sigSearchHome="";
     home.setAttribute("aria-busy","true");
     home.innerHTML=skeletonSearchHTML("Loading search");
     renderSearchResults();
@@ -11966,10 +12044,15 @@ function renderSearchHome(){
     .filter(c=>c[2]>0).slice(0,6);
   const ageCounts=ageShortcuts.map(a=>[a[0],a[1],rows.filter(r=>searchMatches(r,a[0])).length])
     .filter(a=>a[2]>0);
-  const sig=recentSearches().join("|")+"#"+mems.map(m=>m.id+memoryMembers(m).length+
-    (m.coverFocal?m.coverFocal.hash+":"+m.coverFocal.x+","+m.coverFocal.y:"")).join("|")+
-    "#"+ageShortcuts.map(a=>a[0]).join("|")+"#"+rows.length;
-  {
+  const sig=recentSearches().join("|")+"#"+mems.map(m=>{
+      const cover=memoryCoverRow(m);
+      return m.id+m.name+memoryMembers(m).length+
+        (cover?cover.hash+(state.previews.has(cover.hash)?"p":previewPending(cover.hash)?"w":""):"")+
+        (m.coverFocal?m.coverFocal.hash+":"+m.coverFocal.x+","+m.coverFocal.y:"");
+    }).join("|")+
+    "#"+ageCounts.map(a=>a.join(":")).join("|")+
+    "#"+combos.map(c=>c[0]+":"+c[2]).join("|")+"#"+rows.length;
+  if(sig!==sigSearchHome||!home.children.length){
     sigSearchHome=sig;
     const recents=recentSearches();
     home.innerHTML=
@@ -12098,10 +12181,10 @@ function afterPiles(){
   const c=pileCounts();
   if(state.catalogLoading&&!c.total){
     const heroEl=$("#sort-hero");
-    if(heroEl)heroEl.innerHTML='<div class="skel-hero-bars" role="status" aria-label="Loading your library">'+
+    if(heroEl){delete heroEl.dataset.state;heroEl.innerHTML='<div class="skel-hero-bars" role="status" aria-label="Loading your library">'+
       '<span class="skel-sr">Loading your library</span>'+
       '<span class="skel-bar" style="width:72%;height:24px" aria-hidden="true"></span>'+
-      '<span class="skel-bar" style="width:48%" aria-hidden="true"></span></div>';
+      '<span class="skel-bar" style="width:48%" aria-hidden="true"></span></div>';}
     const act=$("#piles-grid-action");
     if(act){act.setAttribute("aria-busy","true");act.innerHTML=skeletonPilesHTML("Loading piles");}
     const coll=$("#piles-grid-collections");
@@ -12149,15 +12232,34 @@ function afterPiles(){
   const hero=$("#sort-hero");
   if(hero){
     const drained=prevChecksN!=null&&prevChecksN>0&&checks===0&&c.total>0;
-    if(!c.total){
-      hero.innerHTML="<h2>Add this week’s photos —<br>then you’re done.</h2>";
-    }else if(checks){
-      hero.innerHTML='<h2><span class="'+(prevChecksN!=null&&prevChecksN!==checks?"hero-count-pop":"")+'">'+
-        checks+"</span> check"+(checks===1?"":"s")+" left</h2>"+
-        "<p>"+esc(breakdown)+"</p><p>"+plural(c.ready.length,"item")+" ready to promote</p>";
-    }else{
-      hero.innerHTML="<h2>All clear ✓</h2>"+
-        "<p>"+plural(c.total,"item")+" in your Library</p>";
+    const heroState=!c.total?"empty":checks?"checks":"clear";
+    if(hero.dataset.state!==heroState){
+      hero.dataset.state=heroState;
+      hero.innerHTML=heroState==="empty"
+        ?"<h2>Add this week’s photos —<br>then you’re done.</h2>"
+        :heroState==="checks"
+          ?'<h2><span class="hero-count"></span> <span class="hero-check-word"></span> left</h2>'+
+           '<p class="hero-breakdown"></p><p class="hero-ready"></p>'
+          :'<h2>All clear ✓</h2><p class="hero-ready"></p>';
+    }
+    if(heroState==="checks"){
+      const countEl=hero.querySelector(".hero-count");
+      const checksChanged=prevChecksN!=null&&prevChecksN!==checks;
+      const heroPop=checksChanged&&countPopAllowed("sort-hero");
+      setText(countEl,String(checks));
+      setText(hero.querySelector(".hero-check-word"),checks===1?"check":"checks");
+      setText(hero.querySelector(".hero-breakdown"),breakdown);
+      setText(hero.querySelector(".hero-ready"),
+        plural(c.ready.length,"item")+" ready to promote");
+      if(countEl){
+        if(heroPop&&!reducedMotion()){
+          countEl.classList.remove("hero-count-pop");void countEl.offsetWidth;
+          countEl.classList.add("hero-count-pop");
+        }else if(checksChanged)countEl.classList.remove("hero-count-pop");
+      }
+    }else if(heroState==="clear"){
+      setText(hero.querySelector(".hero-ready"),
+        plural(c.total,"item")+" in your Library");
     }
     hero.classList.toggle("hero-celebrate",!!drained&&!reducedMotion());
   }
@@ -12233,77 +12335,186 @@ function renderTray(){
     (heic?'<span class="meta-chip">HEIC included</span>':"")+
     (range?'<span class="meta-chip">'+esc(range)+"</span>":"")+"</div></div>";
 }
-function addSummaryCards(){
-  const c=pileCounts();
+/* Summary cards (Batch added + Promote): built once, then numbers and
+   text update in place on the existing nodes. The DOM is rebuilt only
+   when the set of cards changes, and then with no entrance animation;
+   .card-in is for a genuinely first show only, and is removed after it
+   plays so hiding/showing the panel can't replay it. Rebuilding these
+   on every count tick replayed the rise-in ~every 900ms during a bulk
+   upload — the vibrating middle cards. */
+const summaryState=new Map();
+function summarySig(cards){
+  return cards.map(c=>[c.key,c.cls,c.num,c.title,c.sub].join(":")).join("|");
+}
+function renderSummaryCards(box,cards,enter){
+  if(!box)return;
+  const keysSig=cards.map(c=>c.key).join("|");
+  const sig=summarySig(cards);
+  const prev=summaryState.get(box.id);
+  if(prev&&prev.sig===sig&&box.children.length===cards.length){
+    if(enter&&!reducedMotion())enterSummaryCards(box);
+    return;
+  }
+  if(!prev||prev.keysSig!==keysSig||box.children.length!==cards.length){
+    box.innerHTML=cards.map(c=>
+      '<div class="summary-card'+(c.cls?" "+c.cls:"")+
+      (enter&&!reducedMotion()?" card-in":"")+'" data-card-key="'+c.key+'">'+
+      '<span class="num">'+esc(c.num)+'</span><strong>'+esc(c.title)+
+      '</strong><small>'+esc(c.sub)+'</small></div>').join("");
+    if(enter&&!reducedMotion())settleSummaryCards(box);
+  }else{
+    cards.forEach((c,i)=>{
+      const el=box.children[i];if(!el)return;
+      const cls="summary-card"+(c.cls?" "+c.cls:"")+
+        (el.classList.contains("card-in")?" card-in":"");
+      if(el.className!==cls)el.className=cls;
+      setText(el.querySelector(".num"),String(c.num));
+      setText(el.querySelector("strong"),c.title);
+      setText(el.querySelector("small"),c.sub);
+    });
+  }
+  summaryState.set(box.id,{keysSig,sig});
+}
+function settleSummaryCards(box){
+  /* drop .card-in once played: a later hide/show must not replay it */
+  const els=Array.from(box.querySelectorAll(".card-in"));
+  setTimeout(()=>els.forEach(el=>el.classList.remove("card-in")),450);
+}
+function enterSummaryCards(box){
+  Array.from(box.children).forEach(el=>{
+    el.classList.remove("card-in");void el.offsetWidth;
+    el.classList.add("card-in");
+  });
+  settleSummaryCards(box);
+}
+function addSummaryCards(c){
   const cards=[
-    '<div class="summary-card good"><span class="num">'+c.autoreview.length+'</span><strong>Review auto-tags</strong><small>In Piles</small></div>',
-    '<div class="summary-card warn"><span class="num">'+c.needs.length+'</span><strong>Needs people / check</strong><small>One question each</small></div>',
+    {key:"autoreview",cls:"good",num:c.autoreview.length,
+     title:"Review auto-tags",sub:"In Piles"},
+    {key:"needs",cls:"warn",num:c.needs.length,
+     title:"Needs people / check",sub:"One question each"},
   ];
   if(c.duplicateGroupsUnresolved.length)cards.push(
-    '<div class="summary-card"><span class="num">'+c.duplicateGroupsUnresolved.length+'</span><strong>Duplicate set'+(c.duplicateGroupsUnresolved.length===1?"":"s")+'</strong><small>In Piles</small></div>');
+    {key:"duplicates",cls:"",num:c.duplicateGroupsUnresolved.length,
+     title:"Duplicate set"+(c.duplicateGroupsUnresolved.length===1?"":"s"),
+     sub:"In Piles"});
   if(c.burstGroupsLeft.length)cards.push(
-    '<div class="summary-card"><span class="num">'+c.burstGroupsLeft.length+'</span><strong>Burst group'+(c.burstGroupsLeft.length===1?"":"s")+'</strong><small>Star the keeper</small></div>');
-  return cards.join("");
+    {key:"bursts",cls:"",num:c.burstGroupsLeft.length,
+     title:"Burst group"+(c.burstGroupsLeft.length===1?"":"s"),
+     sub:"Star the keeper"});
+  return cards;
 }
-function refreshAddSummary(){
+/* Coalesced to at most twice a second with a trailing refresh, and
+   skipped entirely when nothing changed — upload ticks and library
+   re-renders call this far more often than the numbers move. The
+   first show (enter) is never delayed. Upload progress elsewhere
+   stays live; only this summary is coalesced. */
+let addSummarySig="",addSummaryLastAt=0,addSummaryTimer=null,addSummaryEnter=false;
+function refreshAddSummary(enter){
   const done=$("#add-done");
   if(!done||done.hidden)return;
+  if(enter)addSummaryEnter=true;
+  const now=performance.now();
+  const wait=500-(now-addSummaryLastAt);
+  if(wait>0&&!enter){
+    if(!addSummaryTimer)addSummaryTimer=setTimeout(()=>{
+      addSummaryTimer=null;refreshAddSummary();
+    },wait);
+    return;
+  }
+  if(addSummaryTimer){clearTimeout(addSummaryTimer);addSummaryTimer=null;}
+  addSummaryLastAt=now;
   const c=pileCounts();
   const checks=checksTotal(c);
-  $("#done-summary").innerHTML=addSummaryCards();
-  $("#done-hero-sub").innerHTML=plural(c.batchCount,"item")+" in. "+
-    (checks?plural(checks,"check")+" to go."
-      :"All clear ✓");
-  $("#done-note").innerHTML="<b>"+plural(c.ready.length,"item")+" ready.</b> Nothing archived until Promote.";
+  const cards=addSummaryCards(c);
+  const heroSub=plural(c.batchCount,"item")+" in. "+
+    (checks?plural(checks,"check")+" to go.":"All clear ✓");
+  const noteReady=plural(c.ready.length,"item")+" ready.";
+  const sig=summarySig(cards)+"#"+heroSub+"#"+noteReady;
+  const entering=addSummaryEnter;addSummaryEnter=false;
+  if(sig===addSummarySig&&$("#done-summary").children.length===cards.length){
+    if(entering&&!reducedMotion())enterSummaryCards($("#done-summary"));
+    return;
+  }
+  addSummarySig=sig;
+  renderSummaryCards($("#done-summary"),cards,entering);
+  setText($("#done-hero-sub"),heroSub);
+  const note=$("#done-note");
+  if(note){
+    const bold=note.querySelector("b");
+    if(bold)setText(bold,noteReady);
+    else note.innerHTML="<b>"+esc(noteReady)+"</b> Nothing archived until Promote.";
+  }
 }
+let lastAddState=null;
 function showAddState(which){
   const st=$("#add-status");if(st)st.style.display=which==="done"?"none":"";
   $("#add-choose").hidden=which!=="choose";
   $("#add-processing").hidden=which!=="processing";
   $("#add-done").hidden=which!=="done";
+  const transition=lastAddState!==which;
+  lastAddState=which;
   if(which==="done"){
-    refreshAddSummary();
+    /* entrance + celebrate only on arriving at Batch added — status
+       mutations during an upload re-call this while already here */
+    refreshAddSummary(transition);
     const hero=document.querySelector("#add-done .done-hero");
-    if(hero&&!reducedMotion()){
+    if(transition&&hero&&!reducedMotion()){
       hero.classList.remove("celebrate");void hero.offsetWidth;
       hero.classList.add("celebrate");
     }
   }
-  if(which==="choose")renderTray();
+  if(which==="choose"&&transition)renderTray();
 }
+let fileListSig="",fileRowSeen=new Set();
 function paintProcessing(){
   const status=$("#add-status");
   const text=status?status.textContent.trim():"";
   const bar=status?status.querySelector(".progress>div"):null;
   const pct=bar?parseFloat(bar.style.width)||0:null;
   const title=$("#proc-title"),pctEl=$("#proc-pct"),procBar=$("#proc-bar");
-  if(title)title.textContent=state.faceBusy?"Finding faces…"
-    :pct!=null&&pct>=100?"Building piles…":"Hashing your batch…";
-  if(pctEl)pctEl.textContent=pct==null?"":Math.round(pct)+"%";
+  setText(title,state.faceBusy?"Finding faces…"
+    :pct!=null&&pct>=100?"Building piles…":"Hashing your batch…");
+  setText(pctEl,pct==null?"":Math.round(pct)+"%");
   if(procBar)procBar.style.width=(pct==null?38:pct)+"%";
   const stageIdx=state.faceBusy?2:(pct==null?0:pct<70?0:pct<100?1:3);
   $$("#stage-list li").forEach((li,i)=>{
     const st=li.querySelector(".st");
-    if(i<stageIdx){li.className="done";st.textContent="✓";}
-    else if(i===stageIdx){li.className="doing";st.textContent="…";}
-    else{li.className="";st.textContent=String(i+1);}
+    if(i<stageIdx){li.className="done";setText(st,"✓");}
+    else if(i===stageIdx){li.className="doing";setText(st,"…");}
+    else{li.className="";setText(st,String(i+1));}
   });
   const list=$("#file-list");
   if(list){
     list.setAttribute("aria-busy","true");
-    const files=batchItems().slice(-6);
-    list.innerHTML=files.map(it=>{
-      const fmt=(it.name.split(".").pop()||"").toUpperCase()+
-        (it.isVideo&&it.duration?" · "+fmtDuration(it.duration):"");
-      const stage=state.faceBusy?"Checking faces…"
+    const rows=batchItems().slice(-6).map(it=>({
+      key:String(it.hash||it.id||it.name),
+      name:it.name,
+      thumb:itemThumb(it),
+      fmt:(it.name.split(".").pop()||"").toUpperCase()+
+        (it.isVideo&&it.duration?" · "+fmtDuration(it.duration):""),
+      stage:state.faceBusy?"Checking faces…"
         :autoPeopleOf(it).length?"✓ Auto-tagged"
-        :needsCheck(it)?"Needs people / check":"✓ Read";
-      return '<div class="file-row"><div class="frow"><span class="thumb">'+itemThumb(it)+"</span>"+
-        '<span style="min-width:0"><span class="fname">'+esc(it.name)+"</span>"+
-        '<span class="fstatus">'+esc(stage)+"</span></span>"+
-        '<span class="fmt-tag">'+esc(fmt)+"</span></div>"+
-        '<div class="fbar"><i style="width:'+(state.faceBusy?"55":"100")+'%"></i></div></div>';
-    }).join("")+(text&&!files.length?'<p class="add-status-note">'+esc(text)+"</p>":"");
+        :needsCheck(it)?"Needs people / check":"✓ Read",
+      bar:state.faceBusy?"55":"100",
+    }));
+    const sig=rows.map(r=>[r.key,r.thumb,r.fmt,r.stage,r.bar].join(":")).join("|")+
+      (rows.length?"":"#"+text);
+    if(sig!==fileListSig){
+      fileListSig=sig;
+      list.innerHTML=rows.map(r=>
+        '<div class="file-row'+(!fileRowSeen.has(r.key)&&!reducedMotion()?" card-in":"")+
+        '"><div class="frow"><span class="thumb">'+r.thumb+"</span>"+
+        '<span style="min-width:0"><span class="fname">'+esc(r.name)+"</span>"+
+        '<span class="fstatus">'+esc(r.stage)+"</span></span>"+
+        '<span class="fmt-tag">'+esc(r.fmt)+"</span></div>"+
+        '<div class="fbar"><i style="width:'+r.bar+'%"></i></div></div>'
+      ).join("")+(text&&!rows.length?'<p class="add-status-note">'+esc(text)+"</p>":"");
+      fileRowSeen=new Set(rows.map(r=>r.key));
+      const entered=Array.from(list.querySelectorAll(".card-in"));
+      if(entered.length)setTimeout(()=>
+        entered.forEach(el=>el.classList.remove("card-in")),450);
+    }
   }
 }
 function afterBatchSummary(){
@@ -12355,13 +12566,13 @@ function afterTag(){
       :state.queueLabel==="Needs people / check"?c.needs.length:null;
   }
   const count=$("#tag-count");
+  const countBefore=count?count.textContent:null;
   if(count){
     count.textContent=!total?"All clear"
       :done?(remaining?total+" of "+total
         :total+" of "+total+(reviewing?" reviewed"
           :state.queueLabel==="Needs people / check"?" checked":" done"))
       :position+" of "+total+(reviewing?" to review":" to check");
-    count.classList.remove("count-pop");void count.offsetWidth;count.classList.add("count-pop");
   }
   if(!item&&!total){
     /* Tag opened without a queue (step tab / enrolment CTA): never claim
@@ -12377,6 +12588,12 @@ function afterTag(){
         :"This pile is done.";
     }
     if(count&&waiting)count.textContent=plural(waiting,"check")+" waiting";
+  }
+  if(count&&count.textContent!==countBefore){
+    if(countPopAllowed("tag-count")&&!reducedMotion()){
+      count.classList.remove("count-pop");void count.offsetWidth;
+      count.classList.add("count-pop");
+    }else count.classList.remove("count-pop");
   }
   if(done){
     /* end of the queue: say plainly whether the pile is actually done
@@ -12641,21 +12858,23 @@ function afterExport(){
   const c=pileCounts();
   const sel=typeof exportSelection==="function"?exportSelection():[];
   const cards=[
-    '<div class="summary-card good"><span class="num">'+sel.length+'</span><strong>Copies to export</strong><small>'+
-      (sel.length?"Filed by year / month"
-        :c.ready.length?"Re-add originals to copy"
-        :"Tag people first")+"</small></div>",
+    {key:"copies",cls:"good",num:sel.length,title:"Copies to export",
+     sub:sel.length?"Filed by year / month"
+       :c.ready.length?"Re-add originals to copy":"Tag people first"},
   ];
   if(c.ready.length!==sel.length)cards.push(
-    '<div class="summary-card"><span class="num">'+c.ready.length+'</span><strong>Ready</strong><small>'+
-      plural(c.total,"item")+" in your Library</small></div>");
+    {key:"ready",cls:"",num:c.ready.length,title:"Ready",
+     sub:plural(c.total,"item")+" in your Library"});
   if(c.needs.length)cards.push(
-    '<div class="summary-card warn"><span class="num">'+c.needs.length+'</span><strong>Need people / check</strong><small>Left out by default</small></div>');
+    {key:"needs",cls:"warn",num:c.needs.length,
+     title:"Need people / check",sub:"Left out by default"});
   if(c.autoreview.length)cards.push(
-    '<div class="summary-card warn"><span class="num">'+c.autoreview.length+'</span><strong>Review auto-tags</strong><small>Still promotable</small></div>');
+    {key:"autoreview",cls:"warn",num:c.autoreview.length,
+     title:"Review auto-tags",sub:"Still promotable"});
   if(c.del.length+c.burstRejects.length)cards.push(
-    '<div class="summary-card"><span class="num">'+(c.del.length+c.burstRejects.length)+'</span><strong>Set aside</strong><small>In the CSV</small></div>');
-  box.innerHTML=cards.join("");
+    {key:"setaside",cls:"",num:c.del.length+c.burstRejects.length,
+     title:"Set aside",sub:"In the CSV"});
+  renderSummaryCards(box,cards,!summaryState.has(box.id));
 }
 
 /* ---------- detail heads ---------- */
