@@ -13788,7 +13788,7 @@ function setup(){
   $$(".bottom-nav [data-nav]").forEach(b=>b.addEventListener("click",()=>{
     /* Library tab = full library, every time: clears smart-collection,
        people, month, order, Memory and age views alike */
-    if(b.dataset.nav==="library"){scrollMemory.library=0;resetLibraryView();}
+    if(b.dataset.nav==="library")resetLibraryView();
     else showScreen(b.dataset.nav);
   }));
   const newMem=$("#new-mem");
