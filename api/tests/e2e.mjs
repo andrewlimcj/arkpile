@@ -838,7 +838,12 @@ async function main() {
       }
       const all = await chrome.evaluate("({tiles:document.querySelectorAll('.lib-grid .tile').length, imgs:document.querySelectorAll('.lib-grid .tile img').length, more:!!document.querySelector('#btn-lib-more')})");
       assert(all.tiles === 157 && all.imgs === 157 && !all.more, "show more did not reveal all hydrated: " + JSON.stringify(all));
-      return "60 hydrated, Show more (97 more) -> 157 tiles all with preview imgs";
+      const stable = await chrome.evaluate(`(() => { const t=document.querySelector('.lib-grid .tile'); const src=t.querySelector('img').src;
+        for(let i=0;i<3;i++) renderLibrary();
+        window.__arkpileSwapTilePreviews(); window.__arkpileSwapTilePreviews();
+        return document.querySelector('.lib-grid .tile')===t && t.querySelector('img').src===src; })()`);
+      assert(stable, "library DOM not stable across sync-poll renders");
+      return "60 hydrated, Show more (97 more) -> 157 tiles, stable DOM across polls";
     });
   } catch (e) {
     record("browser suite launch", false, e.message);

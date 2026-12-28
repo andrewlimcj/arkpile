@@ -3914,10 +3914,25 @@ async function hydratePreviewsFor(hashes){
   const need=(hashes||[]).filter(x=>x&&!state.previews.has(x)&&state.storedPreviews.has(x)).slice(0,MAX_PREVIEW_URLS);
   if(!need.length)return 0;let got=0;
   for(const x of need){if(await hydratePreview(x))got++;}
-  if(got)try{renderLibrary(true);}catch(e){}
+  if(got)swapTilePreviews();
   return got;
 }
 window.__arkpileHydratePreviewsFor=hydratePreviewsFor;
+function swapTilePreviews(){
+  document.querySelectorAll("[data-lib-open]").forEach(tile=>{
+    const hash=tile.dataset.libOpen;
+    const url=state.previews.get(hash)||(window.__arkpileSharedPreviews&&window.__arkpileSharedPreviews.get(hash));
+    if(!url)return;
+    const media=tile.querySelector(".tile-media"); if(!media)return;
+    const img=media.querySelector("img");
+    if(img){if(img.getAttribute("src")!==url)img.src=url;return;}
+    const ph=media.querySelector(".tile-placeholder,.video-placeholder,.skel-block");
+    const el=document.createElement("img"); el.src=url; el.alt=""; el.loading="lazy"; el.decoding="async";
+    if(ph)ph.replaceWith(el); else media.prepend(el);
+  });
+}
+window.__arkpileSwapTilePreviews=swapTilePreviews;
+
 async function loadPreviews(db){
   window.__arkpileBootStage="previews";bootBeacon("previews-start","");
   try{
@@ -3937,7 +3952,7 @@ async function loadPreviews(db){
   }catch(e){state.previewStorageOk=false;bootBeacon("previews-fail",String(e&&e.message||e).slice(0,90));}
 }
 async function storePreview(hash,blob){
-  setPreviewURL(hash,URL.createObjectURL(blob));state.storedPreviews.add(hash);
+  setPreviewURL(hash,URL.createObjectURL(blob));state.storedPreviews.add(hash);if(window.__arkpileSwapTilePreviews)window.__arkpileSwapTilePreviews();
   state.previewSizes.set(hash,blob.size);
   try{
     await idbTx("previews","readwrite",tx=>
@@ -8709,7 +8724,7 @@ async function confirmClearLibrary(){
 }
 let __libSig="";
 function renderLibrary(force){
-  const sig=state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.previews.keys()].join(",")+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
+  const sig=state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
   if(!force&&sig===__libSig&&document.querySelector(".lib-grid .tile"))return;
   __libSig=sig;
   const sort=$("#lib-sort")?$("#lib-sort").value:"new";

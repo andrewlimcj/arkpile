@@ -788,7 +788,8 @@
     return null;
   }
   const previewInFlight = new Set();   // hashes with a preview upload running
-  const previewDone = new Set();       // hashes attached this session
+  const previewDone = new Set(JSON.parse(localStorage.getItem("arkpile_preview_done")||"[]"));
+  const savePreviewDone=()=>{try{localStorage.setItem("arkpile_preview_done",JSON.stringify([...previewDone].slice(-5000)));}catch(e){}};
   async function attachPreview(item, previewUrl) {
     if (previewInFlight.has(item.hash) || previewDone.has(item.hash)) return false;
     previewInFlight.add(item.hash);
@@ -804,7 +805,7 @@
       await withRetry(() => putWithProgress(previewUrl, blob, () => {}), 2);
       await withRetry(() => api("/api/items/" + item.hash + "/preview", { method: "POST",
         body: JSON.stringify({ preview_key: "previews/" + item.hash + ".jpg" }) }), 2);
-      previewDone.add(item.hash);
+      previewDone.add(item.hash); savePreviewDone();
       return true;
     } catch (e) { return false; /* backfill on next pull retries; never silent there */ }
     finally { previewInFlight.delete(item.hash); }
@@ -972,6 +973,7 @@
     const now = Date.now();
     const candidates = items.filter(it => it && it.hash && it.staging_key && !it.preview_key &&
       !previewDone.has(it.hash) && !previewInFlight.has(it.hash) &&
+      (previewFailCount.get(it.hash)||0) < 3 &&
       now - (previewAttempted.get(it.hash) || 0) > 10 * 60e3);
     if (!candidates.length) return;
     backfillRunning = true;
@@ -1032,7 +1034,7 @@
             await withRetry(() => putWithProgress(urls[job.putIdx], blob, () => {}), 2);
             await withRetry(() => api("/api/items/" + item.hash + "/preview", { method: "POST",
               body: JSON.stringify({ preview_key: "previews/" + item.hash + ".jpg" }) }), 2);
-            previewDone.add(item.hash);
+            previewDone.add(item.hash); savePreviewDone();
             previewAttempted.delete(item.hash);
             if (typeof storePreview === "function") storePreview(item.hash, blob).catch(() => {});
             else if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(item.hash, URL.createObjectURL(blob));
@@ -1058,7 +1060,7 @@
         }
       }));
       setStatus(me.name + " · shared ✓", false);
-      if (done && typeof renderLibrary === "function") renderLibrary();
+      if (done && window.__arkpileSwapTilePreviews) window.__arkpileSwapTilePreviews();
       if (failed) failTask("previews",
         "Previews: " + done + " added, " + failed + " failed" +
           (firstError ? " (" + firstError + ")" : ""),

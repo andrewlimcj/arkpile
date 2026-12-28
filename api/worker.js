@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-libhydrate1";
+const APP_VERSION = "2026-12-28-libstable1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -818,7 +818,7 @@ export default {
         const all = rows.results || [];
         const page = all.slice(0, limit);
         const last = page[page.length - 1];
-        const wm = await env.DB.prepare("SELECT MAX(updated_at) AS wm, COUNT(*) AS n FROM items").first();
+        const wm = await env.DB.prepare("SELECT MAX(updated_at) AS wm, SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' THEN 1 ELSE 0 END) AS n FROM items").first();
         return json({
           items: await Promise.all(page.map(r => itemPayload(env, r))),
           next_cursor: all.length > limit && last
@@ -875,7 +875,7 @@ export default {
           env.DB.prepare("SELECT * FROM face_refs WHERE deleted_at IS NULL").all(),
           env.DB.prepare("SELECT hash,actor,action,created_at FROM events ORDER BY id DESC LIMIT 30").all(),
         ]);
-        const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM items").first();
+        const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' THEN 1 ELSE 0 END) AS n FROM items").first();
         return json({
           user, total: totalRow ? totalRow.n : 0,
           people: (people.results || []).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),
