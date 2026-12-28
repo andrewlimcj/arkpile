@@ -395,6 +395,22 @@ async function main() {
     return "96MB→multipart, 10MB→proxy";
   });
 
+  await test("scale: paginated page + delta + aggregates + search", async () => {
+    const page = await api("/api/items/page?limit=2");
+    assert(page.status === 200 && Array.isArray(page.body.items) && page.body.total >= 2,
+      "page failed " + JSON.stringify(page.body).slice(0, 200));
+    assert(page.body.watermark, "no watermark");
+    const delta = await api("/api/items/page?limit=500&since=" + encodeURIComponent(page.body.watermark));
+    assert(delta.status === 200 && delta.body.items.length === 0,
+      "delta since watermark should be empty, got " + delta.body.items.length);
+    const agg = await api("/api/aggregates");
+    assert(agg.status === 200 && agg.body.total === page.body.total, "aggregates total mismatch");
+    const search = await api("/api/search?q=e2e&limit=10");
+    assert(search.status === 200 && Array.isArray(search.body.items), "search failed");
+    const lite = await api("/api/bootstrap?lite=1");
+    assert(lite.status === 200 && lite.body.lite && lite.body.items.length === 0, "lite bootstrap carries items");
+    return `page total=${page.body.total} delta=0 agg total=${agg.body.total} search=${search.body.items.length}`;
+  });
   await test("face ref sync (crop only, no descriptor)", async () => {
     const key = `face-references/E2EPerson/${refId}.jpg`;
     testKeys.push(key);

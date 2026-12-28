@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-idbcursor1";
+const APP_VERSION = "2026-12-28-scale1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -335,6 +335,19 @@ async function event(env, hash, actor, action, detail) {
   } catch (e) { /* activity log must never break the action */ }
 }
 
+/* Scale indexes (200k+ items): created once per isolate, IF NOT EXISTS. */
+let indexesReady=null;
+function ensureIndexes(env){
+  if(!indexesReady)indexesReady=(async()=>{
+    for(const sql of [
+      "CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at)",
+      "CREATE INDEX IF NOT EXISTS idx_items_captured ON items(captured_at,hash)",
+      "CREATE INDEX IF NOT EXISTS idx_item_people_person ON item_people(person,removed_at)",
+      "CREATE INDEX IF NOT EXISTS idx_items_filename ON items(filename)",
+    ]){try{await env.DB.prepare(sql).run();}catch(e){}}
+  })();
+  return indexesReady;
+}
 /* ---------- items ---------- */
 function entryFromRow(row) {
   let entry = {};
@@ -698,10 +711,75 @@ export default {
         const rows = await env.DB.prepare("SELECT * FROM upload_log ORDER BY id DESC LIMIT 50").all();
         return json({ log: rows.results || [] });
       }
+      /* ----- scale: paginated / delta / aggregates / search (200k+) ----- */
+      if (path === "/api/items/page" && req.method === "GET") {
+        await ensureIndexes(env);
+        const limit = Math.min(1000, Math.max(1, Number(u.searchParams.get("limit")) || 500));
+        const since = u.searchParams.get("since") || "";
+        const cursor = u.searchParams.get("cursor") || "";
+        let rows;
+        if (since) {
+          // Delta sync: only rows changed after the client's watermark.
+          rows = await env.DB.prepare(
+            "SELECT * FROM items WHERE updated_at>? ORDER BY updated_at,hash LIMIT ?")
+            .bind(since, limit + 1).all();
+        } else if (cursor) {
+          const [cap, hash] = cursor.split("|");
+          rows = await env.DB.prepare(
+            "SELECT * FROM items WHERE (captured_at>? OR (captured_at=? AND hash>?)) ORDER BY captured_at,hash LIMIT ?")
+            .bind(cap || "", cap || "", hash || "", limit + 1).all();
+        } else {
+          rows = await env.DB.prepare(
+            "SELECT * FROM items ORDER BY captured_at,hash LIMIT ?").bind(limit + 1).all();
+        }
+        const all = rows.results || [];
+        const page = all.slice(0, limit);
+        const last = page[page.length - 1];
+        const wm = await env.DB.prepare("SELECT MAX(updated_at) AS wm, COUNT(*) AS n FROM items").first();
+        return json({
+          items: await Promise.all(page.map(r => itemPayload(env, r))),
+          next_cursor: all.length > limit && last
+            ? (since ? last.updated_at : (last.captured_at || "") + "|" + last.hash) : null,
+          watermark: (wm && wm.wm) || "", total: (wm && wm.n) || 0,
+        });
+      }
+      if (path === "/api/aggregates" && req.method === "GET") {
+        await ensureIndexes(env);
+        const [tot, byPerson, piles] = await Promise.all([
+          env.DB.prepare("SELECT COUNT(*) AS n, SUM(favourite) AS fav, SUM(delete_marked) AS del, MAX(updated_at) AS wm FROM items").first(),
+          env.DB.prepare("SELECT person, COUNT(*) AS n FROM item_people WHERE removed_at IS NULL GROUP BY person").all(),
+          env.DB.prepare(`SELECT
+            SUM(CASE WHEN people='[]' THEN 1 ELSE 0 END) AS no_people,
+            COUNT(DISTINCT NULLIF(burst_group,'')) AS burst_groups,
+            SUM(CASE WHEN burst_status='unreviewed' THEN 1 ELSE 0 END) AS burst_unreviewed
+            FROM items`).first(),
+        ]);
+        return json({ total: tot.n || 0, favourites: tot.fav || 0, delete_marked: tot.del || 0,
+          watermark: tot.wm || "", by_person: byPerson.results || [],
+          no_people: (piles && piles.no_people) || 0,
+          burst_groups: (piles && piles.burst_groups) || 0,
+          burst_unreviewed: (piles && piles.burst_unreviewed) || 0 });
+      }
+      if (path === "/api/search" && req.method === "GET") {
+        await ensureIndexes(env);
+        const q = "%" + String(u.searchParams.get("q") || "").replace(/[%_]/g, "") + "%";
+        const person = u.searchParams.get("person") || "";
+        const limit = Math.min(500, Math.max(1, Number(u.searchParams.get("limit")) || 200));
+        const rows = person
+          ? await env.DB.prepare(`SELECT i.* FROM items i JOIN item_people ip ON ip.hash=i.hash
+              AND ip.person=? AND ip.removed_at IS NULL
+              WHERE (i.filename LIKE ? OR i.caption LIKE ?) ORDER BY i.captured_at DESC LIMIT ?`)
+              .bind(person, q, q, limit).all()
+          : await env.DB.prepare(
+              "SELECT * FROM items WHERE (filename LIKE ? OR caption LIKE ?) ORDER BY captured_at DESC LIMIT ?")
+              .bind(q, q, limit).all();
+        return json({ items: await Promise.all((rows.results || []).map(r => itemPayload(env, r))) });
+      }
       if (path === "/api/bootstrap") {
         const [people, items, memories, refs, activity] = await Promise.all([
           env.DB.prepare("SELECT name,birthdate FROM people ORDER BY sort_order").all(),
-          env.DB.prepare("SELECT * FROM items ORDER BY captured_at").all(),
+          u.searchParams.get("lite") ? Promise.resolve({ results: [] })
+            : env.DB.prepare("SELECT * FROM items ORDER BY captured_at").all(),
           env.DB.prepare("SELECT * FROM memories").all(),
           env.DB.prepare("SELECT * FROM face_refs WHERE deleted_at IS NULL").all(),
           env.DB.prepare("SELECT hash,actor,action,created_at FROM events ORDER BY id DESC LIMIT 30").all(),
@@ -721,6 +799,7 @@ export default {
             url: await presign(env, "GET", r.s3_key, 3600),
           }))),
           activity: activity.results || [],
+          lite: !!u.searchParams.get("lite"),
         });
       }
       if (path === "/api/presign" && req.method === "POST") {

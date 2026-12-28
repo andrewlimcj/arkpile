@@ -9,7 +9,7 @@
   let me = null, applyingRemote = false, pollTimer = null;
   const pendingPush = new Map();       // hash -> {entry, timer}
   const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]"));
-  const saveKnown = () => { try { localStorage.setItem("arkpile_shared_known", JSON.stringify([...knownRemote].slice(-5000))); } catch (e) {} };
+  const saveKnown = () => { /* memory-only: 200k hashes exceed localStorage; watermark persists instead */ };
 
   const css = document.createElement("style");
   css.textContent = `
@@ -410,49 +410,78 @@
     };
   }
 
-  /* ---------- pull / merge ---------- */
+  /* ---------- pull / merge (scale: paginated first pull, delta poll) ---------- */
+  let syncWatermark = localStorage.getItem("arkpile_sync_watermark") || "";
+  function mergeItems(items) {
+    let changed = 0;
+    for (const item of items) {
+      knownRemote.add(item.hash);
+      if (pendingPush.has(item.hash)) continue;
+      const clean = sanitizeCatalogEntry(item);
+      if (!clean) continue;
+      const prev = state.catalog.get(item.hash);
+      if (!prev || prev.updated !== clean.updated) changed++;
+      state.catalog.set(item.hash, clean);
+      if (item.preview_url) {
+        const cur = state.previews.get(item.hash);
+        if (!cur || !cur.startsWith("blob:")) state.previews.set(item.hash, item.preview_url);
+      }
+      if (item.original_url && !state.videos.has(item.hash))
+        state.videos.set(item.hash, item.original_url);
+      const local = state.items.find(x => x.hash === item.hash && !x.file);
+      if (local) Object.assign(local, {
+        people: clean.people, noPeople: clean.noPeople, fav: clean.fav, del: clean.del,
+        keeper: clean.keeper, notes: clean.notes, peopleSource: clean.peopleSource,
+        autoPeople: clean.autoPeople, faceChecked: clean.faceChecked,
+        url: item.original_url || item.preview_url || local.url,
+      });
+    }
+    return changed;
+  }
   async function pull(first) {
     if (first) setTask("sync", "Loading shared pile…");
     let data;
-    try { data = await api("/api/bootstrap"); }
+    try { data = await api("/api/bootstrap?lite=1"); }
     catch (e) { if (first) failTask("sync", "Couldn't load shared pile (" + friendly(e).slice(0, 90) + ")",
       () => pull(true).catch(() => {})); throw e; }
-    if (first) clearTask("sync");
     applyingRemote = true;
-    knownRemote.clear();   // bootstrap is authoritative, not localStorage
     try {
       const names = data.people.map(p => p.name);
       if (names.length && JSON.stringify(names) !== JSON.stringify(PEOPLE)) setPeople(names);
       data.people.forEach(p => { if (p.birthdate) state.birthdates[p.name] = p.birthdate; });
-      let changed = 0;
-      for (const item of data.items) {
-        knownRemote.add(item.hash);
-        if (pendingPush.has(item.hash)) continue;
-        const clean = sanitizeCatalogEntry(item);
-        if (!clean) continue;
-        const prev = state.catalog.get(item.hash);
-        if (!prev || prev.updated !== clean.updated) changed++;
-        state.catalog.set(item.hash, clean);
-        if (item.preview_url) {
-          const cur = state.previews.get(item.hash);
-          if (!cur || !cur.startsWith("blob:")) state.previews.set(item.hash, item.preview_url);
-        }
-        if (item.original_url && !state.videos.has(item.hash))
-          state.videos.set(item.hash, item.original_url);
-        const local = state.items.find(x => x.hash === item.hash && !x.file);
-        if (local) Object.assign(local, {
-          people: clean.people, noPeople: clean.noPeople, fav: clean.fav, del: clean.del,
-          keeper: clean.keeper, notes: clean.notes, peopleSource: clean.peopleSource,
-          autoPeople: clean.autoPeople, faceChecked: clean.faceChecked,
-          url: item.original_url || item.preview_url || local.url,
-        });
-      }
       for (const m of data.memories) state.memories.set(m.id, m);
-      saveKnown();
+      let changed = 0; const seenItems = [];
+      if (first || !syncWatermark) {
+        knownRemote.clear();   // full paginated pull is authoritative
+        let cursor = "", loaded = 0;
+        for (;;) {
+          const page = await api("/api/items/page?limit=500" +
+            (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+          changed += mergeItems(page.items);
+          seenItems.push(...page.items);
+          loaded += page.items.length;
+          if (page.total > 500) setTask("sync", "Loading shared pile… " + loaded + " of " + page.total);
+          if (page.watermark) syncWatermark = page.watermark;
+          if (!page.next_cursor) break;
+          cursor = page.next_cursor;
+        }
+      } else {
+        // Delta poll: only rows changed since our watermark (200k-safe).
+        let since = syncWatermark;
+        for (;;) {
+          const page = await api("/api/items/page?limit=500&since=" + encodeURIComponent(since));
+          changed += mergeItems(page.items);
+          seenItems.push(...page.items);
+          if (!page.next_cursor) { if (page.watermark) syncWatermark = page.watermark; break; }
+          since = page.next_cursor;
+        }
+      }
+      try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
+      if (first) clearTask("sync");
       if (changed || first) { renderLibrary(); renderPiles(); updateSteps(); }
       setStatus(me.name + " · shared ✓", false);
-      backfillPreviews(data.items).catch(() => {});
-      repairBlackVideoPreviews(data.items).catch(() => {});
+      backfillPreviews(seenItems).catch(() => {});
+      repairBlackVideoPreviews(seenItems).catch(() => {});
       handleLocalOnly();
       return data;
     } finally { applyingRemote = false; }
@@ -574,7 +603,7 @@
      from an older build (or one still at 0 uploaded on load) is stale:
      abort it and show the honest local-only state instead of
      resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-idbcursor1";
+  const BG_APP_VERSION = "2026-12-28-scale1";
   const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
   const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
   function bgRegistrationIsStale(id, reg) {
