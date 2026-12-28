@@ -912,8 +912,9 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .brand-name{font-size:21px}
 .brand .brand-tag{font-size:12px;font-style:italic;color:var(--muted)}
 /* ArkPile mark: ark roof over a pile of photos, hull on the flood.
-   Colours ride on custom properties so the green Sort hero can
-   re-light the same symbol without a second copy. */
+   One lockup — mark + ArkPile wordmark — sits in every tab's topbar
+   at the same size and position; the small line under the wordmark
+   names the tab (Library carries the tagline instead). */
 .ark-mark{--mark-roof:#c96f4a;--mark-bar1:#d99a3d;--mark-bar2:#3e7c59;
   --mark-hull:#a8552f;--mark-wave:#3e7c59;--mark-window:#fffdf7;
   flex:none;display:block}
@@ -921,12 +922,6 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .ark-bar1{fill:var(--mark-bar1)}.ark-bar2{fill:var(--mark-bar2)}
 .ark-hull{fill:var(--mark-hull)}
 .ark-wave{fill:none;stroke:var(--mark-wave);stroke-width:2.6;stroke-linecap:round}
-.sort-hero .ark-mark{--mark-roof:#e9b44c;--mark-bar1:#fffdf7;--mark-bar2:#bcd8c6;
-  --mark-hull:#fffdf7;--mark-wave:#bcd8c6;--mark-window:#2f6247}
-.hero-brand{display:flex;align-items:center;gap:8px;margin-bottom:12px;
-  font-family:var(--serif);font-size:17px;color:#fff}
-.hero-brand .ark-mark{width:27px;height:27px}
-.hero-brand em{color:#f3d9a4}
 .setup-brand{display:flex;flex-direction:column;align-items:center;gap:1px;margin-bottom:10px}
 .setup-brand .ark-mark{width:48px;height:48px;margin-bottom:4px}
 .setup-brand .brand-name{font-family:var(--serif);font-size:25px;line-height:1.1}
@@ -2460,7 +2455,7 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
   <!-- ============ MEMORIES (mock screen) ============ -->
   <section id="view-memories" class="screen hidden" aria-label="Memories and collections">
     <div class="topbar">
-      <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg>Memories</span><span class="mock-pill" id="mem-count-pill">ON THIS DEVICE</span></div>
+      <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Memories</span></span></span><span class="mock-pill" id="mem-count-pill">ON THIS DEVICE</span></div>
     </div>
     <div id="memories-home"></div>
     <div id="memories-section">
@@ -2484,7 +2479,7 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
   <!-- ============ SEARCH (mock screen, bottom bar only) ============ -->
   <section id="view-search" class="screen hidden" aria-label="Search">
     <div class="topbar">
-      <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg>Search</span><span class="mock-pill">ON THIS DEVICE</span></div>
+      <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Search</span></span></span><span class="mock-pill">ON THIS DEVICE</span></div>
     </div>
     <div class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="People, memories, captions, ages…" aria-label="Search photos by people, Memory, age, filename, caption or date" autocomplete="off"><button class="search-clear" id="search-clear" aria-label="Clear search">✕</button></div>
     <p class="results" id="search-results-line">People, memories, ages, dates.</p>
@@ -2498,7 +2493,7 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
     <!-- PILES / SORT HOME -->
     <section id="panel-piles" class="hidden">
       <div class="topbar">
-        <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg>Sort</span><span class="mock-pill" id="sort-count-pill">ON THIS DEVICE</span></div>
+        <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Sort</span></span></span><span class="mock-pill" id="sort-count-pill">ON THIS DEVICE</span></div>
       </div>
       <div class="sort-hero" id="sort-hero"></div>
       <button class="add-entry" id="add-entry" data-goto="add">＋ &nbsp;Add photos &amp; videos</button>
@@ -11827,16 +11822,15 @@ function afterPiles(){
   const breakdown=checksBreakdown(c).join(" · ");
   const hero=$("#sort-hero");
   if(hero){
-    const heroBrand='<div class="hero-brand" aria-hidden="true"><svg class="ark-mark"><use href="#arkpile-mark"/></svg><span>Ark<em>Pile</em></span></div>';
     const drained=prevChecksN!=null&&prevChecksN>0&&checks===0&&c.total>0;
     if(!c.total){
-      hero.innerHTML=heroBrand+"<h2>Add this week’s photos —<br>then you’re done.</h2>";
+      hero.innerHTML="<h2>Add this week’s photos —<br>then you’re done.</h2>";
     }else if(checks){
-      hero.innerHTML=heroBrand+'<h2><span class="'+(prevChecksN!=null&&prevChecksN!==checks?"hero-count-pop":"")+'">'+
+      hero.innerHTML='<h2><span class="'+(prevChecksN!=null&&prevChecksN!==checks?"hero-count-pop":"")+'">'+
         checks+"</span> check"+(checks===1?"":"s")+" left</h2>"+
         "<p>"+esc(breakdown)+"</p><p>"+plural(c.ready.length,"item")+" ready to promote</p>";
     }else{
-      hero.innerHTML=heroBrand+"<h2>All clear ✓</h2>"+
+      hero.innerHTML="<h2>All clear ✓</h2>"+
         "<p>"+plural(c.total,"item")+" in your Library</p>";
     }
     hero.classList.toggle("hero-celebrate",!!drained&&!reducedMotion());
