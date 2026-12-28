@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/__D1_DATABASE_ID__/query", JSON.stringify({ sql })],
+    "/d1/database/REPLACE_WITH_D1_ID/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -179,7 +179,7 @@ async function cleanup() {
   const hashes = testHashes.map(h => `'${h}'`).join(",") || "''";
   const stmts = [
     `DELETE FROM item_people WHERE hash IN (${hashes})`,
-    `DELETE FROM items WHERE hash IN (${hashes})`,
+    `DELETE FROM items WHERE hash IN (${hashes}) OR filename LIKE 'e2e-%'`,
     `DELETE FROM events WHERE hash IN (${hashes}) OR actor='${TEST_NAME}'`,
     `DELETE FROM face_refs WHERE id='${refId}'`,
     `DELETE FROM sessions WHERE user_id='${userId}'`,
@@ -550,7 +550,7 @@ async function main() {
     assert(r.ok, "boot-diag " + r.status);
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     for (const m of [/faces-model-fail/, /faces-progress/, /descriptor generation/,
-      /Learning face references/, /boot-sync-done/])
+      /Learning face references/, /boot-sync-done/, /Loading face model/, /learnLane/, /faces-adopted/, /faces-timing/, /shown\.pct == null/])
       assert(m.test(shared), "missing " + m);
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
     assert(/boot-diag/.test(worker) && /watchdog/.test(worker), "boot diag missing");

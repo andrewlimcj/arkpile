@@ -4278,6 +4278,7 @@ async function clearStoredVideos(){
    Matching photos in the current Sort batch stay in the batch (their files
    are only in this tab), but their tags/scores/notes are reset, so nothing
    silently re-saves a cleared entry; tagging one again re-adds it openly. */
+window.ArkPilePurgeEntries=h=>deleteLibraryEntries(h,false);
 async function deleteLibraryEntries(hashes,all){
   const hashSet=new Set(hashes);
   const previewHashes=all?Array.from(state.previews.keys())
@@ -8704,7 +8705,11 @@ async function confirmClearLibrary(){
     }
   }
 }
-function renderLibrary(){
+let __libSig="";
+function renderLibrary(force){
+  const sig=state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+state.libWindow+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
+  if(!force&&sig===__libSig&&document.querySelector(".lib-grid .tile"))return;
+  __libSig=sig;
   const sort=$("#lib-sort")?$("#lib-sort").value:"new";
   const rows=Array.from(state.catalog.values()).sort((a,b)=>
     sort==="old"?(a.date||"").localeCompare(b.date||""):(b.date||"").localeCompare(a.date||""));

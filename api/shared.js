@@ -153,7 +153,7 @@
       el.className = ""; el.style.display = "none"; return; }
     const nextLabel = shown.label;
     if (statusLabel && nextLabel !== statusLabel && !shown.failed &&
-        Date.now() - statusShownAt < 800) {
+        shown.pct == null && Date.now() - statusShownAt < 800) {
       clearTimeout(statusTimer);
       statusTimer = setTimeout(renderStatusBar, 800 - (Date.now() - statusShownAt));
       return; // single stable label, min 800ms display
@@ -509,7 +509,8 @@
       () => pull(true).catch(() => {})); throw e; }
     /* Delta boot assumes the local catalog survived. If it was cleared
        (empty catalog, shared items exist), fall back to a full pull. */
-    if (first && syncWatermark && state.catalog.size === 0 && data.total > 0) {
+    if (first && syncWatermark && ((state.catalog.size === 0 && data.total > 0) ||
+        [...state.catalog.values()].some(e => e && /^e2e[-_]/i.test(e.name || "")))) {
       syncWatermark = "";
       firstPage = await api("/api/items/page?limit=500");
     }
@@ -519,7 +520,7 @@
       if (names.length && JSON.stringify(names) !== JSON.stringify(PEOPLE)) setPeople(names);
       data.people.forEach(p => { if (p.birthdate) state.birthdates[p.name] = p.birthdate; });
       for (const m of data.memories) state.memories.set(m.id, m);
-      let changed = 0; const seenItems = [];
+      let changed = 0; const seenItems = []; const wasFullPull = !syncWatermark;
       if (!syncWatermark) {
         knownRemote.clear();   // full paginated pull is authoritative
         let page = firstPage, loaded = 0;
@@ -545,6 +546,20 @@
           page = await api("/api/items/page?limit=500&since=" +
             encodeURIComponent(page.next_cursor));
         }
+      }
+      // Purge local entries the server no longer has (full pull only):
+      // previously-shared hashes absent from the authoritative list, and
+      // any e2e test fixtures that leaked into a phone catalog.
+      if (wasFullPull || first) {
+        const seenHashes = new Set(seenItems.map(i => i.hash));
+        let purged = 0;
+        for (const [hash, entry] of [...state.catalog]) {
+          const isTest = entry && /^e2e[-_]/i.test(entry.name || "");
+          if (isTest || (first && wasFullPull && knownRemote.has(hash) && !seenHashes.has(hash))) {
+            state.catalog.delete(hash); state.previews.delete(hash); purged++;
+          }
+        }
+        if (purged) { beacon("purge-stale", purged + " local entries", true); changed += purged; }
       }
       try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
       if (first) clearTask("sync");
@@ -1516,37 +1531,63 @@
       // download crops this device lacks; descriptors generated locally
       const localIds = new Set();
       PEOPLE.forEach(p => (refs[p] || []).forEach(r => { if (r.id) localIds.add(r.id); }));
-      const missing = data.refs.filter(r => !localIds.has(r.id) && PEOPLE.includes(r.person));
+      // Skip already-learned refs: a local descriptor-bearing ref without
+      // a server id (pre-sync enrolment) adopts the server id instead of
+      // relearning the same crop.
+      let adopted = 0;
+      for (const r of data.refs) {
+        if (localIds.has(r.id) || !PEOPLE.includes(r.person)) continue;
+        const local = (refs[r.person] || []).find(x => !x.id && x.d && x.d.length);
+        if (local) { local.id = r.id; localIds.add(r.id); adopted++; }
+      }
+      if (adopted) { saveRefs(refs); beacon("faces-adopted", adopted + " already-learned", true); }
+      const noFaceIds = new Set(JSON.parse(localStorage.getItem("arkpile_ref_noface") || "[]"));
+      const missing = data.refs.filter(r => !localIds.has(r.id) && !noFaceIds.has(r.id) && PEOPLE.includes(r.person));
+      const skippedNoFace = data.refs.filter(r => noFaceIds.has(r.id)).length;
       if (missing.length) {
         const withTimeout = (promise, ms, label) => Promise.race([promise,
           new Promise((_, rej) => setTimeout(() =>
             rej(new Error(label + " timed out")), ms))]);
         beacon("faces-learn-start", missing.length + " refs", true);
-        setTask("faces", "Learning face references 0/" + missing.length + "…", 0);
+        setTask("faces", "Loading face model… then learning " + missing.length + " references", 0);
         banner("Learning " + missing.length + " shared face references on this device…");
         let faceapi;
         try {
           beacon("faces-model-start", "", true);
           faceapi = await withTimeout(loadFaceLib(), 90000, "face model load");
           beacon("faces-model-ready", "", true);
+          setTask("faces", "Learning face references 0/" + missing.length + "…", 0);
         } catch (e) {
           beacon("faces-model-fail", friendly(e), true);
           throw new Error("face model couldn't load (" + friendly(e) + ")");
         }
         let learnedCount = 0;
-        for (const r of missing) {
+        const learnT0 = Date.now();
+        let cursor = 0;
+        async function learnLane() {
+         while (cursor < missing.length) {
+          const r = missing[cursor++];
+          const refT0 = Date.now();
           try {
             const blob = await withTimeout(
               fetch(r.url).then(x => { if (!x.ok) throw new Error("download " + x.status); return x.blob(); }),
               20000, "reference download");
             // Canvas decode (not createImageBitmap, which can hang on iOS).
             const canvas = await withTimeout(imageToCanvas(blob, 512), 15000, "reference decode");
-            const det = await withTimeout(
-              faceapi.detectSingleFace(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.3 }))
+            let det = await withTimeout(
+              faceapi.detectSingleFace(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.2 }))
                 .withFaceLandmarks().withFaceDescriptor(),
               30000, "descriptor generation");
+            if (!det && faceapi.TinyFaceDetectorOptions) {
+              det = await withTimeout(
+                faceapi.detectSingleFace(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.2 }))
+                  .withFaceLandmarks().withFaceDescriptor(),
+                30000, "descriptor generation (tiny)").catch(() => null);
+            }
             if (!det) { failed++;
-              beacon("faces-ref-noface", r.person, true); }
+              noFaceIds.add(r.id);
+              try { localStorage.setItem("arkpile_ref_noface", JSON.stringify([...noFaceIds])); } catch (e) {}
+              beacon("faces-ref-noface", r.person + " " + r.id, true); }
             else {
               const thumb = await withTimeout(new Promise(res => {
                 const fr = new FileReader(); fr.onload = () => res(fr.result);
@@ -1561,8 +1602,11 @@
             beacon("faces-ref-fail", r.person + " " + friendly(e), true);
           }
           learnedCount++;
+          const avgMs = Math.round((Date.now() - learnT0) / learnedCount);
           setTask("faces", "Learning face references " + learnedCount + "/" +
             missing.length + "…", Math.round(learnedCount / missing.length * 100));
+          if (learnedCount % 10 === 0)
+            beacon("faces-timing", "avgMs=" + avgMs + " lastMs=" + (Date.now() - refT0), true);
           // Cards update as each person learns; progress survives a hang.
           if (downloaded && (learnedCount % 5 === 0 || learnedCount === missing.length)) {
             saveRefs(refs); renderFaceRefs();
@@ -1570,12 +1614,16 @@
           if (learnedCount % 10 === 0)
             beacon("faces-progress", learnedCount + "/" + missing.length, true);
           await new Promise(res => setTimeout(res, 0)); // never block UI
+         }
         }
+        await Promise.all([learnLane(), learnLane()]); // 2 lanes, iOS-safe
         if (downloaded) { saveRefs(refs); renderFaceRefs(); }
         beacon("faces-learn-done", "learned=" + downloaded + " failed=" + failed, true);
       }
       setStatus(me.name + " · shared ✓", false);
-      if (failed) failTask("faces", "Face sync: " + failed + " failed", () => syncRefs());
+      if (failed && downloaded === 0 && missing.length && failed === missing.length)
+        failTask("faces", "Face sync: " + failed + " references had no detectable face — skipped next time", () => syncRefs());
+      else if (failed) banner("Face sync: " + downloaded + " learned, " + failed + " skipped (no face found)", 6000), clearTask("faces");
       else clearTask("faces");
       const skipNote = Object.entries(skippedNoThumb)
         .map(([p, n]) => n + " of " + p + "'s couldn't sync (no crop on this device — re-enrol to share)")
