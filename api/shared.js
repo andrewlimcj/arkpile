@@ -465,12 +465,36 @@
     }
     return changed;
   }
+  /* Boot latency: lite bootstrap + first items page are prefetched in
+     parallel with /api/me (see boot below), and a returning device
+     delta-syncs from its watermark instead of re-pulling every page.
+     First paint never waits on sync. */
+  let bootPrefetch = null;
+  function firstPagePath() {
+    return syncWatermark
+      ? "/api/items/page?limit=500&since=" + encodeURIComponent(syncWatermark)
+      : "/api/items/page?limit=500";
+  }
   async function pull(first) {
     if (first) setTask("sync", "Loading shared pile…");
-    let data;
-    try { data = await api("/api/bootstrap?lite=1"); if (data.total != null) serverTotal = data.total; }
-    catch (e) { if (first) failTask("sync", "Couldn't load shared pile (" + friendly(e).slice(0, 90) + ")",
+    const pre = first ? bootPrefetch : null;
+    if (first) bootPrefetch = null;
+    const bootstrapP = pre ? pre.bootstrap : api("/api/bootstrap?lite=1");
+    const firstPageP = pre ? pre.page : api(firstPagePath());
+    /* Avoid unhandled rejections if bootstrap fails first. */
+    firstPageP.catch(() => {});
+    let data, firstPage;
+    try {
+      [data, firstPage] = await Promise.all([bootstrapP, firstPageP]);
+      if (data.total != null) serverTotal = data.total;
+    } catch (e) { if (first) failTask("sync", "Couldn't load shared pile (" + friendly(e).slice(0, 90) + ")",
       () => pull(true).catch(() => {})); throw e; }
+    /* Delta boot assumes the local catalog survived. If it was cleared
+       (empty catalog, shared items exist), fall back to a full pull. */
+    if (first && syncWatermark && state.catalog.size === 0 && data.total > 0) {
+      syncWatermark = "";
+      firstPage = await api("/api/items/page?limit=500");
+    }
     applyingRemote = true;
     try {
       const names = data.people.map(p => p.name);
@@ -478,12 +502,10 @@
       data.people.forEach(p => { if (p.birthdate) state.birthdates[p.name] = p.birthdate; });
       for (const m of data.memories) state.memories.set(m.id, m);
       let changed = 0; const seenItems = [];
-      if (first || !syncWatermark) {
+      if (!syncWatermark) {
         knownRemote.clear();   // full paginated pull is authoritative
-        let cursor = "", loaded = 0;
+        let page = firstPage, loaded = 0;
         for (;;) {
-          const page = await api("/api/items/page?limit=500" +
-            (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
           changed += mergeItems(page.items);
           seenItems.push(...page.items);
           loaded += page.items.length;
@@ -491,18 +513,19 @@
           if (page.total != null) serverTotal = page.total;
           if (page.watermark) syncWatermark = page.watermark;
           if (!page.next_cursor) break;
-          cursor = page.next_cursor;
+          page = await api("/api/items/page?limit=500&cursor=" +
+            encodeURIComponent(page.next_cursor));
         }
       } else {
-        // Delta poll: only rows changed since our watermark (200k-safe).
-        let since = syncWatermark;
+        // Delta sync (boot + poll): only rows changed since watermark.
+        let page = firstPage;
         for (;;) {
-          const page = await api("/api/items/page?limit=500&since=" + encodeURIComponent(since));
           changed += mergeItems(page.items);
           seenItems.push(...page.items);
           if (!page.next_cursor) { if (page.total != null) serverTotal = page.total;
           if (page.watermark) syncWatermark = page.watermark; break; }
-          since = page.next_cursor;
+          page = await api("/api/items/page?limit=500&since=" +
+            encodeURIComponent(page.next_cursor));
         }
       }
       try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
@@ -1647,6 +1670,15 @@
   // boot: who am I?
   window.__arkpileBootStage = "shared";
   beacon("boot-shared", "", true);
+  /* Prefetch lite bootstrap + first page alongside /api/me so boot
+     sync is one round-trip deep, not three. If signed out these 401
+     harmlessly and the sign-in overlay shows. */
+  bootPrefetch = {
+    bootstrap: api("/api/bootstrap?lite=1"),
+    page: api(firstPagePath()),
+  };
+  bootPrefetch.bootstrap.catch(() => {});
+  bootPrefetch.page.catch(() => {});
   api("/api/me").then(out => { me = out.user; beacon("boot-me", "", true); startShared(); })
-    .catch(e => { beacon("boot-me-fail", friendly(e), true); showOverlay(); });
+    .catch(e => { bootPrefetch = null; beacon("boot-me-fail", friendly(e), true); showOverlay(); });
 })();

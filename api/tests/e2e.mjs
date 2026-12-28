@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/<your-d1-database-id>/query", JSON.stringify({ sql })],
+    "/d1/database/<d1-database-id>/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -453,7 +453,17 @@ async function main() {
     const html = await head.text();
     assert(html.includes("arkpile-boot-watchdog") && html.indexOf("arkpile-boot-watchdog") < html.indexOf("/shared.js"),
       "watchdog not inline before shared.js");
-    return "watchdogs + cleanup present";
+    /* Branded loading screen: only after 4s stall, never on normal boot. */
+    assert(!/showReset\('early'\)/.test(worker), "watchdog still shows immediately");
+    assert(/>=4000/.test(worker), "watchdog 4s gate missing");
+    for (const m of [/arkBob/, /arkShimmer/, /arkWave/, /prefers-reduced-motion/,
+      /Opening your pile/, /Preserving what matters/, /transition:opacity/])
+      assert(m.test(worker), "branded loading missing " + m);
+    /* Boot sync latency: parallel prefetch + delta-first returning boot. */
+    for (const m of [/bootPrefetch/, /firstPagePath/, /bootstrap\?lite=1/,
+      /state\.catalog\.size === 0/])
+      assert(m.test(shared), "boot prefetch/delta missing " + m);
+    return "watchdogs + cleanup + branded 4s loading + boot prefetch present";
   });
 
   await test("diag beacon lands in upload_log", async () => {
@@ -593,6 +603,14 @@ async function main() {
     mirror = createServer(async (req, res) => {
       try {
         const path = new URL(req.url, "http://x").pathname;
+        if (path === "/watchdog-test") {
+          const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
+          const m = worker.match(/const BOOT_WATCHDOG = ([\s\S]*?);\n  html = html/);
+          const script = eval(m[1]);
+          res.writeHead(200, { "Content-Type": "text/html" });
+          return res.end("<!doctype html><html><head><meta charset=utf-8>" + script +
+            "</head><body style='background:#f7f2e7'>app shell</body></html>");
+        }
         if ((path === "/shared.js" || path === "/sw.js") &&
             existsSync(join(API_DIR, path.slice(1)))) {
           res.writeHead(200, { "Content-Type": "text/javascript" });
@@ -619,6 +637,35 @@ async function main() {
     await new Promise(r => mirror.listen(0, "127.0.0.1", r));
     const LOCAL = `http://127.0.0.1:${mirror.address().port}`;
     chrome = await launchChrome();
+    await test("watchdog loading screen: hidden <4s, branded after, screenshot", async () => {
+      const t0 = Date.now();
+      await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test" });
+      await new Promise(r => setTimeout(r, 1500));
+      const early = await chrome.evaluate("!!document.getElementById('arkpile-boot-watchdog')");
+      assert(!early, "watchdog overlay flashed before 4s on normal load");
+      const shown = await chrome.waitFor(
+        "!!document.getElementById('arkpile-boot-watchdog')", 6000);
+      const elapsed = Date.now() - t0;
+      assert(shown && elapsed >= 3800, "watchdog appeared at " + elapsed + "ms");
+      const ui = await chrome.evaluate(`(() => { const d = document.getElementById('arkpile-boot-watchdog');
+        return { text: d.innerText, cls: d.className,
+          stage: document.getElementById('arkpile-boot-stage')?.textContent,
+          reset: !!document.getElementById('arkpile-boot-reset'),
+          mark: !!d.querySelector('svg.mark'), bar: !!d.querySelector('.bar i') }; })()`);
+      assert(/ArkPile/.test(ui.text) && /Preserving what matters/.test(ui.text), "branding missing: " + ui.text);
+      assert(/Opening your pile/.test(ui.stage || ""), "stage text: " + ui.stage);
+      assert(ui.reset && ui.mark && ui.bar, "reset/mark/shimmer missing " + JSON.stringify(ui));
+      await new Promise(r => setTimeout(r, 700)); // fade-in completes
+      const shot = await chrome.page("Page.captureScreenshot", { format: "png" });
+      const shotPath = join(TMP, "watchdog-loading.png");
+      writeFileSync(shotPath, Buffer.from(shot.result.data, "base64"));
+      /* uiReady dismisses it (fade out + remove) */
+      await chrome.evaluate("window.__arkpileUiReady = true");
+      const gone = await chrome.waitFor("!document.getElementById('arkpile-boot-watchdog')", 3000);
+      assert(gone, "watchdog did not dismiss on uiReady");
+      return `hidden at 1.5s, branded screen at ${elapsed}ms, screenshot ${shotPath}, dismisses on ready`;
+    });
+
     await test("browser boot workers.dev (auth overlay, no console errors)", async () => {
       await chrome.navigate(LOCAL + "/");
       const text = await chrome.evaluate("document.body.innerText.slice(0,2000)");
