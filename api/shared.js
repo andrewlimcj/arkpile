@@ -299,10 +299,10 @@
      in upload_log (kind=diag) so a hang is diagnosable without the phone.
      Fire-and-forget, throttled, never blocks or throws. */
   const beaconSeen = new Map();
-  function beacon(stage, detail) {
+  function beacon(stage, detail, force) {
     try {
       const now = Date.now();
-      if (now - (beaconSeen.get(stage) || 0) < 10000) return;
+      if (!force && now - (beaconSeen.get(stage) || 0) < 10000) return;
       beaconSeen.set(stage, now);
       fetch("/api/diag", { method: "POST", credentials: "same-origin", keepalive: true,
         headers: { "Content-Type": "application/json" },
@@ -555,7 +555,7 @@
       // retries with a fresh presign instead of hanging at 0% forever.
       let lastLoaded = 0, lastProgressAt = Date.now();
       const stallTimer = setInterval(() => {
-        if (pageVisible() && Date.now() - lastProgressAt > 25000) {
+        if (pageVisible() && Date.now() - lastProgressAt > 45000) {
           stalled = true;
           beacon("fg-stall", "loaded=" + lastLoaded + "/" + (blob.size || 0));
           try { xhr.abort(); } catch (e) {}
@@ -571,7 +571,8 @@
       };
       xhr.onload = () => (xhr.status >= 200 && xhr.status < 300)
         ? done(resolve)(xhr.getResponseHeader("ETag") || "")
-        : done(reject)(new Error("upload " + xhr.status));
+        : done(reject)(new Error("upload HTTP " + xhr.status + " " +
+            String(xhr.responseText || "").slice(0, 80)));
       xhr.onerror = () => done(reject)(!pageVisible() ? pausedError() : new Error("upload failed"));
       xhr.ontimeout = () => done(reject)(new Error("upload timed out — retrying"));
       xhr.onabort = () => done(reject)(stalled ? new Error("upload stalled — retrying") : pausedError());
@@ -603,7 +604,7 @@
      from an older build (or one still at 0 uploaded on load) is stale:
      abort it and show the honest local-only state instead of
      resurrecting a "0% — you can close ArkPile" claim after refresh. */
-  const BG_APP_VERSION = "2026-12-28-scale1";
+  const BG_APP_VERSION = "2026-12-28-bootfix2";
   const BG_ID_PREFIX = "arkpile-" + BG_APP_VERSION + "-";
   const staleBgIds = new Set();   // ids we aborted as stale: suppress their events
   function bgRegistrationIsStale(id, reg) {
@@ -814,15 +815,19 @@
     try {
       // Parallel token mint with overall timeout: sequential mints for
       // a 15-item batch could hang the queue before any network upload.
-      await Promise.race([
-        Promise.all(jobs.map(async job => {
-          const fname = job.stagingKey.split("/").pop();
-          const tk = await api("/api/upload-token", { method: "POST",
-            body: JSON.stringify({ hash: job.item.hash, name: fname }) });
-          job._bgToken = tk.token || ""; job._bgName = fname;
-        })),
+      const out = await Promise.race([
+        api("/api/upload-token/batch", { method: "POST",
+          body: JSON.stringify({ requests: jobs.map(job => ({
+            hash: job.item.hash, name: job.stagingKey.split("/").pop() })) }) }),
         new Promise((_, rej) => setTimeout(() => rej(new Error("token mint timed out")), 15000)),
       ]);
+      jobs.forEach((job, i) => {
+        const t = (out.tokens || [])[i] || {};
+        job._bgToken = t.token || ""; job._bgName = t.name || job.stagingKey.split("/").pop();
+        if (!job._bgToken) beacon("bg-token-item-fail",
+          String(job.item.name || "") + " " + (t.error || "no token"), true);
+      });
+      if (jobs.some(j => !j._bgToken)) return false; // fg handles the rest honestly
     } catch (e) { beacon("bg-token-fail", friendly(e)); return false; }
     for (const job of jobs) {
       const entry = catalogEntryFor(job.item);
@@ -1225,7 +1230,7 @@
     const report = () => onLoaded(loaded.reduce((a, b) => a + b, 0));
     report();
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(3, parts) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(2, parts) }, async () => {
       while (next < parts) {
         const i = next++;
         if (st.etags[i + 1]) continue;
@@ -1279,8 +1284,8 @@
       // Stale single-flight lock: running >90s with no byte progress
       // while visible means lanes are wedged — abort in-flight XHRs so
       // they retry/fail visibly instead of queueing forever.
-      if (pageVisible() && Date.now() - uploadStartedAt > 90000 &&
-          Date.now() - lastUploadProgressAt > 90000) {
+      if (pageVisible() && Date.now() - uploadStartedAt > 180000 &&
+          Date.now() - lastUploadProgressAt > 180000) {
         beacon("upload-lock-stale", "aborting " + activeUploadXhrs.size + " xhrs");
         for (const xhr of [...activeUploadXhrs]) { try { xhr.abort(); } catch (e) {} }
         resumeUploads();
@@ -1301,10 +1306,87 @@
       if (backfillQueued) { const q = backfillQueued; backfillQueued = null; backfillPreviews(q); }
     }
   }
+
+  /* Incremental SHA-256 (pure JS, chunked): the app hashFile() loads
+     the whole file into memory and falls back to "fallback-name-size"
+     on large videos — invalid for token/presign/item-create, which
+     silently failed whole batches. Repair such hashes by streaming. */
+  const SHA256_K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  async function sha256Streaming(file) {
+    let h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const w = new Uint32Array(64);
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+    let buf = new Uint8Array(0), total = 0;
+    const block = (b, off) => {
+      for (let i = 0; i < 16; i++)
+        w[i] = (b[off+i*4]<<24) | (b[off+i*4+1]<<16) | (b[off+i*4+2]<<8) | b[off+i*4+3];
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(w[i-15],7) ^ rotr(w[i-15],18) ^ (w[i-15]>>>3);
+        const s1 = rotr(w[i-2],17) ^ rotr(w[i-2],19) ^ (w[i-2]>>>10);
+        w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0;
+      }
+      let [a,b2,c,d,e,f,g,hh] = h;
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (hh + S1 + ch + SHA256_K[i] + w[i]) | 0;
+        const S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
+        const maj = (a & b2) ^ (a & c) ^ (b2 & c);
+        const t2 = (S0 + maj) | 0;
+        hh=g; g=f; f=e; e=(d+t1)|0; d=c; c=b2; b2=a; a=(t1+t2)|0;
+      }
+      h = [(h[0]+a)|0,(h[1]+b2)|0,(h[2]+c)|0,(h[3]+d)|0,
+           (h[4]+e)|0,(h[5]+f)|0,(h[6]+g)|0,(h[7]+hh)|0];
+    };
+    const feed = chunk => {
+      total += chunk.length;
+      const merged = new Uint8Array(buf.length + chunk.length);
+      merged.set(buf); merged.set(chunk, buf.length);
+      let off = 0;
+      while (merged.length - off >= 64) { block(merged, off); off += 64; }
+      buf = merged.slice(off);
+    };
+    const CH = 4 * 1024 * 1024;
+    for (let off = 0; off < file.size; off += CH)
+      feed(new Uint8Array(await file.slice(off, Math.min(file.size, off + CH)).arrayBuffer()));
+    const bitLenHi = Math.floor(total / 0x20000000), bitLenLo = (total << 3) >>> 0;
+    const padLen = ((56 - (total + 1) % 64) + 64) % 64;
+    const tail = new Uint8Array(1 + padLen + 8);
+    tail[0] = 0x80;
+    const dv = new DataView(tail.buffer);
+    dv.setUint32(tail.length - 8, bitLenHi >>> 0);
+    dv.setUint32(tail.length - 4, bitLenLo);
+    const savedTotal = total; feed(tail); total = savedTotal;
+    return h.map(x => (x >>> 0).toString(16).padStart(8, "0")).join("");
+  }
+  const HASH_OK = /^[a-f0-9]{64}$/;
+  async function repairHashes(items) {
+    for (const item of items) {
+      if (HASH_OK.test(String(item.hash || "").toLowerCase())) {
+        item.hash = String(item.hash).toLowerCase(); continue;
+      }
+      try {
+        setTask("upload", "Fingerprinting " + (item.name || "large file") + "…");
+        const oldHash = item.hash, newHash = await sha256Streaming(item.file);
+        item.hash = newHash;
+        if (state.catalog && state.catalog.has(oldHash)) {
+          const entry = state.catalog.get(oldHash);
+          state.catalog.delete(oldHash); entry.hash = newHash;
+          state.catalog.set(newHash, entry);
+        }
+        for (const m of [state.previews, state.videos])
+          if (m && m.has && m.has(oldHash)) { m.set(newHash, m.get(oldHash)); m.delete(oldHash); }
+        beacon("hash-repaired", String(item.name || "").slice(0, 60), true);
+      } catch (e) {
+        beacon("hash-repair-fail", String(item.name || "") + " " + friendly(e), true);
+      }
+    }
+  }
   async function uploadBatch() {
     if (bgActiveId && !bgQueuedHashes.size) {
       beacon("bg-lock-stale", bgActiveId); bgActiveId = null; // dead BG lock
     }
+    await repairHashes(state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash)));
     const mine = state.items.filter(x => x.file && x.hash && !knownRemote.has(x.hash) && !bgQueuedHashes.has(x.hash));
     if (!mine.length) { if (!bgActiveId) clearTask("upload"); handleLocalOnly(); return; }
     beacon("upload-check", mine.length + " items");
@@ -1376,11 +1458,18 @@
       eligible.forEach(j => { j.proxy = true; });
       banner("Direct upload unavailable — uploading via ArkPile instead", 5000);
     }
-    if (urls) jobs.forEach((j, i) => { j.stagingUrl = urls[i * 2]; j.previewUrl = urls[i * 2 + 1]; });
+    if (urls) jobs.forEach((j, i) => {
+      j.stagingUrl = urls[i * 2]; j.previewUrl = urls[i * 2 + 1];
+      if (!j.stagingUrl && j.item.file.size <= BG_PROXY_MAX) {
+        j.proxy = true;
+        beacon("fg-presign-item-fail", String(j.item.name || ""), true);
+      }
+    });
     beacon("fg-start", jobs.length + " jobs proxy=" + jobs.filter(j => j.proxy).length);
     const totalBytes = jobs.reduce((a, j) => a + (j.item.file.size || 0), 0) || 1;
     let done = 0, failed = 0, lastBanner = 0, peakPct = 0;
-    const failedNames = [];
+    const failedNames = [], failedHashes = [];
+    const fgStartedAt = Date.now(); let speedBps = 0, lastLoaded = 0, lastSpeedAt = Date.now();
     const progress = () => {
       const now = Date.now();
       if (now - lastBanner < 300 && done < jobs.length) return;
@@ -1388,10 +1477,20 @@
       const loaded = jobs.reduce((a, j) => a + j.loaded, 0);
       peakPct = Math.max(peakPct,
         Math.min(100, Math.round(loaded / totalBytes * 100)));
+      if (now - lastSpeedAt >= 1000 && loaded > lastLoaded) {
+        const inst = (loaded - lastLoaded) / ((now - lastSpeedAt) / 1000);
+        speedBps = speedBps ? speedBps * 0.6 + inst * 0.4 : inst;
+        lastLoaded = loaded; lastSpeedAt = now;
+      }
       if (document.hidden) return;   // paused label already set; no flicker
+      const eta = speedBps > 0 ? Math.ceil((totalBytes - loaded) / speedBps) : 0;
+      const speedTxt = speedBps > 0
+        ? " · " + (speedBps / 1048576).toFixed(1) + " MB/s" +
+          (eta > 5 ? " · ~" + (eta >= 60 ? Math.ceil(eta / 60) + " min" : eta + "s") + " left" : "")
+        : "";
       setStatus("Uploading " + jobs.length + "…", true);
-      setTask("upload", "Uploading " + jobs.length + " item" +
-        (jobs.length === 1 ? "" : "s") + " · " + peakPct + "% — keep ArkPile open", peakPct);
+      setTask("upload", "Uploading " + done + "/" + jobs.length + " done · " +
+        peakPct + "%" + speedTxt + " — keep ArkPile open", peakPct);
     };
     progress();
     let next = 0;
@@ -1430,10 +1529,14 @@
           } catch (e) {
             if (e && e.paused) continue;       // backgrounded: resume, no toast
             if (++attempts >= 4) {
-              failed++; failedNames.push(item.name);
+              failed++; failedNames.push(item.name); failedHashes.push(item.hash);
+              beacon("fg-file-fail", String(item.name || "").slice(0, 50) +
+                " size=" + item.file.size + " err=" + friendly(e), true);
               break;                            // summary toast only, below
             }
-            await sleep(1000 * attempts);       // backoff, then fresh presign
+            beacon("fg-file-retry", String(item.name || "").slice(0, 50) +
+              " attempt=" + attempts + " err=" + friendly(e), true);
+            await sleep(1000 * attempts + Math.random() * 500); // per-file backoff
           }
         }
         progress();
@@ -1442,8 +1545,7 @@
     beacon(failed ? "fg-fail" : "fg-done", "done=" + done + " failed=" + failed);
     setStatus(me.name + " · shared ✓", false);
     try {
-      const remaining = jobs.filter(j => failedNames.includes(j.item.name))
-        .map(j => j.item.hash);
+      const remaining = failedHashes;
       if (remaining.length) localStorage.setItem("arkpile_upload_queue",
         JSON.stringify(remaining));
       else localStorage.removeItem("arkpile_upload_queue");
@@ -1576,30 +1678,61 @@
       PEOPLE.forEach(p => (refs[p] || []).forEach(r => { if (r.id) localIds.add(r.id); }));
       const missing = data.refs.filter(r => !localIds.has(r.id) && PEOPLE.includes(r.person));
       if (missing.length) {
-        setTask("faces", "Learning " + missing.length + " face reference" + (missing.length === 1 ? "" : "s") + " on this device…");
-        banner("Learning " + missing.length + " shared face reference" + (missing.length === 1 ? "" : "s") + " on this device…");
-        const faceapi = await loadFaceLib();
+        const withTimeout = (promise, ms, label) => Promise.race([promise,
+          new Promise((_, rej) => setTimeout(() =>
+            rej(new Error(label + " timed out")), ms))]);
+        beacon("faces-learn-start", missing.length + " refs", true);
+        setTask("faces", "Learning face references 0/" + missing.length + "…", 0);
+        banner("Learning " + missing.length + " shared face references on this device…");
+        let faceapi;
+        try {
+          beacon("faces-model-start", "", true);
+          faceapi = await withTimeout(loadFaceLib(), 90000, "face model load");
+          beacon("faces-model-ready", "", true);
+        } catch (e) {
+          beacon("faces-model-fail", friendly(e), true);
+          throw new Error("face model couldn't load (" + friendly(e) + ")");
+        }
+        let learnedCount = 0;
         for (const r of missing) {
           try {
-            const blob = await (await fetch(r.url)).blob();
-            const img = await createImageBitmap(blob).catch(() => null);
-            let el = img;
-            if (!el) {
-              el = new Image(); el.src = URL.createObjectURL(blob);
-              await el.decode();
+            const blob = await withTimeout(
+              fetch(r.url).then(x => { if (!x.ok) throw new Error("download " + x.status); return x.blob(); }),
+              20000, "reference download");
+            // Canvas decode (not createImageBitmap, which can hang on iOS).
+            const canvas = await withTimeout(imageToCanvas(blob, 512), 15000, "reference decode");
+            const det = await withTimeout(
+              faceapi.detectSingleFace(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.3 }))
+                .withFaceLandmarks().withFaceDescriptor(),
+              30000, "descriptor generation");
+            if (!det) { failed++;
+              beacon("faces-ref-noface", r.person, true); }
+            else {
+              const thumb = await withTimeout(new Promise(res => {
+                const fr = new FileReader(); fr.onload = () => res(fr.result);
+                fr.onerror = () => res(""); fr.readAsDataURL(blob);
+              }), 10000, "thumb read").catch(() => "");
+              refs[r.person].push({ d: Array.from(det.descriptor), name: "", thumb,
+                src: r.src === "learned" ? "learned" : "enrolled", id: r.id, ts: Date.now() });
+              downloaded++;
             }
-            const det = await faceapi.detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.3 }))
-              .withFaceLandmarks().withFaceDescriptor();
-            if (!det) { failed++; continue; }
-            const thumb = await new Promise(res => {
-              const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob);
-            });
-            refs[r.person].push({ d: Array.from(det.descriptor), name: "", thumb,
-              src: r.src === "learned" ? "learned" : "enrolled", id: r.id, ts: Date.now() });
-            downloaded++;
-          } catch (e) { failed++; }
+          } catch (e) {
+            failed++;
+            beacon("faces-ref-fail", r.person + " " + friendly(e), true);
+          }
+          learnedCount++;
+          setTask("faces", "Learning face references " + learnedCount + "/" +
+            missing.length + "…", Math.round(learnedCount / missing.length * 100));
+          // Cards update as each person learns; progress survives a hang.
+          if (downloaded && (learnedCount % 5 === 0 || learnedCount === missing.length)) {
+            saveRefs(refs); renderFaceRefs();
+          }
+          if (learnedCount % 10 === 0)
+            beacon("faces-progress", learnedCount + "/" + missing.length, true);
+          await new Promise(res => setTimeout(res, 0)); // never block UI
         }
         if (downloaded) { saveRefs(refs); renderFaceRefs(); }
+        beacon("faces-learn-done", "learned=" + downloaded + " failed=" + failed, true);
       }
       setStatus(me.name + " · shared ✓", false);
       if (failed) failTask("faces", "Face sync: " + failed + " failed", () => syncRefs());
@@ -1678,7 +1811,10 @@
     installHooks();
     bgReady = initServiceWorker();
     setStatus("Loading shared pile…", true);
-    try { await pull(true); reconcileOrphans(); } catch (e) { banner("Couldn't load shared pile — " + friendly(e), 5000); }
+    window.__arkpileBootStage = "sync";
+    beacon("boot-sync-start", "", true);
+    try { await pull(true); beacon("boot-sync-done", "", true); reconcileOrphans(); }
+    catch (e) { beacon("boot-sync-fail", friendly(e), true); banner("Couldn't load shared pile — " + friendly(e), 5000); }
     clearInterval(pollTimer);
     pollTimer = setInterval(() => { if (!document.hidden) pull(false).catch(() => {}); }, 30000);
     document.addEventListener("visibilitychange", () => {
@@ -1691,6 +1827,8 @@
   }
 
   // boot: who am I?
-  api("/api/me").then(out => { me = out.user; startShared(); })
-    .catch(() => showOverlay());
+  window.__arkpileBootStage = "shared";
+  beacon("boot-shared", "", true);
+  api("/api/me").then(out => { me = out.user; beacon("boot-me", "", true); startShared(); })
+    .catch(e => { beacon("boot-me-fail", friendly(e), true); showOverlay(); });
 })();

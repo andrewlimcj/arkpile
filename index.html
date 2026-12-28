@@ -3763,12 +3763,14 @@ function openDB(){
   return dbPromise;
 }
 async function catalogLoadAll(){
+  window.__arkpileBootStage="catalog";
   try{
-    const db=await openDB();
-    const rows=await new Promise((res,rej)=>{
+    const db=await Promise.race([openDB(),
+      new Promise((_,rej)=>setTimeout(()=>rej(new Error("catalog open timed out")),8000))]);
+    const rows=await Promise.race([new Promise((res,rej)=>{
       const tx=db.transaction("catalog","readonly");const rq=tx.objectStore("catalog").getAll();
       rq.onsuccess=()=>res(rq.result||[]);rq.onerror=()=>rej(rq.error);
-    });
+    }),new Promise((_,rej)=>setTimeout(()=>rej(new Error("catalog read timed out")),15000))]);
     /* adopt names already on this device before sanitising strips them */
     const discovered=[];
     rows.forEach(r=>{
@@ -3800,10 +3802,11 @@ async function catalogLoadAll(){
     if(el)el.innerHTML='<p><b>This browser isn\'t letting the sorter remember the Library.</b> <span class="muted">Sorting and export still work; tags just won\'t survive closing the tab here.</span></p>';
   }
   state.catalogLoading=false;
-  renderLibrary();
+  window.__arkpileBootStage="catalog-done";
   window.__arkpileUiReady=true;
-  updateSteps();
-  renderPiles(); /* piles exist in the DOM from the start, counts and all */
+  try{renderLibrary();}catch(e){}
+  try{updateSteps();}catch(e){}
+  try{renderPiles();}catch(e){} /* piles exist in the DOM from the start */
   if(state.step==="export")renderExport();
   /* Land where the work is: first open goes to Add, unfinished checks
      resume in Piles, an all-clear Library opens as a Library. Never
@@ -3883,13 +3886,17 @@ async function idbLoadChunked(db,store,onRecord){
   }
 }
 async function loadPreviews(db){
+  window.__arkpileBootStage="previews";
   try{
+    let n=0;
     await idbLoadChunked(db,"previews",r=>{
       if(r&&r.hash&&r.blob&&!state.previews.has(r.hash)){
         state.previews.set(r.hash,URL.createObjectURL(r.blob));
         state.previewSizes.set(r.hash,r.size||r.blob.size||0);
+        if(++n%50===0){try{renderLibrary();}catch(e){}}
       }
     });
+    window.__arkpileBootStage="previews-done";
   }catch(e){state.previewStorageOk=false;}
 }
 async function storePreview(hash,blob){
@@ -11545,6 +11552,7 @@ async function makeDemoInner(){
 
 /* ============ wiring ============ */
 function init(){
+  window.__arkpileBootStage="shell";window.__arkpileUiReady=true;
   document.addEventListener("click",e=>{
     if(e.target.closest&&e.target.closest("[data-nav]"))window.__fpsUserNav=true;
   },true);

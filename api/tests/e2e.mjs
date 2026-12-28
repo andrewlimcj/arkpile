@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/ARKPILE_D1_DATABASE_ID/query", JSON.stringify({ sql })],
+    "/d1/database/" + (process.env.ARKPILE_D1_DATABASE_ID || "<your-d1-database-id>") + "/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -456,6 +456,85 @@ async function main() {
     return "diag stage visible server-side";
   });
 
+
+  await test("token mint batch (one bad hash cannot kill batch)", async () => {
+    const good = sha256(Buffer.from(RUN + "tokbatch"));
+    const r = await api("/api/upload-token/batch", { method: "POST",
+      body: JSON.stringify({ requests: [
+        { hash: good, name: "a.jpg" },
+        { hash: "fallback-IMG_1.MP4-123-456", name: "IMG_1.MP4" },
+        { hash: good.toUpperCase(), name: "" }] }) });
+    assert(r.status === 200, JSON.stringify(r.body).slice(0, 200));
+    assert(r.body.tokens[0].token, "valid token missing");
+    assert(r.body.tokens[1].error, "bad hash not isolated");
+    assert(r.body.tokens[2].token, "uppercase hash / empty name not normalised");
+    return "2 tokens + 1 isolated error";
+  });
+
+  await test("fg batch 22 mixed sizes (presign batch + PUT + create)", async () => {
+    const jobs = [];
+    for (let i = 0; i < 22; i++) {
+      const size = [2048, 65536, 512000, 3000000][i % 4];
+      const buf = Buffer.concat([media.jpg, Buffer.from(RUN + "fg22-" + i),
+        Buffer.alloc(Math.max(0, size - media.jpg.length), i)]);
+      const h = sha256(buf), name = `e2e-fg22-${i}.jpg`;
+      testHashes.push(h); testKeys.push(`staging/${h}/${name}`);
+      jobs.push({ h, name, buf });
+    }
+    const pre = await api("/api/presign/batch", { method: "POST",
+      body: JSON.stringify({ requests: jobs.map(j =>
+        ({ method: "PUT", key: `staging/${j.h}/${j.name}` })) }) });
+    assert(pre.status === 200 && pre.body.urls.every(Boolean),
+      "presign batch " + JSON.stringify(pre.body).slice(0, 200));
+    let next = 0, done = 0;
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      while (next < jobs.length) {
+        const i = next++, j = jobs[i];
+        const put = await fetch(pre.body.urls[i], { method: "PUT", body: j.buf,
+          headers: { "Content-Type": "image/jpeg" } });
+        assert(put.ok, `PUT ${i} ${put.status}`);
+        const c = await api("/api/items", { method: "POST", body: JSON.stringify({
+          hash: j.h, entry: entryFor(j.h, j.name),
+          staging_key: `staging/${j.h}/${j.name}` }) });
+        assert(c.status === 200, `create ${i} ` + JSON.stringify(c.body).slice(0, 150));
+        done++;
+      }
+    }));
+    assert(done === 22, "done=" + done);
+    return "22/22 presigned PUT + row, 6 lanes";
+  });
+
+  await test("streaming SHA-256 repair + fg diag code paths", async () => {
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    assert(/sha256Streaming/.test(shared) && /repairHashes/.test(shared),
+      "hash repair missing");
+    assert(/fg-file-fail/.test(shared) && /MB\/s/.test(shared),
+      "per-file diag / speed ETA missing");
+    const m = shared.match(/const SHA256_K[\s\S]*?const HASH_OK/);
+    assert(m, "sha block not found");
+    const fn = new Function(m[0].replace(/const HASH_OK[\s\S]*$/, "") +
+      "; return sha256Streaming;")();
+    const buf = Buffer.concat([media.mp4, Buffer.alloc(5000000, 7)]);
+    const got = await fn(new Blob([buf]));
+    assert(got === sha256(buf), "streaming sha mismatch");
+    return "sha256Streaming matches crypto on 5MB+";
+  });
+
+
+  await test("boot diag + faces learning timeouts (code paths)", async () => {
+    const r = await fetch(BASE + "/api/boot-diag", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stage: "e2e", detail: RUN }) });
+    assert(r.ok, "boot-diag " + r.status);
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    for (const m of [/faces-model-fail/, /faces-progress/, /descriptor generation/,
+      /Learning face references/, /boot-sync-done/])
+      assert(m.test(shared), "missing " + m);
+    const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
+    assert(/boot-diag/.test(worker) && /watchdog/.test(worker), "boot diag missing");
+    return "boot-diag live, faces timeouts/progress present";
+  });
+
   await test("upload stall/lock/beacon code paths", async () => {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     assert(/Stall watchdog: an XHR/.test(shared) && /upload stalled/.test(shared), "xhr stall watchdog missing");
@@ -615,7 +694,13 @@ async function main() {
       assert(!errs.length, "console/page errors during seeded boot: " + errs.join(" | ").slice(0, 300));
       const snag = await chrome.evaluate("/hit a snag|IDBCursor/.test(document.body.innerText)");
       assert(!snag, "error-boundary snag toast visible after seeded boot");
-      return `144-item catalog cold boot uiReady in ${ms}ms, ${tiles} tiles, ${blobImgs} blob previews, 0 errors`;
+      for (let i = 0; i < 2; i++) {
+        const t = Date.now();
+        await chrome.navigate(LOCAL + "/pages");
+        const ok = await chrome.waitFor("!!window.__arkpileUiReady", 15000);
+        assert(ok && Date.now() - t < 10000, "repeat cold boot " + i + " hung");
+      }
+      return `144-item catalog cold boot uiReady in ${ms}ms (+2 repeats), ${tiles} tiles, ${blobImgs} blob previews, 0 errors`;
     });
   } catch (e) {
     record("browser suite launch", false, e.message);

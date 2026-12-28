@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-scale1";
+const APP_VERSION = "2026-12-28-bootfix2";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -463,7 +463,7 @@ async function serveApp(req, env, ctx) {
     "worker-src 'self' blob:",
     "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self' data:",
   ].join("; ");
-  const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();"
+  const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({stage:'shell',detail:location.pathname})}).catch(function(){})}catch(e){}"
     + "function uiReady(){return !!window.__arkpileUiReady;}"
     + "var shown=false;"
     + "var iv=setInterval(function(){"
@@ -684,6 +684,12 @@ export default {
         const rows = await env.DB.prepare("SELECT * FROM upload_log ORDER BY id DESC LIMIT 50").all();
         return json({ log: rows.results || [] });
       }
+      if (path === "/api/boot-diag" && req.method === "POST") {
+        const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
+        if (stage) await logUpload(env, req, "", 0,
+          "boot-" + stage + ": " + String(body.detail || "").slice(0, 100), "diag:boot");
+        return json({ ok: true });
+      }
       /* ----- everything below needs a session ----- */
       const user = await sessionUser(env, req);
       if (!user) return err("unauthorized", 401);
@@ -700,11 +706,24 @@ export default {
         return json({ ok: true });
       }
       if (path === "/api/upload-token" && req.method === "POST") {
-        const hash = String(body.hash || ""), name = String(body.name || "")
-          .replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
-        if (!/^[a-f0-9]{64}$/.test(hash) || !name) return err("bad token request");
+        const hash = String(body.hash || "").toLowerCase(), name = String(body.name || "file")
+          .replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80) || "file";
+        if (!/^[a-f0-9]{64}$/.test(hash)) return err("bad token request: hash");
         const exp = Date.now() + 24 * 3600e3;
         return json({ token: await uploadToken(env, hash, name, exp), expires_at: exp });
+      }
+      if (path === "/api/upload-token/batch" && req.method === "POST") {
+        // Per-item results: one bad hash must never kill a whole batch.
+        const reqs = (Array.isArray(body.requests) ? body.requests : []).slice(0, 300);
+        const exp = Date.now() + 24 * 3600e3;
+        const tokens = await Promise.all(reqs.map(async r => {
+          const hash = String((r && r.hash) || "").toLowerCase();
+          const name = String((r && r.name) || "file")
+            .replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80) || "file";
+          if (!/^[a-f0-9]{64}$/.test(hash)) return { hash, error: "bad hash" };
+          return { hash, name, token: await uploadToken(env, hash, name, exp) };
+        }));
+        return json({ tokens, expires_at: exp });
       }
       if (path === "/api/admin/upload-log" && req.method === "GET") {
         if (!user.is_admin) return err("unauthorized", 401);
@@ -814,15 +833,18 @@ export default {
       if (path === "/api/presign/batch" && req.method === "POST") {
         const reqs = (Array.isArray(body.requests) ? body.requests : []).slice(0, 300);
         const urls = [];
+        const errors = [];
         for (const r of reqs) {
           const method = r && r.method, key = String((r && r.key) || "");
-          if (!["PUT", "GET"].includes(method) || !KEY_RE.test(key) || key.includes(".."))
-            return err("bad presign request");
+          if (!["PUT", "GET"].includes(method) || !KEY_RE.test(key) || key.includes("..")) {
+            urls.push(null); errors.push("bad key: " + key.slice(0, 80)); continue;
+          }
           const want = Math.min(604800, Math.max(3600, Number(body.expires) || 3600));
           urls.push(await presign(env, method, key,
             method === "GET" ? 3600 : (/^(staging|previews)\//.test(key) ? want : 3600)));
+          errors.push(null);
         }
-        return json({ urls });
+        return json({ urls, errors });
       }
       if (path === "/api/presign/multipart" && req.method === "POST") {
         const key = String(body.key || ""), action = String(body.action || "");
