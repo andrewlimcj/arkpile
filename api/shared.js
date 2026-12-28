@@ -35,11 +35,11 @@
     #shared-overlay input{width:100%;box-sizing:border-box;border:1.5px solid #d8c9a3;border-radius:12px;
       padding:13px;font-size:16px;text-align:center;letter-spacing:2px;text-transform:uppercase;margin-top:14px}
     #shared-overlay .err{color:#b5452f;min-height:20px;font-size:13.5px}
-    #shared-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 122px);
+    #shared-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 142px);
       z-index:9000;background:#3d3627;color:#fff8e8;border-radius:12px;padding:10px 16px;
       font:600 13.5px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:92vw;text-align:center}
     #shared-statusbar{position:fixed;left:50%;transform:translateX(-50%);
-      bottom:calc(env(safe-area-inset-bottom,0px) + 78px);z-index:8999;width:min(92vw,520px);
+      bottom:calc(env(safe-area-inset-bottom,0px) + 96px);z-index:8999;width:min(92vw,520px);box-sizing:border-box;
       background:rgba(255,250,238,.96);border:1px solid #e2d5b8;border-radius:999px;
       padding:7px 14px;font:600 12.5px/1.25 system-ui,sans-serif;color:#3d3627;
       box-shadow:0 4px 16px rgba(61,54,39,.16);display:none;align-items:center;gap:10px;
@@ -50,7 +50,9 @@
     #shared-statusbar.failed .fill{background:rgba(181,69,47,.14);width:100%}
     #shared-statusbar .label{position:relative;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     #shared-statusbar button{position:relative;pointer-events:auto;border:0;border-radius:999px;
-      background:#b5452f;color:#fff;font:700 12px system-ui;padding:5px 11px;cursor:pointer}
+      background:#b5452f;color:#fff;font:700 12px system-ui;padding:5px 11px;cursor:pointer;flex:none}
+    #shared-statusbar button.dismiss{background:transparent;color:#6b6250;font-size:15px;
+      line-height:1;padding:6px 7px;margin:-4px -8px -4px -4px}
     .shared-phone-only{position:absolute;left:6px;bottom:6px;z-index:3;background:rgba(61,54,39,.88);
       color:#fff8e8;border-radius:999px;padding:3px 8px;font:700 10.5px system-ui,sans-serif;pointer-events:none}
     .tile-media{position:relative}
@@ -81,16 +83,42 @@
      One slim bar for background shared work (upload, previews, faces,
      sync, recovery). Transient banners keep completion/failure
      summaries; this shows live progress and a tappable retry. */
-  const bgTasks = new Map();  // id -> {label, pct|null, failed, retry, ts}
+  const bgTasks = new Map();  // id -> {label, pct|null, failed, retry, signature, ts}
+  /* Dismissed failure/re-add prompts stay dismissed for this browser
+     session (sessionStorage: survives reload, gone next app open) and
+     reappear if the signature changes (e.g. local-only count moves). */
+  const dismissedTasks = new Map(Object.entries(
+    JSON.parse(sessionStorage.getItem("arkpile_dismissed_tasks") || "{}")));
+  const saveDismissed = () => { try {
+    sessionStorage.setItem("arkpile_dismissed_tasks",
+      JSON.stringify(Object.fromEntries(dismissedTasks)));
+  } catch (e) {} };
+  const taskSignature = t => String(t.signature != null ? t.signature : t.label);
+  const isDismissed = t => t.failed && dismissedTasks.get(t.id) === taskSignature(t);
+  /* The re-add prompt is redundant while a batch is being added or an
+     upload is running — it is already being addressed. */
+  let addBatchProcessing = false;
+  function addFlowBusy() {
+    if (addBatchProcessing || uploading) return true;
+    const proc = $s("#add-processing");
+    return !!(proc && !proc.hidden && proc.offsetParent !== null);
+  }
   function renderStatusBar() {
     let el = $s("#shared-statusbar");
     if (!el) {
       el = document.createElement("div"); el.id = "shared-statusbar";
       el.setAttribute("role", "status"); el.setAttribute("aria-live", "polite");
-      el.innerHTML = '<div class="fill"></div><span class="label"></span>';
+      el.innerHTML = '<div class="fill"></div><span class="label"></span>' +
+        '<button class="action" style="display:none"></button>' +
+        '<button class="dismiss" aria-label="Dismiss" title="Dismiss" style="display:none">\u2715</button>';
       document.body.appendChild(el);
     }
-    const tasks = [...bgTasks.values()].sort((a, b) => b.ts - a.ts);
+    const busy = addFlowBusy();
+    const priority = { upload: 0, previews: 1, faces: 2, recovery: 3, sync: 4, localonly: 5 };
+    const tasks = [...bgTasks.values()]
+      .filter(t => !isDismissed(t) && !(busy && t.id === "localonly"))
+      .sort((a, b) => (a.failed - b.failed) ||
+        ((priority[a.id] ?? 9) - (priority[b.id] ?? 9)) || (a.ts - b.ts));
     const active = tasks.find(t => !t.failed);
     const shown = active || tasks[0];
     if (!shown) { el.className = ""; el.style.display = "none"; return; }
@@ -100,20 +128,38 @@
     el.querySelector(".label").textContent = shown.label + extra;
     el.querySelector(".fill").style.width =
       shown.failed ? "100%" : (shown.pct == null ? "35%" : Math.min(100, shown.pct) + "%");
-    let btn = el.querySelector("button");
+    const btn = el.querySelector("button.action");
     if (shown.failed && shown.retry) {
-      if (!btn) { btn = document.createElement("button"); el.appendChild(btn); }
+      btn.style.display = "";
       btn.textContent = shown.actionLabel || "Retry";
       btn.onclick = () => { const r = shown.retry; clearTask(shown.id); r(); };
-    } else if (btn) btn.remove();
+    } else btn.style.display = "none";
+    const dismiss = el.querySelector("button.dismiss");
+    if (shown.failed) {
+      dismiss.style.display = "";
+      dismiss.onclick = () => {
+        dismissedTasks.set(shown.id, taskSignature(shown));
+        saveDismissed();
+        renderStatusBar();
+      };
+    } else dismiss.style.display = "none";
   }
   function setTask(id, label, pct) {
-    bgTasks.set(id, { id, label, pct: pct == null ? null : pct, failed: false, ts: Date.now() });
+    if (dismissedTasks.delete(id)) saveDismissed();
+    const prev = bgTasks.get(id);
+    // Stable identity + monotonic progress: no flicker between states.
+    const nextPct = pct == null ? null
+      : (prev && !prev.failed && prev.pct != null ? Math.max(prev.pct, pct) : pct);
+    bgTasks.set(id, { id, label, pct: nextPct, failed: false,
+      ts: prev && !prev.failed ? prev.ts : Date.now() });
     renderStatusBar();
   }
-  function clearTask(id) { if (bgTasks.delete(id)) renderStatusBar(); }
-  function failTask(id, label, retry, actionLabel) {
-    bgTasks.set(id, { id, label, pct: 100, failed: true, retry, actionLabel, ts: Date.now() });
+  function clearTask(id) {
+    if (dismissedTasks.delete(id)) saveDismissed();
+    if (bgTasks.delete(id)) renderStatusBar();
+  }
+  function failTask(id, label, retry, actionLabel, signature) {
+    bgTasks.set(id, { id, label, pct: 100, failed: true, retry, actionLabel, signature, ts: Date.now() });
     renderStatusBar();
   }
   function setStatus(text, busy) {
@@ -217,7 +263,7 @@
     }
     failTask("localonly",
       c.localOnly.length + " on this phone only \u2014 re-add to share",
-      openAdd, "Re-add");
+      openAdd, "Re-add", "localonly:" + c.localOnly.length);
   }
   async function api(path, opts) {
     const r = await fetch(path, { credentials: "same-origin", ...opts,
@@ -393,15 +439,40 @@
   }
 
   /* ---------- upload ---------- */
+  /* Backgrounding pauses uploads gracefully: in-flight PUTs abort,
+     lanes wait for visibility, then resume with fresh presigned URLs.
+     A pause is never a failure and never toasts. */
+  const activeUploadXhrs = new Set();
+  let visibleWaiters = [];
+  const pausedError = () => { const e = new Error("paused"); e.paused = true; return e; };
+  function waitUntilVisible() {
+    if (!document.hidden) return Promise.resolve();
+    return new Promise(r => visibleWaiters.push(r));
+  }
+  function pauseInFlightUploads() {
+    if (!uploading) return;
+    for (const xhr of [...activeUploadXhrs]) { try { xhr.abort(); } catch (e) {} }
+    const t = bgTasks.get("upload");
+    if (t && !t.failed) setTask("upload", "Upload paused — resumes when ArkPile is open", t.pct);
+  }
+  function resumeUploads() {
+    const waiters = visibleWaiters; visibleWaiters = [];
+    // Small backoff so a quick app-switch doesn't thrash connections.
+    setTimeout(() => waiters.forEach(r => r()), 600);
+  }
   function putWithProgress(url, blob, onPct) {
     return new Promise((resolve, reject) => {
+      if (document.hidden) { reject(pausedError()); return; }
       const xhr = new XMLHttpRequest();
+      activeUploadXhrs.add(xhr);
+      const done = fn => v => { activeUploadXhrs.delete(xhr); fn(v); };
       xhr.open("PUT", url);
       xhr.upload.onprogress = e => { if (e.lengthComputable) onPct(e.loaded, e.total); };
       xhr.onload = () => (xhr.status >= 200 && xhr.status < 300)
-        ? resolve(xhr.getResponseHeader("ETag") || "")
-        : reject(new Error("upload " + xhr.status));
-      xhr.onerror = () => reject(new Error("upload failed"));
+        ? done(resolve)(xhr.getResponseHeader("ETag") || "")
+        : done(reject)(new Error("upload " + xhr.status));
+      xhr.onerror = () => done(reject)(document.hidden ? pausedError() : new Error("upload failed"));
+      xhr.onabort = () => done(reject)(pausedError());
       xhr.send(blob);
     });
   }
@@ -409,20 +480,148 @@
     const out = await api("/api/presign", { method: "POST", body: JSON.stringify({ method, key }) });
     return out.url;
   }
-  async function presignBatch(requests) {
+  async function presignBatch(requests, expires) {
     const urls = [];
     for (let i = 0; i < requests.length; i += 150) {
       const out = await api("/api/presign/batch", { method: "POST",
-        body: JSON.stringify({ requests: requests.slice(i, i + 150) }) });
+        body: JSON.stringify({ requests: requests.slice(i, i + 150), expires }) });
       urls.push(...out.urls);
     }
     return urls;
+  }
+  /* ---------- Background Fetch (Android Chrome) ----------
+     Originals queue with the OS via presigned PUTs (24h expiry), so
+     closing ArkPile no longer pauses uploads. Single PUT per file:
+     the browser/OS manages continuation; if a background fetch fails,
+     the foreground multipart queue retries on next open. Preview PUT
+     rides along when a preview blob is already ready, else preview
+     backfill attaches it later. Unsupported (iOS etc.): foreground. */
+  let swReg = null, bgReady = null;
+  const bgSupported = () => !!(swReg && swReg.backgroundFetch &&
+    typeof BackgroundFetchManager !== "undefined");
+  function bgIdb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open("arkpile-bg", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("pending", { keyPath: "hash" });
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  const bgTimeout = (promise, ms) => Promise.race([promise,
+    new Promise(r => setTimeout(() => r(null), ms))]);
+  async function bgIdbPut(record) {
+    // Whole operation timed out: a stalled IDB must never block queueing;
+    // reconcile-on-open still creates the catalog row.
+    await bgTimeout((async () => {
+      const db = await bgIdb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("pending", "readwrite");
+        tx.objectStore("pending").put(record);
+        tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+      });
+    })(), 800).catch(() => {});
+  }
+  async function bgIdbAll() {
+    try {
+      const rows = await bgTimeout((async () => {
+        const db = await bgIdb();
+        return await new Promise((resolve, reject) => {
+          const req = db.transaction("pending").objectStore("pending").getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => reject(req.error);
+        });
+      })(), 800);
+      return rows || [];
+    } catch (e) { return []; }
+  }
+  const bgProgress = new Map();   // bgId -> {uploaded, total}
+  function renderBgProgress() {
+    let up = 0, total = 0;
+    for (const v of bgProgress.values()) { up += v.uploaded; total += v.total; }
+    if (!total) return;
+    const pct = Math.min(100, Math.round(up / total * 100));
+    setTask("upload", "Uploading in background · " + pct + "% — you can close ArkPile", pct);
+  }
+  async function trackBgFetch(reg) {
+    if (!reg) return;
+    const update = () => {
+      bgProgress.set(reg.id, { uploaded: reg.uploaded || 0,
+        total: reg.uploadTotal || reg.downloadTotal || 0 });
+      renderBgProgress();
+    };
+    reg.addEventListener("progress", update);
+    update();
+  }
+  async function queueBackgroundUploads(jobs) {
+    // 24h presigns: the OS may take its time on a big video.
+    const urls = await presignBatch(jobs.flatMap(j => [
+      { method: "PUT", key: j.stagingKey }, { method: "PUT", key: j.previewKey }]), 86400);
+    let queued = 0;
+    for (let i = 0; i < jobs.length; i++) {
+      const job = jobs[i], item = job.item;
+      const entry = catalogEntryFor(item);
+      rememberPending(item.hash, job.stagingKey, entry);
+      const requests = [new Request(urls[i * 2], { method: "PUT", body: item.file })];
+      let previewKey = "";
+      const previewBlob = await localPreviewBlob(state.previews.get(item.hash));
+      if (previewBlob) {
+        requests.push(new Request(urls[i * 2 + 1], { method: "PUT", body: previewBlob }));
+        previewKey = job.previewKey;
+      }
+      const bgId = "arkpile-" + item.hash.slice(0, 32);
+      await bgIdbPut({ hash: item.hash, bgId, stagingKey: job.stagingKey,
+        previewKey, entry, state: "queued", ts: Date.now() });
+      const reg = await swReg.backgroundFetch.fetch(bgId, requests, {
+        title: "ArkPile: uploading " + item.name,
+        icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+        downloadTotal: 0,
+      });
+      trackBgFetch(reg);
+      queued++;
+    }
+    return queued;
+  }
+  async function initBackgroundFetch() {
+    if (!("serviceWorker" in navigator)) return;
+    try {
+      swReg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      navigator.serviceWorker.addEventListener("message", e => {
+        const m = e.data || {};
+        if (m.type === "arkpile-bg-success") {
+          bgProgress.delete(m.id);
+          banner("Background upload complete ✓", 4000);
+          pull(false).catch(() => {});
+        } else if (m.type === "arkpile-bg-fail" || m.type === "arkpile-bg-abort") {
+          bgProgress.delete(m.id);
+          failTask("upload", "Background upload paused — tap Retry",
+            () => uploadNewItems().catch(() => {}), "Retry",
+            "bg-fail:" + m.id);
+        }
+      });
+      if (bgSupported()) {
+        // Re-attach progress for fetches still running from last open.
+        const ids = await swReg.backgroundFetch.getIds().catch(() => []);
+        for (const id of ids)
+          trackBgFetch(await swReg.backgroundFetch.get(id).catch(() => null));
+        const pending = await bgIdbAll();
+        if (pending.some(r => r.state === "uploaded-pending-row"))
+          reconcileOrphans();
+        if (!window.matchMedia("(display-mode: standalone)").matches &&
+            !sessionStorage.getItem("arkpile_install_hint")) {
+          sessionStorage.setItem("arkpile_install_hint", "1");
+          banner("Tip: install ArkPile (⋮ → Install) so uploads continue in the background", 7000);
+        }
+      }
+    } catch (e) { swReg = null; /* foreground queue remains */ }
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   async function withRetry(fn, tries = 3) {
     let last;
     for (let i = 0; i < tries; i++) {
-      try { return await fn(); } catch (e) { last = e; await sleep(800 * (i + 1)); }
+      try { return await fn(); } catch (e) {
+        if (e && e.paused) throw e;
+        last = e; await sleep(800 * (i + 1));
+      }
     }
     throw last;
   }
@@ -744,47 +943,84 @@
       if (backfillQueued) { const q = backfillQueued; backfillQueued = null; backfillPreviews(q); }
     }
   }
-  async function uploadMultipart(item, stagingKey, onLoaded) {
-    const partSize = 8 * 1024 * 1024;
-    const parts = Math.ceil(item.file.size / partSize);
-    const mp = action => api("/api/presign/multipart", { method: "POST",
-      body: JSON.stringify({ action, key: stagingKey, upload_id: uploadId }) }).then(o => o.url);
-    let uploadId = "";
-    const createUrl = await api("/api/presign/multipart", { method: "POST",
-      body: JSON.stringify({ action: "create", key: stagingKey }) }).then(o => o.url);
-    const createRes = await fetch(createUrl, { method: "POST" });
-    if (!createRes.ok) throw new Error("multipart start " + createRes.status);
-    const m = (await createRes.text()).match(/<UploadId>([^<]+)<\/UploadId>/);
-    if (!m) throw new Error("multipart start: no upload id");
-    uploadId = m[1];
+  /* Resumable multipart: upload id + completed part ETags persist in
+     localStorage, so backgrounding/reload loses at most the in-flight
+     part. Presigned part URLs are refreshed on every attempt. */
+  const mpStateKey = hash => "arkpile_mp_" + hash;
+  function loadMpState(hash) {
+    try { return JSON.parse(localStorage.getItem(mpStateKey(hash)) || "null"); }
+    catch (e) { return null; }
+  }
+  function saveMpState(hash, st) {
     try {
-      const partUrls = await Promise.all(Array.from({ length: parts }, (_, i) =>
-        api("/api/presign/multipart", { method: "POST", body: JSON.stringify({
-          action: "part", key: stagingKey, upload_id: uploadId, part_number: i + 1 }) })
-          .then(o => o.url)));
-      const etags = new Array(parts);
-      const loaded = new Array(parts).fill(0);
-      let next = 0;
-      await Promise.all(Array.from({ length: Math.min(4, parts) }, async () => {
-        while (next < parts) {
-          const i = next++;
-          const slice = item.file.slice(i * partSize, Math.min(item.file.size, (i + 1) * partSize));
-          etags[i] = await withRetry(() => putWithProgress(partUrls[i], slice,
-            (l) => { loaded[i] = l; onLoaded(loaded.reduce((a, b) => a + b, 0)); }), 2);
-          loaded[i] = slice.size; onLoaded(loaded.reduce((a, b) => a + b, 0));
-        }
-      }));
-      const xml = "<CompleteMultipartUpload>" + etags.map((e, i) =>
-        `<Part><PartNumber>${i + 1}</PartNumber><ETag>${e}</ETag></Part>`).join("") +
-        "</CompleteMultipartUpload>";
-      const completeRes = await fetch(await mp("complete"),
-        { method: "POST", body: xml, headers: { "Content-Type": "application/xml" } });
-      const text = await completeRes.text();
-      if (!completeRes.ok || /<Error>/.test(text)) throw new Error("multipart complete failed");
-    } catch (e) {
-      fetch(await mp("abort").catch(() => ""), { method: "DELETE" }).catch(() => {});
-      throw e;
+      if (st) localStorage.setItem(mpStateKey(hash), JSON.stringify(st));
+      else localStorage.removeItem(mpStateKey(hash));
+    } catch (e) {}
+  }
+  async function uploadMultipart(item, stagingKey, onLoaded) {
+    const partSize = 5 * 1024 * 1024;
+    const parts = Math.ceil(item.file.size / partSize);
+    let st = loadMpState(item.hash);
+    if (!st || st.stagingKey !== stagingKey || st.size !== item.file.size ||
+        st.partSize !== partSize || !st.uploadId)
+      st = { stagingKey, size: item.file.size, partSize, uploadId: "", etags: {} };
+    const mpUrl = (action, extra) => api("/api/presign/multipart", { method: "POST",
+      body: JSON.stringify({ action, key: stagingKey, upload_id: st.uploadId, ...extra }) })
+      .then(o => o.url);
+    if (!st.uploadId) {
+      await waitUntilVisible();
+      const createRes = await fetch(await mpUrl("create"), { method: "POST" });
+      if (!createRes.ok) throw new Error("multipart start " + createRes.status);
+      const m = (await createRes.text()).match(/<UploadId>([^<]+)<\/UploadId>/);
+      if (!m) throw new Error("multipart start: no upload id");
+      st.uploadId = m[1]; saveMpState(item.hash, st);
     }
+    const loaded = new Array(parts).fill(0);
+    for (let i = 0; i < parts; i++)
+      if (st.etags[i + 1]) loaded[i] =
+        Math.min(partSize, item.file.size - i * partSize);
+    const report = () => onLoaded(loaded.reduce((a, b) => a + b, 0));
+    report();
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, parts) }, async () => {
+      while (next < parts) {
+        const i = next++;
+        if (st.etags[i + 1]) continue;
+        const slice = item.file.slice(i * partSize,
+          Math.min(item.file.size, (i + 1) * partSize));
+        let attempts = 0;
+        for (;;) {
+          await waitUntilVisible();
+          try {
+            const url = await mpUrl("part", { part_number: i + 1 }); // fresh presign
+            st.etags[i + 1] = await putWithProgress(url, slice,
+              l => { loaded[i] = Math.max(loaded[i], l); report(); });
+            break;
+          } catch (e) {
+            if (e && e.paused) continue;              // resume on visible
+            if (++attempts >= 4) throw e;
+            await sleep(1000 * attempts);             // backoff
+          }
+        }
+        loaded[i] = slice.size; report();
+        saveMpState(item.hash, st);                   // part is durable now
+      }
+    }));
+    await waitUntilVisible();
+    const xml = "<CompleteMultipartUpload>" +
+      Array.from({ length: parts }, (_, i) =>
+        `<Part><PartNumber>${i + 1}</PartNumber><ETag>${st.etags[i + 1]}</ETag></Part>`).join("") +
+      "</CompleteMultipartUpload>";
+    const completeRes = await fetch(await mpUrl("complete"),
+      { method: "POST", body: xml, headers: { "Content-Type": "application/xml" } });
+    const text = await completeRes.text();
+    if (!completeRes.ok || /<Error>/.test(text)) {
+      // Stale upload id (expired/aborted server-side): forget and let
+      // the caller retry the whole file once with a fresh upload.
+      saveMpState(item.hash, null);
+      throw new Error("multipart complete failed");
+    }
+    saveMpState(item.hash, null);
   }
   function uploadConcurrency() {
     const c = navigator.connection || {};
@@ -796,11 +1032,11 @@
   let uploading = false, uploadAgain = false;
   async function uploadNewItems() {
     if (uploading) { uploadAgain = true; return; }
-    uploading = true;
+    uploading = true; renderStatusBar();
     try {
       do { uploadAgain = false; await uploadBatch(); } while (uploadAgain);
     } finally {
-      uploading = false;
+      uploading = false; renderStatusBar();
       if (backfillQueued) { const q = backfillQueued; backfillQueued = null; backfillPreviews(q); }
     }
   }
@@ -835,11 +1071,24 @@
       pull(false).catch(() => {});
       return;
     }
+    try { localStorage.setItem("arkpile_upload_queue",
+      JSON.stringify(todo.map(x => x.hash))); } catch (e) {}
     const jobs = todo.map(item => {
       const safeName = item.name.replace(/[^\w.\-]+/g, "_").slice(-80);
       return { item, stagingKey: "staging/" + item.hash + "/" + safeName,
         previewKey: "previews/" + item.hash + ".jpg", loaded: 0 };
     });
+    if (bgReady) await Promise.race([bgReady, sleep(1500)]);
+    if (bgSupported()) {
+      try {
+        const queued = await queueBackgroundUploads(jobs);
+        setTask("upload", "Uploading " + queued + " item" + (queued === 1 ? "" : "s") +
+          " in background — you can close ArkPile", 0);
+        banner("Uploading in background — you can close ArkPile ✓", 5000);
+        decorateSyncUI();
+        return;
+      } catch (e) { /* fall through to foreground queue */ }
+    }
     let urls;
     try {
       urls = await presignBatch(jobs.flatMap(j => [
@@ -852,15 +1101,19 @@
     }
     jobs.forEach((j, i) => { j.stagingUrl = urls[i * 2]; j.previewUrl = urls[i * 2 + 1]; });
     const totalBytes = jobs.reduce((a, j) => a + (j.item.file.size || 0), 0) || 1;
-    let done = 0, failed = 0, lastBanner = 0;
+    let done = 0, failed = 0, lastBanner = 0, peakPct = 0;
+    const failedNames = [];
     const progress = () => {
       const now = Date.now();
       if (now - lastBanner < 300 && done < jobs.length) return;
       lastBanner = now;
       const loaded = jobs.reduce((a, j) => a + j.loaded, 0);
-      const pct = Math.min(100, Math.round(loaded / totalBytes * 100));
-      setStatus("Uploading " + done + "/" + jobs.length + "…", true);
-      setTask("upload", "Uploading " + done + " of " + jobs.length + " · " + pct + "%", pct);
+      peakPct = Math.max(peakPct,
+        Math.min(100, Math.round(loaded / totalBytes * 100)));
+      if (document.hidden) return;   // paused label already set; no flicker
+      setStatus("Uploading " + jobs.length + "…", true);
+      setTask("upload", "Uploading " + jobs.length + " item" +
+        (jobs.length === 1 ? "" : "s") + " · " + peakPct + "% — keep ArkPile open", peakPct);
     };
     progress();
     let next = 0;
@@ -868,34 +1121,58 @@
       while (next < jobs.length) {
         const job = jobs[next++];
         const { item } = job;
-        try {
-          const entry = catalogEntryFor(item);
-          rememberPending(item.hash, job.stagingKey, entry);
-          if (item.file.size > 25 * 1024 * 1024)
-            await uploadMultipart(item, job.stagingKey, l => { job.loaded = l; progress(); });
-          else
-            await withRetry(() => putWithProgress(job.stagingUrl, item.file,
-              l => { job.loaded = l; progress(); }), 2);
-          job.loaded = item.file.size;
-          // Row first, preview after — no orphan originals.
-          await createItem(item.hash, entry, job.stagingKey);
-          attachPreview(item, job.previewUrl);
-          done++;
-        } catch (e) {
-          failed++;
-          banner("Couldn't upload " + item.name + " — " + friendly(e) +
-            " It stays on this device; re-add to retry.", 6000);
+        const entry = catalogEntryFor(item);
+        rememberPending(item.hash, job.stagingKey, entry);
+        let attempts = 0;
+        for (;;) {
+          await waitUntilVisible();
+          try {
+            if (item.file.size > 10 * 1024 * 1024)
+              await uploadMultipart(item, job.stagingKey,
+                l => { job.loaded = Math.max(job.loaded, l); progress(); });
+            else {
+              // Fresh presign every attempt (URLs may expire while paused).
+              const url = attempts === 0 ? job.stagingUrl
+                : await presign("PUT", job.stagingKey);
+              await putWithProgress(url, item.file,
+                l => { job.loaded = Math.max(job.loaded, l); progress(); });
+            }
+            job.loaded = item.file.size;
+            // Row first, preview after — no orphan originals.
+            await createItem(item.hash, entry, job.stagingKey);
+            attachPreview(item, job.previewUrl);
+            done++;
+            break;
+          } catch (e) {
+            if (e && e.paused) continue;       // backgrounded: resume, no toast
+            if (++attempts >= 4) {
+              failed++; failedNames.push(item.name);
+              break;                            // summary toast only, below
+            }
+            await sleep(1000 * attempts);       // backoff, then fresh presign
+          }
         }
         progress();
       }
     }));
     setStatus(me.name + " · shared ✓", false);
-    if (failed) failTask("upload", "Upload: " + done + " done, " + failed + " failed — re-add to retry",
-      () => uploadNewItems().catch(() => {}));
+    try {
+      const remaining = jobs.filter(j => failedNames.includes(j.item.name))
+        .map(j => j.item.hash);
+      if (remaining.length) localStorage.setItem("arkpile_upload_queue",
+        JSON.stringify(remaining));
+      else localStorage.removeItem("arkpile_upload_queue");
+    } catch (e) {}
+    if (failed) failTask("upload",
+      failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload — retrying when you tap Retry",
+      () => uploadNewItems().catch(() => {}), "Retry",
+      "upload-failed:" + failedNames.slice().sort().join(","));
     else clearTask("upload");
+    // Exactly one summary toast per batch, never per-file spam.
     banner(failed
-      ? "Shared pile updated ✓ — " + failed + " didn't upload, re-add to retry"
-      : "Shared pile updated ✓ (" + (done + recovered) + ")", 4000);
+      ? failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload — " +
+        "they stay on this phone; tap Retry in the status bar"
+      : "Shared pile updated ✓ (" + (done + recovered) + ")", failed ? 8000 : 4000);
     decorateSyncUI();
     pull(false).catch(() => {});
   }
@@ -1067,9 +1344,12 @@
     };
     const origAddFiles = addFiles;
     addFiles = async function (fileList, sourceLabel) {
-      const r = await origAddFiles(fileList, sourceLabel);
-      uploadNewItems().catch(() => {});
-      return r;
+      addBatchProcessing = true; renderStatusBar();
+      try {
+        const r = await origAddFiles(fileList, sourceLabel);
+        uploadNewItems().catch(() => {});
+        return r;
+      } finally { addBatchProcessing = false; renderStatusBar(); }
     };
     const origSetPeople = setPeople;
     setPeople = function (names) {
@@ -1109,12 +1389,14 @@
   async function startShared() {
     showBar();
     installHooks();
+    bgReady = initBackgroundFetch();
     setStatus("Loading shared pile…", true);
     try { await pull(true); reconcileOrphans(); } catch (e) { banner("Couldn't load shared pile — " + friendly(e), 5000); }
     clearInterval(pollTimer);
     pollTimer = setInterval(() => { if (!document.hidden) pull(false).catch(() => {}); }, 30000);
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) pull(false).catch(() => {});
+      if (document.hidden) pauseInFlightUploads();
+      else { resumeUploads(); pull(false).catch(() => {}); }
     });
   }
 

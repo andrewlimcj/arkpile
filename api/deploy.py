@@ -8,10 +8,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 import json as _j
 _w=open("/home/hatch/workspace/arkpile-api/worker.js").read()
 _s=open("/home/hatch/workspace/arkpile-api/shared.js").read()
+_sw=open("/home/hatch/workspace/arkpile-api/sw.js").read()
 import base64 as _b64
 def _icon(name):
     return _j.dumps(_b64.b64encode(open(f"/home/hatch/workspace/ts-spaces/family-photo-sorter/assets/{name}","rb").read()).decode())
-code=(_w.replace("__SHARED_JS__",_j.dumps(_s))
+code=(_w.replace("__SHARED_JS__",_j.dumps(_s)).replace("__SW_JS__",_j.dumps(_sw))
         .replace("__ICON_192_B64__",_icon("icon-192.png"))
         .replace("__ICON_512_B64__",_icon("icon-512.png"))
         .replace("__APPLE_ICON_B64__",_icon("apple-touch-icon.png"))).encode()

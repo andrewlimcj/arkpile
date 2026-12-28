@@ -2436,6 +2436,21 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
 #viewer-sync-state{margin-top:2px;color:var(--muted);font-size:12.5px;font-weight:600}
 #viewer-sync-state:empty{display:none}
 .spot .video-placeholder,.spot-card .video-placeholder{position:absolute;inset:0}
+
+/* Google-Photos-style justified rows: equal-height rows, width
+   proportional to aspect (clamped), crop-to-fill, no letterbox gaps.
+   Aspect reserved from catalog metadata so preview load cannot shift
+   layout; focal point from stored face boxes keeps people in frame. */
+.lib-grid{display:flex!important;flex-wrap:wrap;gap:2px;padding:0;--jr-h:118px}
+@media(min-width:700px){.lib-grid{--jr-h:190px}}
+.lib-grid::after{content:"";flex:999 1 0}
+.lib-grid .tile{height:var(--jr-h);flex:var(--jr-aspect,1.333) 1 calc(var(--jr-aspect,1.333)*var(--jr-h));
+  min-width:0;max-width:100%}
+.lib-grid .tile.w2,.lib-grid .tile.h2{grid-column:auto;grid-row:auto}
+.lib-grid .tile-media{position:absolute;inset:0;aspect-ratio:auto}
+.lib-grid .tile-media img{width:100%;height:100%;object-fit:cover;
+  object-position:var(--jr-focal,50% 50%)}
+@media(prefers-reduced-motion:reduce){.lib-grid .tile-media img{transition:none;animation:none}}
 </style>
 
 </head>
@@ -3977,6 +3992,7 @@ async function makePreviewBlob(item){
     return dataURLToBlob(item.keyframeThumb);
   if(item.isVideo)return videoPosterBlob(item);
   const canvas=await imageToCanvas(item.file,800); /* HEIC decodes on-device where the browser can't */
+  if(canvas.height)item.aspect=canvas.width/canvas.height;
   return await new Promise(res=>canvas.toBlob(res,"image/jpeg",0.82));
 }
 /* Try several seek times and take the first frame that is not near-black.
@@ -4315,7 +4331,7 @@ function catalogEntryFor(item){
     burstGroup:item.burstGroup||"",
     burstReviewed:(item.burstReviewed===true||item.burstReviewed===false)?item.burstReviewed:null,
     fav:!!item.fav,del:!!item.del,keeper:item.keeper||0,notes:item.notes||"",
-    size:item.size,type:item.type,
+    size:item.size,type:item.type,aspect:(item.aspect>0&&isFinite(item.aspect))?Math.round(item.aspect*1000)/1000:null,
     duration:(item.duration!=null&&isFinite(item.duration))?item.duration:null,
     posterTime:(item.posterTime!=null&&isFinite(item.posterTime))?item.posterTime:null,
     updated:new Date().toISOString()};
@@ -4330,7 +4346,8 @@ function parseExifFromBuffer(buf){
   const exifAt=findSeq([0x45,0x78,0x69,0x66,0,0]); /* "Exif\0\0" */
   if(exifAt>=0)tiff=exifAt+6;
   if(tiff<0){const ii=findSeq([0x49,0x49,0x2A,0]);const mm=findSeq([0x4D,0x4D,0,0x2A]);
-    tiff=ii>=0&&mm>=0?Math.min(ii,mm):Math.max(ii,mm);}
+    tiff=ii>=0&&mm>=0?Math.min(ii,mm):Math.max(    aspect:(Number(r.aspect)>0&&isFinite(Number(r.aspect)))?Math.min(4,Math.max(0.25,Number(r.aspect))):null,
+ii,mm);}
   if(tiff<0||tiff+8>bytes.length)return null;
   const dv=new DataView(buf);
   const le=bytes[tiff]===0x49;
@@ -12054,13 +12071,43 @@ function agesAtDate(d){
   if(!d)return "";
   return CHILDREN.map(c=>{const m=ageMonthsAt(c,d);return m==null?"":ageLabel(c,m);}).filter(Boolean).join(" · ");
 }
+function justifiedTile(tile){
+  const hash=tile.dataset&&tile.dataset.libOpen;
+  const row=hash?state.catalog.get(hash):null;
+  const img=tile.querySelector(".tile-media img");
+  let aspect=row&&row.aspect>0?row.aspect:null;
+  if(!aspect&&img&&img.naturalWidth>0&&img.naturalHeight>0)
+    aspect=img.naturalWidth/img.naturalHeight;
+  if(!aspect)aspect=isVideoRow(row||{})?16/9:4/3;
+  aspect=Math.min(2.2,Math.max(0.5,aspect));
+  tile.style.setProperty("--jr-aspect",aspect.toFixed(3));
+  // Face-aware focal point: centroid of stored face boxes (fractions).
+  const boxes=row?cleanFaceBoxes(row.faceBoxes):[];
+  if(boxes.length){
+    let fx=0,fy=0;
+    boxes.forEach(b=>{fx+=b.x+b.w/2;fy+=b.y+b.h/2;});
+    fx=Math.min(85,Math.max(15,fx/boxes.length*100));
+    fy=Math.min(85,Math.max(15,fy/boxes.length*100));
+    tile.style.setProperty("--jr-focal",fx.toFixed(1)+"% "+fy.toFixed(1)+"%");
+  }
+  if(img&&!(row&&row.aspect>0)&&!img.dataset.jrBound){
+    img.dataset.jrBound="1";
+    img.addEventListener("load",()=>{
+      if(img.naturalWidth>0&&img.naturalHeight>0){
+        const a=img.naturalWidth/img.naturalHeight;
+        if(row&&!row.aspect){row.aspect=Math.round(a*1000)/1000;
+          try{catalogPut(row);}catch(e){}}
+        justifiedTile(tile);
+      }
+    },{once:true});
+  }
+}
 function annotateMosaic(root,hideAges){
   if(!root)return;
   root.querySelectorAll(".lib-grid").forEach(grid=>{
-    Array.from(grid.children).forEach((child,i)=>{
-      const span=SPANS[i%SPANS.length];
+    Array.from(grid.children).forEach(child=>{
       child.classList.remove("w2","h2");
-      if(span)span.split(" ").forEach(c=>child.classList.add(c));
+      if(child.dataset&&child.dataset.libOpen)justifiedTile(child);
     });
   });
   root.querySelectorAll(".month-heading").forEach(h=>{

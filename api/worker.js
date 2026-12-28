@@ -11,6 +11,7 @@ const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
+const SW_JS = __SW_JS__;
 const ICON_192_B64 = __ICON_192_B64__;
 const ICON_512_B64 = __ICON_512_B64__;
 const APPLE_ICON_B64 = __APPLE_ICON_B64__;
@@ -394,6 +395,9 @@ export default {
           "Content-Type": "application/javascript; charset=utf-8",
           "Cache-Control": "public, max-age=86400" } });
       }
+      if (path === "/sw.js") return new Response(SW_JS,
+        { headers: { "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store", "Service-Worker-Allowed": "/" } });
       if (path === "/shared.js") return new Response(SHARED_JS,
         { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" } });
       if (path === "/health") {
@@ -578,7 +582,10 @@ export default {
         const method = body.method, key = String(body.key || "");
         if (!["PUT", "GET"].includes(method) || !KEY_RE.test(key) || key.includes(".."))
           return err("bad presign request");
-        return json({ url: await presign(env, method, key, method === "GET" ? 3600 : 900) });
+        const want = Math.min(604800, Math.max(900, Number(body.expires) || 900));
+        const expires = method === "GET" ? 3600
+          : (/^(staging|previews)\//.test(key) ? want : 900);
+        return json({ url: await presign(env, method, key, expires) });
       }
       if (path === "/api/presign/batch" && req.method === "POST") {
         const reqs = (Array.isArray(body.requests) ? body.requests : []).slice(0, 300);
@@ -587,7 +594,9 @@ export default {
           const method = r && r.method, key = String((r && r.key) || "");
           if (!["PUT", "GET"].includes(method) || !KEY_RE.test(key) || key.includes(".."))
             return err("bad presign request");
-          urls.push(await presign(env, method, key, method === "GET" ? 3600 : 3600));
+          const want = Math.min(604800, Math.max(3600, Number(body.expires) || 3600));
+          urls.push(await presign(env, method, key,
+            method === "GET" ? 3600 : (/^(staging|previews)\//.test(key) ? want : 3600)));
         }
         return json({ urls });
       }
