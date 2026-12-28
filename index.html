@@ -2574,6 +2574,16 @@ body{padding-bottom:170px}
 details{background:var(--surface);border:1px solid var(--line);border-radius:var(--r16)}
 summary{min-height:48px;display:flex;align-items:center;padding:0 16px;font-weight:700}
 input,select{min-height:48px;border-radius:var(--r12)}
+
+/* UI-L desktop */
+@media(min-width:1024px){
+.wrap{max-width:1180px;margin-left:104px}
+.bottom-nav{left:18px;top:50%;bottom:auto;transform:translateY(-50%);width:76px;flex-direction:column;border-radius:var(--r24);padding:10px 6px}
+.nav-pill{display:none}
+.nav-btn[aria-current="page"]{background:var(--surface2)}
+:root{--jr-h:190px}
+.piles{grid-template-columns:repeat(3,1fr)}
+}
 </style>
 
 </head>
@@ -9700,7 +9710,8 @@ function renderMemoriesShelf(){
   }));
 }
 let sigAgeCards="";
-function renderAgeCards(rows){
+function renderAgeCards(rows){return renderAgeRow(rows);}
+function renderAgeCardsLegacy(rows){
   const wrap=$("#age-cards");
   if(!wrap)return;
   if(state.catalogLoading&&!rows.length){
