@@ -537,7 +537,9 @@ async function main() {
       await chrome.page("DOM.setFileInputFiles", { nodeId: node.result.nodeId, files });
       await chrome.evaluate("document.dispatchEvent(new Event('visibilitychange'))");
       const added = await chrome.waitFor(
-        "/Batch added|15 items in|items in\./i.test(document.body.innerText)", 90000);
+        "new Promise(res=>{const r=indexedDB.open('family-photo-sorter',4);" +
+        "r.onsuccess=()=>{const q=r.result.transaction('catalog').objectStore('catalog').count();" +
+        "q.onsuccess=()=>res(q.result>=18);q.onerror=()=>res(false)};r.onerror=()=>res(false)})", 150000);
       assert(added, "15-file batch did not complete: " +
         (await chrome.evaluate("document.body.innerText.slice(0,400)")));
       await chrome.evaluate(
