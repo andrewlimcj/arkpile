@@ -466,12 +466,33 @@
     bar.id = "shared-bar";
     bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${syncCountLabel()}</span>
       <span id="sh-version" style="opacity:.65;font-size:11px"></span>
-      <button id="sh-refs" title="Sync face reference photos">Faces</button>
+      <button id="sh-activity" class="ghost">Activity</button><button id="sh-refs" title="Sync face reference photos">Faces</button>
       ${me.is_admin ? '<button id="sh-invite-btn" class="ghost">Invite</button>' : ""}
       <button id="sh-out" class="ghost">Sign out</button>`;
     document.body.appendChild(bar);
     bar.onclick = e => { if (e.target === bar || e.target.id === "shared-status" || e.target.id === "shared-dot") bar.classList.toggle("open"); };
     bar.querySelector("#sh-refs").onclick = syncRefs;
+    bar.querySelector("#sh-activity").onclick = async () => {
+      let panel = $s("#sh-activity-panel");
+      if (!panel) { panel = document.createElement("div"); panel.id = "sh-activity-panel";
+        panel.setAttribute("role","dialog"); panel.setAttribute("aria-label","Activity and sync");
+        panel.style.cssText = "position:fixed;left:12px;right:12px;top:64px;z-index:9001;background:#fffdf7;color:#2b2620;border:1px solid #e2d5b8;border-radius:16px;padding:16px;box-shadow:0 12px 32px rgba(61,54,39,.22);max-height:60vh;overflow:auto;overscroll-behavior:contain;font:14px system-ui";
+        document.body.appendChild(panel); }
+      panel.style.display = "block";
+      panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Loading…</p>";
+      try {
+        const out = await api("/api/bootstrap?lite=1");
+        const rows = (out.activity || []).slice(0, 30).map(a =>
+          "<div style=\"padding:8px 0;border-top:1px solid #eee3cb\">" +
+          (a.actor || "Someone") + " · " + (a.action || "") +
+          "<div style=\"opacity:.65;font-size:12px\">" + (a.created_at || "") + "</div></div>").join("");
+        panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p>" +
+          (rows || "<p>No activity yet.</p>") +
+          '<button id="sh-activity-close" style="margin-top:12px;border:0;border-radius:999px;background:#a34a28;color:#fff;padding:10px 18px;font-weight:700">Close</button>';
+      } catch (e) { panel.innerHTML = "<strong>Activity</strong><p>Couldn't load activity.</p>"; }
+      const c = panel.querySelector("#sh-activity-close");
+      if (c) c.onclick = () => { panel.style.display = "none"; };
+    };
     const vEl = bar.querySelector("#sh-version");
     if (vEl) vEl.textContent = window.__arkpileVersion || "";
     fetch("/health", { cache: "no-store" }).then(r => r.json()).then(h => {
