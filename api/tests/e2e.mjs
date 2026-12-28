@@ -953,7 +953,7 @@ async function main() {
             faceBoxes:[],faceResults:[{box:{x:.38,y:.08,w:.24,h:.16},label:i?"Kid":"too-close",between:["Kid","Tot"]}],
             fav:false,del:false,keeper:0,notes:"",url:""};});
         state.queueIds=state.items.map(x=>x.id);state.idx=0;state.queueLabel="Faces to check";
-        state.step="tag";document.querySelector('[data-nav="sort"]').click();renderTag();
+        document.querySelector('[data-nav="sort"]').click();gotoStep("tag");
         document.querySelector('#panel-tag').scrollIntoView();
       })()`);
       await new Promise(r => setTimeout(r, 1600));
@@ -961,7 +961,7 @@ async function main() {
         label=document.querySelector('.face-tag-label'), prev=document.querySelector('#preview'),
         head=document.querySelector('#panel-tag .flow-head');
         const lr=label?.getBoundingClientRect(), pr=prev.getBoundingClientRect(), hr=head.getBoundingClientRect();
-        return {bar:bar?bar.innerText.replace(/\n/g," | "):"",barVisible:!!bar&&bar.getBoundingClientRect().height>40,
+        return {bar:bar?bar.innerText.split(String.fromCharCode(10)).join(' | '):"",barVisible:!!bar&&bar.getBoundingClientRect().height>40,
           label:label?label.textContent:"",labelTop:Math.round(lr?.top||0),prevTop:Math.round(pr.top),
           headBottom:Math.round(hr.bottom),labelInside:!!lr&&lr.top>=pr.top-1&&lr.bottom<=pr.bottom+1}; })()`);
       assert(m.barVisible && /Reject/.test(m.bar) && /Confirm all auto-tags \(2\)/.test(m.bar) && /Keep/.test(m.bar),
