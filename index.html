@@ -1643,6 +1643,8 @@ textarea{min-height:72px;resize:vertical}
   display:grid;place-items:center;font-size:16px;flex:0 0 auto}
 .ref-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .ref-thumb.learned{border-color:var(--gold)}
+.ref-thumb.no-thumb{border-style:dashed;color:var(--muted);font-weight:800}
+.ref-device-only{color:var(--terra);font-weight:700}
 .ref-box .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .ref-box .row .btn{width:100%}
 .ref-box .row .btn:first-child{grid-column:1/-1}
@@ -3753,6 +3755,9 @@ async function catalogLoadAll(){
     rows.forEach(r=>{const clean=sanitizeCatalogEntry(r);if(clean)state.catalog.set(clean.hash,clean);});
     await loadMemoriesAndSettings(db);
     await loadPreviews(db);
+    /* Recover crops for thumb-less references where the source photo is
+       still here; the rest stay visibly device-only on their card. */
+    regenerateMissingRefThumbs().catch(()=>{});
     await loadVideos(db);
   }catch(e){
     state.catalogWarned=true;
@@ -5117,7 +5122,8 @@ function applyFaceLearning(face,choice,wantLearn,meta,undoEntry){
   if(res.learned){
     face.learnedId=res.id;face.learnedPerson=choice;
     if(undoEntry){undoEntry.learnedPerson=choice;undoEntry.learnedId=res.id;}
-    if(meta.source)updateRefThumb(choice,res.id,meta.source,face.box);
+    /* crop now (async, retried, marked if it fails) or mark device-only */
+    updateRefThumb(choice,res.id,meta.source,face.box);
   }
   return summary;
 }
@@ -6074,8 +6080,9 @@ function normalizeRefs(raw){
     if(!out[person])out[person]=[];
     const arr=raw&&Array.isArray(raw[person])?raw[person]:[];
     arr.forEach(r=>{
-      if(Array.isArray(r)&&r.length)out[person].push({d:r,name:"",thumb:"",src:"enrolled",id:"",ts:0});
+      if(Array.isArray(r)&&r.length)out[person].push({d:r,name:"",thumb:"",noThumb:1,src:"enrolled",id:"",ts:0});
       else if(r&&Array.isArray(r.d)&&r.d.length)out[person].push({d:r.d,name:r.name||"",thumb:r.thumb||"",
+        noThumb:r.thumb?0:1,
         src:r.src==="learned"?"learned":"enrolled",id:typeof r.id==="string"?r.id:"",ts:Number(r.ts)||0});
     });
   });
@@ -6089,24 +6096,134 @@ function loadRefs(){
   PEOPLE.forEach(person=>{if(!Array.isArray(refsCache[person]))refsCache[person]=[];});
   return refsCache;
 }
-function saveRefs(refs){
-  refsCache=refs;
-  const verify=()=>{
-    const back=JSON.parse(localStorage.getItem("fps_face_refs_v1")||"null");
-    return !!back&&PEOPLE.every(person=>(back[person]||[]).length===(refs[person]||[]).length);
-  };
+/* Saving references must never silently lose a thumbnail: a reference
+   without its crop still matches faces here, but it cannot be shared to
+   another device, so losing one invisibly strands that person on this
+   device. Ladder on quota: (1) descriptors are stored compacted to 5
+   decimals (half the bytes, no matching difference); (2) thumbnails are
+   re-encoded smaller; (3) only then are thumbnails dropped, oldest
+   first, the fewest that fit — and dropped ones are removed from memory
+   too and marked noThumb, so the card shows them as device-only instead
+   of memory and storage quietly disagreeing. If storage refuses even
+   descriptors alone, memory keeps everything and the failure is shown. */
+let refsSaveGen=0,refsShrinkInFlight=false;
+function compactDescriptor(d){return d.map(v=>Math.round(v*1e5)/1e5);}
+function refsPayload(refs,dropSet){
+  const out={};
+  Object.keys(refs).forEach(person=>{
+    out[person]=(refs[person]||[]).map(r=>{
+      const o={d:compactDescriptor(r.d),name:r.name||"",src:r.src,id:r.id,ts:r.ts};
+      if(r.thumb&&!(dropSet&&dropSet.has(r)))o.thumb=r.thumb;else o.noThumb=1;
+      return o;
+    });
+  });
+  return out;
+}
+function trySaveRefsPayload(payload){
   try{
-    localStorage.setItem("fps_face_refs_v1",JSON.stringify(refs));
-    refsStorageOk=verify();
-  }catch(e){
-    /* quota: thumbnails are the bulky part — retry keeping descriptors only */
-    try{
-      const slim={};Object.keys(refs).forEach(person=>slim[person]=(refs[person]||[]).map(r=>({d:r.d,name:r.name,src:r.src,id:r.id,ts:r.ts})));
-      localStorage.setItem("fps_face_refs_v1",JSON.stringify(slim));
-      refsStorageOk=verify();
-    }catch(e2){refsStorageOk=false;}
+    localStorage.setItem("fps_face_refs_v1",JSON.stringify(payload));
+    const back=JSON.parse(localStorage.getItem("fps_face_refs_v1")||"null");
+    return !!back&&Object.keys(payload).every(person=>{
+      const a=payload[person],b=back[person]||[];
+      return a.length===b.length&&
+        a.filter(r=>r.thumb).length===b.filter(r=>r.thumb).length;
+    });
+  }catch(e){return false;}
+}
+function saveRefs(refs){
+  refsCache=refs;refsSaveGen++;
+  Object.keys(refs).forEach(person=>(refs[person]||[]).forEach(r=>{
+    r.d=compactDescriptor(r.d); /* memory holds exactly what storage holds */
+    r.noThumb=r.thumb?0:1;
+  }));
+  if(trySaveRefsPayload(refsPayload(refs,null))){
+    refsStorageOk=true;
+    Object.keys(refs).forEach(person=>(refs[person]||[]).forEach(r=>{r.thumbUnsaved=0;}));
+    return true;
   }
-  return refsStorageOk;
+  /* Quota (or storage refusing): keep everything in memory for now, mark
+     the thumbnails as not-yet-saved so the card says so, and work the
+     ladder asynchronously — shrinking a crop needs an image decode. */
+  refsStorageOk=false;
+  Object.keys(refs).forEach(person=>(refs[person]||[]).forEach(r=>{
+    if(r.thumb)r.thumbUnsaved=1;
+  }));
+  if(!refsShrinkInFlight){
+    refsShrinkInFlight=true;
+    shrinkRefThumbsAndSave().catch(()=>{});
+  }
+  return false;
+}
+function shrinkThumbDataURL(dataURL){
+  return new Promise(resolve=>{
+    const img=new Image();
+    img.onload=()=>{
+      try{
+        const scale=Math.min(1,64/Math.max(img.naturalWidth,img.naturalHeight));
+        const t=document.createElement("canvas");
+        t.width=Math.max(1,Math.round(img.naturalWidth*scale));
+        t.height=Math.max(1,Math.round(img.naturalHeight*scale));
+        t.getContext("2d").drawImage(img,0,0,t.width,t.height);
+        const out=t.toDataURL("image/jpeg",0.6);
+        resolve(out&&out.length<dataURL.length?out:null);
+      }catch(e){resolve(null);}
+    };
+    img.onerror=()=>resolve(null);
+    img.src=dataURL;
+  });
+}
+async function shrinkRefThumbsAndSave(){
+  const genAtStart=refsSaveGen;
+  try{
+    const refs=refsCache||loadRefs();
+    const thumbed=[];
+    Object.keys(refs).forEach(person=>(refs[person]||[]).forEach(r=>{
+      if(r.thumb)thumbed.push(r);
+    }));
+    for(const ref of thumbed){
+      if(ref.thumbShrunk||!ref.thumb||ref.thumb.length<2600)continue;
+      const before=ref.thumb;
+      const smaller=await shrinkThumbDataURL(before);
+      ref.thumbShrunk=1;
+      if(smaller&&ref.thumb===before)ref.thumb=smaller;
+    }
+    if(trySaveRefsPayload(refsPayload(refs,null))){
+      refsStorageOk=true;
+      thumbed.forEach(r=>{r.thumbUnsaved=0;});
+    }else{
+      /* Still too big: drop the fewest thumbnails that fit, oldest first,
+         so the newest references keep their crops. Binary search on how
+         many to drop; if even dropping all of them does not fit, storage
+         is refusing outright — keep memory intact and report, don't
+         destroy crops for nothing. */
+      const oldestFirst=thumbed.slice().sort((a,b)=>(a.ts||0)-(b.ts||0));
+      let lo=0,hi=oldestFirst.length,fitsAt=-1;
+      while(lo<=hi){
+        const mid=(lo+hi)>>1;
+        if(trySaveRefsPayload(refsPayload(refs,new Set(oldestFirst.slice(0,mid))))){
+          fitsAt=mid;hi=mid-1;
+        }else lo=mid+1;
+      }
+      if(fitsAt>=0){
+        /* the search itself wrote probe payloads; write the chosen one
+           last so storage matches the drops applied to memory below */
+        trySaveRefsPayload(refsPayload(refs,new Set(oldestFirst.slice(0,fitsAt))));
+        oldestFirst.slice(0,fitsAt).forEach(r=>{
+          r.thumb="";r.noThumb=1;r.thumbUnsaved=0;
+        });
+        oldestFirst.slice(fitsAt).forEach(r=>{r.thumbUnsaved=0;});
+        refsStorageOk=true;
+      }
+    }
+    try{renderFaceSetup();}catch(e){}
+  }finally{
+    refsShrinkInFlight=false;
+    /* References changed while shrinking: save the current set afresh —
+       a reference added mid-shrink is not in the payload just written,
+       even when that write succeeded. Thumbs are already shrunk/dropped,
+       so this terminates. */
+    if(refsSaveGen!==genAtStart)saveRefs(refsCache);
+  }
 }
 function enrolledPeople(){const r=loadRefs();return PEOPLE.filter(person=>r[person].length>0);}
 function missingPeople(){const r=loadRefs();return PEOPLE.filter(person=>!r[person].length);}
@@ -6145,20 +6262,31 @@ function renderFaceSetup(){
     const grew=prevRefCounts[boy]>=0&&n>prevRefCounts[boy];
     prevRefCounts[boy]=n;
     const learnedN=r[boy].filter(ref=>ref.src==="learned").length;
+    const noThumbN=r[boy].filter(ref=>!ref.thumb).length;
+    const unsavedN=r[boy].filter(ref=>ref.thumb&&ref.thumbUnsaved).length;
     const countEl=$("#ref-"+key+"-count");
     if(!countEl)return;
     countEl.innerHTML=n
       ? '<span class="'+(grew?"count-tick":"")+'"><b>'+n+'</b> reference'+(n===1?"":"s")+' enrolled ✓'+
-        (learnedN?' <span class="muted">· '+learnedN+' learned from your tags</span>':"")+'</span>'
+        (learnedN?' <span class="muted">· '+learnedN+' learned from your tags</span>':"")+'</span>'+
+        (noThumbN?'<br><span class="ref-device-only">'+
+          (noThumbN===n?n+" reference"+(n===1?"":"s")+" on this device only"
+            :noThumbN+" of "+n+" references on this device only")+
+          " — re-enrol to share "+(noThumbN===1?"it":"them")+"</span>":"")+
+        (unsavedN?'<br><span class="ref-device-only">Saving '+unsavedN+
+          " reference photo"+(unsavedN===1?"":"s")+" on this device…</span>":"")
       : "No references yet — add 5–15 clear photos.";
     const pending=(state.enrolPending&&state.enrolPending.person===boy)
       ?Math.max(0,state.enrolPending.total-state.enrolPending.done):0;
     const thumbsEl=$("#ref-"+key+"-thumbs");
     if(!thumbsEl)return;
     thumbsEl.innerHTML=r[boy].map((ref,i)=>
-      '<span class="ref-thumb'+(ref.src==="learned"?" learned":"")+(grew&&i===n-1?" just-added":"")+'" title="'+
-      esc((ref.src==="learned"?"Learned from your tag · ":"")+(ref.name||boy))+'">'+
-      (ref.thumb?'<img src="'+ref.thumb+'" alt="">':'<span aria-hidden="true">✓</span>')+"</span>").join("")+
+      '<span class="ref-thumb'+(ref.src==="learned"?" learned":"")+(ref.thumb?"":" no-thumb")+
+      (grew&&i===n-1?" just-added":"")+'" title="'+
+      esc((ref.src==="learned"?"Learned from your tag · ":"")+(ref.name||boy)+
+        (ref.thumb?"":" · on this device only"))+'">'+
+      (ref.thumb?'<img src="'+ref.thumb+'" alt="">'
+        :'<span aria-hidden="true">'+esc(boy.charAt(0))+"</span>")+"</span>").join("")+
       (pending?Array.from({length:Math.min(pending,12)},()=>
         '<span class="ref-thumb skel-thumb skel-block" aria-hidden="true"></span>').join(""):"");
     if(pending)thumbsEl.setAttribute("aria-busy","true");
@@ -6204,7 +6332,10 @@ function renderFaceSetup(){
     :"☺ Set up face auto-tagging (optional)";
   const faceOn=$("#btn-face-on");
   if(faceOn&&!any&&!state.faceBusy){faceOn.disabled=true;faceOn.textContent="Add references first";}
-  $("#face-storage-note").innerHTML=(!refsStorageOk&&any)
+  const anyUnsaved=PEOPLE.some(person=>r[person].some(ref=>ref.thumb&&ref.thumbUnsaved));
+  $("#face-storage-note").innerHTML=anyUnsaved
+    ? '<p><b>Saving references…</b> <span class="muted">keep this page open a moment.</span></p>'
+    :(!refsStorageOk&&any)
     ? '<p><b>References can\'t be saved here</b> <span class="muted">— they last until this page closes.</span></p>'
     : "";
 }
@@ -6988,17 +7119,23 @@ function refreshVideoAfterManual(item,frameIdx){
 /* Square thumbnail centred on one face, so a reference picked or cropped
    from a group photo visibly shows WHO was enrolled — not the whole group. */
 function makeFaceThumb(canvas,box){
-  if(!box)return makeThumb(canvas);
-  try{
-    let size=Math.max(box.w,box.h)*1.9;
-    size=Math.min(size,canvas.width,canvas.height);
-    const cx=box.x+box.w/2,cy=box.y+box.h/2;
-    const x=Math.max(0,Math.min(canvas.width-size,cx-size/2));
-    const y=Math.max(0,Math.min(canvas.height-size,cy-size/2));
-    const t=document.createElement("canvas");t.width=96;t.height=96;
-    t.getContext("2d").drawImage(canvas,x,y,size,size,0,0,96,96);
-    return t.toDataURL("image/jpeg",0.78);
-  }catch(e){return makeThumb(canvas);}
+  if(!box||!box.w||!box.h)return makeThumb(canvas);
+  /* A reference without this crop cannot be shared to another device,
+     so retry smaller before ever returning empty. */
+  for(const px of [96,64]){
+    try{
+      let size=Math.max(box.w,box.h)*1.9;
+      size=Math.min(size,canvas.width,canvas.height);
+      const cx=box.x+box.w/2,cy=box.y+box.h/2;
+      const x=Math.max(0,Math.min(canvas.width-size,cx-size/2));
+      const y=Math.max(0,Math.min(canvas.height-size,cy-size/2));
+      const t=document.createElement("canvas");t.width=px;t.height=px;
+      t.getContext("2d").drawImage(canvas,x,y,size,size,0,0,px,px);
+      const url=t.toDataURL("image/jpeg",px===96?0.78:0.65);
+      if(url&&url.length>100)return url;
+    }catch(e){/* try the smaller crop */}
+  }
+  return makeThumb(canvas);
 }
 function dist(a,b){let s=0;for(let i=0;i<a.length;i++){const d=a[i]-b[i];s+=d*d;}return Math.sqrt(s);}
 /* Distance to a person's reference set. Mostly the nearest reference, with
@@ -7101,17 +7238,25 @@ function pruneRefs(person){
   return refs;
 }
 function addReference(person,desc,meta){
-  /* meta: {name, thumb, src} — returns {added, duplicate, id, count} */
+  /* meta: {name, thumb, src, canvas, box} — returns {added, duplicate, id,
+     count, thumbMissing}. Every path stores a crop: callers pass the thumb
+     they made plus the source canvas/box as a backup, and if a crop still
+     cannot be made the reference is marked noThumb so the card shows it
+     as device-only instead of it failing to share silently later. */
   const refs=loadRefs();
   const nearest=refs[person].length
     ?Math.min.apply(null,refs[person].map(r=>dist(desc,r.d))):Infinity;
   if(nearest<0.27)return{added:false,duplicate:true,count:refs[person].length};
+  let thumb=meta.thumb||"";
+  if(!thumb&&meta.canvas){
+    try{thumb=makeFaceThumb(meta.canvas,meta.box||null)||"";}catch(e){thumb="";}
+  }
   const id=newRefId();
-  refs[person].push({d:desc,name:meta.name||"",thumb:meta.thumb||"",
+  refs[person].push({d:compactDescriptor(desc),name:meta.name||"",thumb,noThumb:thumb?0:1,
     src:meta.src==="learned"?"learned":"enrolled",id,ts:Date.now()});
   pruneRefs(person);
   saveRefs(refs);renderFaceSetup();
-  return{added:true,duplicate:false,id,count:loadRefs()[person].length};
+  return{added:true,duplicate:false,id,count:loadRefs()[person].length,thumbMissing:!thumb};
 }
 function removeReferenceById(person,id){
   if(!person||!id)return false;
@@ -7137,7 +7282,8 @@ function learnFromFace(person,desc,meta){
   const otherNearest=Math.min.apply(null,PEOPLE.filter(p=>p!==person)
     .map(p=>refs[p].length?Math.min.apply(null,refs[p].map(r=>dist(desc,r.d))):Infinity));
   if(otherNearest<0.32&&chosenD>0.62)return{learned:false,reason:"looks-like-someone-else"};
-  const res=addReference(person,desc,{name:meta.name,thumb:meta.thumb,src:"learned"});
+  const res=addReference(person,desc,{name:meta.name,thumb:meta.thumb,src:"learned",
+    canvas:meta.canvas,box:meta.canvasBox});
   if(res.duplicate)return{learned:false,reason:"already-similar",count:res.count};
   return{learned:true,id:res.id,count:res.count};
 }
@@ -7149,16 +7295,137 @@ function learnReasonText(reason,person){
   return "no clear face could be read there to learn from";
 }
 async function updateRefThumb(person,id,source,normBox){
-  if(!id||!source)return;
-  try{
-    const canvas=await imageToCanvas(source,1024);
-    const thumb=makeFaceThumb(canvas,{x:normBox.x*canvas.width,y:normBox.y*canvas.height,
-      w:normBox.w*canvas.width,h:normBox.h*canvas.height});
+  /* Learned references start crop-less and get their crop here. The crop
+     is what lets the reference be shared, so failure is retried once at a
+     smaller size and then marked noThumb (shown on the card as
+     device-only) — never swallowed. */
+  if(!id)return false;
+  const markMissing=()=>{
     const refs=loadRefs();
-    const ref=refs[person].find(r=>r.id===id);
-    if(ref&&thumb){ref.thumb=thumb;saveRefs(refs);renderFaceSetup();}
-  }catch(e){/* thumbnail is cosmetic; the reference itself is saved */}
+    const ref=(refs[person]||[]).find(r=>r.id===id);
+    if(ref&&!ref.thumb){ref.noThumb=1;saveRefs(refs);try{renderFaceSetup();}catch(e){}}
+  };
+  if(!source||!normBox){markMissing();return false;}
+  for(const maxDim of [1024,640]){
+    try{
+      const canvas=await imageToCanvas(source,maxDim);
+      const thumb=makeFaceThumb(canvas,{x:normBox.x*canvas.width,y:normBox.y*canvas.height,
+        w:normBox.w*canvas.width,h:normBox.h*canvas.height});
+      const refs=loadRefs();
+      const ref=(refs[person]||[]).find(r=>r.id===id);
+      if(ref&&thumb){
+        ref.thumb=thumb;ref.noThumb=0;saveRefs(refs);
+        try{renderFaceSetup();}catch(e){}
+        return true;
+      }
+      if(!ref)return false; /* undone meanwhile */
+    }catch(e){/* retry smaller, then mark */}
+  }
+  markMissing();
+  return false;
 }
+/* ---- recovering a missing reference crop ----
+   A thumb-less reference (older save, quota drop, failed crop) can get
+   its crop back only if the photo it came from is still here: enrolment
+   photos are not retained, so a purely enrolled reference has no source
+   and must be re-enrolled. Learned references usually do have one — the
+   catalog remembers which box learned them (learnedId) and keeps a
+   preview; the current batch still holds descriptors to match against.
+   The shared layer can call these before syncing so recoverable
+   references share instead of being skipped. */
+function thumblessRefs(person){
+  const refs=loadRefs();
+  const people=person?[person]:Object.keys(refs);
+  const out=[];
+  people.forEach(name=>(refs[name]||[]).forEach(ref=>{
+    if(!ref.thumb)out.push({person:name,ref});
+  }));
+  return out;
+}
+async function regenerateRefThumb(person,idOrRef){
+  const refs=loadRefs();
+  const ref=typeof idOrRef==="string"
+    ?(refs[person]||[]).find(r=>r.id===idOrRef):idOrRef;
+  if(!ref)return{ok:false,reason:"no-such-reference"};
+  if(ref.thumb)return{ok:true,already:true};
+  const baseName=String(ref.name||"")
+    .replace(/ \((tagged by you|missed face tagged by you)\)$/,"");
+  const candidates=[]; /* {source, box, via, score} — best evidence first */
+  /* 1. exact: the catalog box that learned this reference + its preview */
+  if(ref.id)state.catalog.forEach(row=>{
+    (row.faceBoxes||[]).forEach(fb=>{
+      if(fb.learnedId===ref.id){
+        const src=state.previews.get(row.hash);
+        if(src)candidates.push({source:src,box:fb,via:"catalog",score:0});
+      }
+    });
+  });
+  /* 2. batch face whose descriptor matches this reference */
+  (state.items||[]).forEach(item=>{
+    const faces=item.isVideo&&item.videoFrames
+      ?item.videoFrames.flatMap(fr=>(fr.faces||[]).map(f=>({f,frameThumb:fr.thumb})))
+      :faceResultsOf(item).map(f=>({f,frameThumb:""}));
+    faces.forEach(({f,frameThumb})=>{
+      if(!f.desc||!f.box)return;
+      const d=dist(f.desc,ref.d);
+      if(d<0.35)candidates.push({
+        source:item.isVideo?(f.frameThumb||frameThumb||item.keyframeThumb||"")
+          :(item.file||item.url),
+        box:f.box,via:"batch",score:d});
+    });
+  });
+  /* 3. same filename, one hand-labelled box for this person, preview kept */
+  if(baseName){
+    state.catalog.forEach(row=>{
+      if(row.name!==baseName)return;
+      const boxes=(row.faceBoxes||[]).filter(fb=>fb.label===person&&fb.manual);
+      const src=state.previews.get(row.hash);
+      if(boxes.length===1&&src)
+        candidates.push({source:src,box:boxes[0],via:"catalog-name",score:1});
+    });
+    (state.items||[]).forEach(item=>{
+      if(item.name!==baseName||item.isVideo)return;
+      const faces=faceResultsOf(item).filter(f=>f.label===person&&f.manual&&f.box);
+      if(faces.length===1&&(item.file||item.url))
+        candidates.push({source:item.file||item.url,box:faces[0].box,via:"batch-name",score:1});
+    });
+  }
+  candidates.sort((a,b)=>a.score-b.score);
+  for(const c of candidates){
+    if(!c.source||!c.box)continue;
+    if(await updateRefThumb(person,ref.id,c.source,c.box))
+      return{ok:true,via:c.via};
+    /* updateRefThumb needs an id; legacy refs may not have one */
+    if(!ref.id){
+      try{
+        const canvas=await imageToCanvas(c.source,1024);
+        const thumb=makeFaceThumb(canvas,{x:c.box.x*canvas.width,y:c.box.y*canvas.height,
+          w:c.box.w*canvas.width,h:c.box.h*canvas.height});
+        if(thumb){
+          ref.thumb=thumb;ref.noThumb=0;saveRefs(loadRefs());
+          try{renderFaceSetup();}catch(e){}
+          return{ok:true,via:c.via};
+        }
+      }catch(e){/* try the next candidate */}
+    }
+  }
+  return{ok:false,reason:candidates.length?"source-unreadable":"no-source-photo"};
+}
+async function regenerateMissingRefThumbs(person){
+  const targets=thumblessRefs(person);
+  const results=[];
+  let fixed=0;
+  for(const t of targets){
+    const r=await regenerateRefThumb(t.person,t.ref);
+    if(r.ok)fixed++;
+    results.push({person:t.person,id:t.ref.id||"",name:t.ref.name||"",ok:r.ok,
+      via:r.via||"",reason:r.reason||""});
+  }
+  if(fixed)try{renderFaceSetup();}catch(e){}
+  return{checked:targets.length,fixed,results};
+}
+window.ArkPileFaceRefs={thumblessRefs,regenerateRefThumb,
+  regenerateMissingRefThumbs,loadRefs,saveRefs};
 /* After learning, re-check every face in the batch against the improved
    references and auto-tag any that are now confident. */
 function recheckBatchAfterLearning(){
@@ -7852,7 +8119,8 @@ function enrolChoiceModal(opts){
           const found=await detectFacesInCanvas(crop,{mode:"single"});
           if(found.faces.length===1){
             $("#fp-status").innerHTML='<p class="small"><b>✓ Enrolled for '+esc(person)+'.</b></p>';
-            setTimeout(()=>finish({action:"crop",descriptor:found.faces[0],thumb:makeFaceThumb(crop,found.boxes[0])}),
+            setTimeout(()=>finish({action:"crop",descriptor:found.faces[0],
+              thumb:makeFaceThumb(crop,found.boxes[0]),canvas:crop,box:found.boxes[0]}),
               reducedMotion()?250:800);
             return;
           }
@@ -7956,7 +8224,8 @@ async function enrolFiles(boy,fileList,mode){
       const found={canvas:foundRaw.canvas,faces:usable.map(x=>x.d),boxes:usable.map(x=>x.box)};
       if(mode!=="crop"&&found.faces.length===1){
         const res=addReference(boy,found.faces[0],
-          {name:file.name,thumb:makeFaceThumb(found.canvas,found.boxes[0]),src:"enrolled"});
+          {name:file.name,thumb:makeFaceThumb(found.canvas,found.boxes[0]),
+           canvas:found.canvas,box:found.boxes[0],src:"enrolled"});
         if(res.added)added++;
         results.push({name:file.name,ok:true,msg:res.duplicate
           ?"already have a similar reference"
@@ -7976,14 +8245,15 @@ async function enrolFiles(boy,fileList,mode){
           boxes:found.boxes,faces:found.faces,index:i,total:files.length,startCrop:mode==="crop"});
         if(choice.action==="pick"){
           const res=addReference(boy,found.faces[choice.faceIndex],
-            {name:file.name,thumb:makeFaceThumb(found.canvas,found.boxes[choice.faceIndex]),src:"enrolled"});
+            {name:file.name,thumb:makeFaceThumb(found.canvas,found.boxes[choice.faceIndex]),
+             canvas:found.canvas,box:found.boxes[choice.faceIndex],src:"enrolled"});
           if(res.added)added++;
           results.push({name:file.name,ok:true,msg:res.duplicate
             ?"already have a similar reference for "+boy
             :"you picked face "+(choice.faceIndex+1)+" of "+found.faces.length+" — only that face enrolled for "+boy});
         }else if(choice.action==="crop"){
           const res=addReference(boy,choice.descriptor,
-            {name:file.name,thumb:choice.thumb,src:"enrolled"});
+            {name:file.name,thumb:choice.thumb,canvas:choice.canvas,box:choice.box,src:"enrolled"});
           if(res.added)added++;
           results.push({name:file.name,ok:true,msg:res.duplicate
             ?"already have a similar reference for "+boy
