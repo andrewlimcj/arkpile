@@ -13918,6 +13918,7 @@ function setup(){
     if(state.step==="add"&&!$("#add-done").hidden)refreshAddSummary();
   },900);
 
+  window.__arkpileFlow={showAddState:showAddState,renderTray:renderTray,refreshAddSummary:refreshAddSummary};
   showScreen("library",{keepScroll:true});
   renderLibrary();
   renderPiles();

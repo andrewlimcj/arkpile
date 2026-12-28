@@ -1063,12 +1063,12 @@ async function main() {
         btn:document.querySelector('#hero-next')?.textContent||"",pill:document.querySelector('#sort-count-pill')?.textContent||""})`);
       assert(/Check 43 faces/.test(sort.btn) && sort.pill==="SORT" && !/ready to promote/.test(sort.hero),
         "sort hero wrong: "+JSON.stringify(sort));
-      await chrome.evaluate(`gotoStep("add"); showAddState("choose"); renderTray();`);
+      await chrome.evaluate(`gotoStep("add"); window.__arkpileFlow.showAddState("choose"); window.__arkpileFlow.renderTray();`);
       await new Promise(r=>setTimeout(r,500)); await shot("flow-add.png");
       const add = await chrome.evaluate(`({resume:document.querySelector('#resume-banner')?.innerText||""})`);
       assert(/Batch in progress/.test(add.resume) && /Continue/.test(add.resume), "resume banner missing "+JSON.stringify(add));
       await chrome.evaluate(`state.lastAddSummary={added:90,already:7,skipped:3,skippedNames:["a.heic"],total:100};
-        showAddState("done"); refreshAddSummary(true);`);
+        window.__arkpileFlow.showAddState("done"); window.__arkpileFlow.refreshAddSummary(true);`);
       await new Promise(r=>setTimeout(r,400));
       const doneSub = await chrome.evaluate("document.querySelector('#done-hero-sub')?.textContent||''");
       assert(/90 added/.test(doneSub)&&/7 already/.test(doneSub)&&/3 skipped/.test(doneSub),"add summary "+doneSub);
