@@ -9,7 +9,40 @@
   let me = null, applyingRemote = false, pollTimer = null;
   const pendingPush = new Map();       // hash -> {entry, timer}
   const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]")); window.__arkpileKnownRemote = knownRemote;
-  const saveKnown = () => { /* memory-only: 200k hashes exceed localStorage; watermark persists instead */ };
+  /* Boot sync must settle before any local-only UI: knownRemote is
+     incomplete until persisted set loads + first pull merges, and a
+     delta boot (seen=0) otherwise flashes "N on this phone" + re-add
+     banner for items that are in fact shared (Andrew's 9 videos). */
+  let syncSettled = false; window.__arkpileSyncSettled = false;
+  const isTestName = n => /^e2e[-_]/i.test(n || "");
+  /* Persist knownRemote in IndexedDB (localStorage too small at 200k
+     hashes; memory-only lost upload additions across boots). */
+  const knownDb = () => new Promise((res, rej) => {
+    const rq = indexedDB.open("arkpile-shared", 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
+    rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+  });
+  const knownReady = (async () => {
+    try {
+      const db = await knownDb();
+      const saved = await new Promise((res, rej) => {
+        const rq = db.transaction("kv").objectStore("kv").get("knownRemote");
+        rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+      });
+      if (Array.isArray(saved)) saved.forEach(h => knownRemote.add(h));
+    } catch (e) {}
+  })();
+  let saveKnownTimer = null;
+  const saveKnown = () => {
+    clearTimeout(saveKnownTimer);
+    saveKnownTimer = setTimeout(async () => {
+      try {
+        const db = await knownDb();
+        db.transaction("kv", "readwrite").objectStore("kv")
+          .put([...knownRemote], "knownRemote");
+      } catch (e) {}
+    }, 400);
+  };
 
   const css = document.createElement("style");
   css.textContent = `
@@ -213,7 +246,8 @@
   function syncCounts() {
     let shared = 0; const localOnly = [];
     try {
-      for (const hash of state.catalog.keys()) {
+      for (const [hash, entry] of state.catalog) {
+        if (isTestName(entry && entry.name)) continue; // e2e never counts
         if (knownRemote.has(hash)) shared++;
         else localOnly.push(hash);
       }
@@ -227,6 +261,8 @@
       total: sharedAuth + localOnly.length };
   }
   function syncCountLabel() {
+    if (!syncSettled)  // chip stable during boot sync: cached total only
+      return serverTotal != null ? serverTotal + " shared \u2713" : "shared \u2713";
     const c = syncCounts();
     if (!c.total) return "shared \u2713";
     return c.localOnly.length
@@ -242,7 +278,7 @@
   }
   let decorateTimer = null, decorating = false;
   function decorateSyncUI() {
-    if (decorating || !me) return;
+    if (decorating || !me || !syncSettled) return;
     decorating = true;
     try {
       const c = syncCounts();
@@ -294,7 +330,7 @@
   /* Local-only items: upload automatically while file handles exist;
      otherwise say exactly how many need re-adding, tappable to Add. */
   function handleLocalOnly() {
-    if (!me) return;
+    if (!me || !syncSettled) return;
     const c = syncCounts();
     decorateSyncUI();
     if (!c.localOnly.length) { clearTask("localonly"); return; }
@@ -523,7 +559,7 @@
     }
   }
   async function pull(first) {
-    if (first) setTask("sync", "Loading shared pile…");
+    if (first) { setTask("sync", "Loading shared pile…"); await knownReady; }
     const pre = first ? bootPrefetch : null;
     if (first) bootPrefetch = null;
     const bootstrapP = pre ? pre.bootstrap : api("/api/bootstrap?lite=1");
@@ -534,8 +570,9 @@
     try {
       [data, firstPage] = await Promise.all([bootstrapP, firstPageP]);
       if (data.total != null) { serverTotal = data.total; try{localStorage.setItem("arkpile_server_total",String(serverTotal));}catch(e){} }
-    } catch (e) { if (first) failTask("sync", "Couldn't load shared pile (" + friendly(e).slice(0, 90) + ")",
-      () => pull(true).catch(() => {})); throw e; }
+    } catch (e) { if (first) { syncSettled = true; window.__arkpileSyncSettled = true;
+        failTask("sync", "Couldn't load shared pile (" + friendly(e).slice(0, 90) + ")",
+        () => pull(true).catch(() => {})); } throw e; }
     /* Delta boot assumes the local catalog survived. If it was cleared
        (empty catalog, shared items exist), fall back to a full pull. */
     if (first && syncWatermark && ((state.catalog.size === 0 && data.total > 0) ||
@@ -594,7 +631,9 @@
         }
       }
       try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
-      if (first) clearTask("sync");
+      saveKnown();
+      if (first) { clearTask("sync"); syncSettled = true; window.__arkpileSyncSettled = true;
+        beacon("sync-settled", "known=" + knownRemote.size + " total=" + serverTotal, true); }
       window.__arkpileBootStage = "merge-done";
       beacon("merge-done", "changed=" + changed + " seen=" + seenItems.length +
         " catalog=" + state.catalog.size + " previews=" + state.previews.size +
@@ -1788,5 +1827,5 @@
   bootPrefetch.bootstrap.catch(() => {});
   bootPrefetch.page.catch(() => {});
   api("/api/me").then(out => { me = out.user; beacon("boot-me", "", true); startShared(); })
-    .catch(e => { bootPrefetch = null; beacon("boot-me-fail", friendly(e), true); showOverlay(); });
+    .catch(e => { bootPrefetch = null; syncSettled = true; window.__arkpileSyncSettled = true; beacon("boot-me-fail", friendly(e), true); showOverlay(); });
 })();

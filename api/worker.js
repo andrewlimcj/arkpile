@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-tagprev2";
+const APP_VERSION = "2026-12-28-bootstable1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -491,7 +491,7 @@ async function serveApp(req, env, ctx) {
     + "var errN=0;function errBeacon(kind,msg,stack){if(errN++>4)return;window.__arkpileBeacon('error',kind+' stage='+(window.__arkpileBootStage||'?')+' '+String(msg||'').slice(0,90)+' '+String(stack||'').replace(/\s+/g,' ').slice(0,120));}"
     + "window.addEventListener('error',function(e){errBeacon('error',(e&&e.message)||'script error',e&&e.error&&e.error.stack)});"
     + "window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;errBeacon('rejection',(r&&r.message)||r,r&&r.stack)});"
-    + "function uiReady(){return !!window.__arkpileUiReady&&!!window.__arkpilePainted;}"
+    + "function uiReady(){if(!window.__arkpileUiReady||!window.__arkpilePainted)return false;var sk=false;try{sk=!!localStorage.getItem('arkpile_session_known')}catch(e){}if(sk&&!window.__arkpileSyncSettled&&Date.now()-window.__arkpileBootAt<6000)return false;return true;}"
     + "var STAGES={shell:'Opening your pile\\u2026',shared:'Opening your pile\\u2026',sync:'Loading shared pile\\u2026','merge-done':'Almost there\\u2026',render:'Almost there\\u2026','render-done':'Almost there\\u2026','post-sync':'Almost there\\u2026'};"
     + "var shown=false,MIN_MS=900;"
     + "try{if(localStorage.getItem('arkpile_session_known'))document.documentElement.classList.add('arkpile-shared-known')}catch(e){}"
@@ -536,7 +536,7 @@ async function serveApp(req, env, ctx) {
     + "(document.body||document.documentElement).appendChild(d);"
     + "requestAnimationFrame(function(){requestAnimationFrame(function(){d.classList.add('on')})});"
     + "document.getElementById('arkpile-boot-reset').onclick=function(){var done=function(){location.replace('/?r='+Date.now())};var jobs=[];try{if(window.caches)jobs.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k)}))}))}catch(e){}try{if(navigator.serviceWorker)jobs.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))}))}catch(e){}Promise.all(jobs).then(done,done);setTimeout(done,3000);};}"
-    + "showLoading();"
+    + "var repeat=false;try{var last=+sessionStorage.getItem('arkpile_boot_shown')||0;repeat=Date.now()-last<60000;sessionStorage.setItem('arkpile_boot_shown',String(Date.now()));}catch(e){}if(repeat){window.__arkpileBeacon('watchdog-suppressed-repeat','');}else showLoading();"
     + "var iv=setInterval(function(){"
     + "if(uiReady()&&Date.now()-window.__arkpileBootAt>=MIN_MS){clearInterval(iv);var o=document.getElementById('arkpile-boot-watchdog');"
     + "if(o){o.classList.remove('on');setTimeout(function(){o.remove();var st=document.getElementById('arkpile-boot-style');if(st)st.remove();},480);}return;}"
@@ -581,7 +581,7 @@ export default {
       if (path === "/shared.js") return new Response(SHARED_JS,
         { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" } });
       if (path === "/health") {
-        const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM items").first();
+        const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first();
         const users = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
         return json({ ok: true, service: "arkpile-api", phase: 1, items: r.n, users: users.n,
           aws_secrets_set: !!(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) });
@@ -818,7 +818,7 @@ export default {
         const all = rows.results || [];
         const page = all.slice(0, limit);
         const last = page[page.length - 1];
-        const wm = await env.DB.prepare("SELECT MAX(updated_at) AS wm, SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' THEN 1 ELSE 0 END) AS n FROM items").first();
+        const wm = await env.DB.prepare("SELECT MAX(updated_at) AS wm, SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
         return json({
           items: await Promise.all(page.map(r => itemPayload(env, r))),
           next_cursor: all.length > limit && last
@@ -845,21 +845,21 @@ export default {
       if (path === "/api/previews/missing" && req.method === "GET") {
         const limit = Math.min(500, Math.max(1, Number(u.searchParams.get("limit")) || 200));
         const [rows, tot] = await Promise.all([
-          env.DB.prepare("SELECT * FROM items WHERE staging_key IS NOT NULL AND staging_key<>'' AND (preview_key IS NULL OR preview_key='') ORDER BY captured_at DESC LIMIT ?").bind(limit).all(),
-          env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE staging_key IS NOT NULL AND staging_key<>'' AND (preview_key IS NULL OR preview_key='')").first(),
+          env.DB.prepare("SELECT * FROM items WHERE staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='') ORDER BY captured_at DESC LIMIT ?").bind(limit).all(),
+          env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='')").first(),
         ]);
         return json({ items: await Promise.all((rows.results||[]).map(r=>itemPayload(env,r))), total_missing: (tot&&tot.n)||0 });
       }
       if (path === "/api/aggregates" && req.method === "GET") {
         await ensureIndexes(env);
         const [tot, byPerson, piles] = await Promise.all([
-          env.DB.prepare("SELECT COUNT(*) AS n, SUM(favourite) AS fav, SUM(delete_marked) AS del, MAX(updated_at) AS wm FROM items").first(),
+          env.DB.prepare("SELECT SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n, SUM(favourite) AS fav, SUM(delete_marked) AS del, MAX(updated_at) AS wm FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first(),
           env.DB.prepare("SELECT person, COUNT(*) AS n FROM item_people WHERE removed_at IS NULL GROUP BY person").all(),
           env.DB.prepare(`SELECT
             SUM(CASE WHEN people='[]' THEN 1 ELSE 0 END) AS no_people,
             COUNT(DISTINCT NULLIF(burst_group,'')) AS burst_groups,
             SUM(CASE WHEN burst_status='unreviewed' THEN 1 ELSE 0 END) AS burst_unreviewed
-            FROM items`).first(),
+            FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'`).first(),
         ]);
         return json({ total: tot.n || 0, favourites: tot.fav || 0, delete_marked: tot.del || 0,
           watermark: tot.wm || "", by_person: byPerson.results || [],
@@ -891,7 +891,7 @@ export default {
           env.DB.prepare("SELECT * FROM face_refs WHERE deleted_at IS NULL").all(),
           env.DB.prepare("SELECT hash,actor,action,created_at FROM events ORDER BY id DESC LIMIT 30").all(),
         ]);
-        const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' THEN 1 ELSE 0 END) AS n FROM items").first();
+        const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
         return json({
           user, total: totalRow ? totalRow.n : 0,
           people: (people.results || []).filter(p => !["too-close","unmatched","not-family","family","unknown"].includes(String(p.name).toLowerCase())).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),

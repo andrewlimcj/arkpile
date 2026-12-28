@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/<D1_DATABASE_ID>/query", JSON.stringify({ sql })],
+    "/d1/database/__D1_DATABASE_ID__/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -311,11 +311,12 @@ async function main() {
     assert(String(badStaging.status||badStaging.message).includes("409"), "unverified staging not 409");
     return "404/400/409 guards ok";
   });
-  await test("previews/missing lists shared item without preview", async () => {
+  await test("previews/missing excludes e2e items permanently", async () => {
     const out = (await api("/api/previews/missing?limit=200")).body;
-    assert(out.items.some(i => i.hash === h1), "h1 not in missing");
-    assert(out.total_missing >= 1, "total_missing");
-    return "missing=" + out.total_missing;
+    assert(!out.items.some(i => i.hash === h1), "e2e h1 leaked into previews/missing");
+    assert(!out.items.some(i => /^e2e[-_]/i.test(i.name || i.filename || "")), "e2e name in missing");
+    assert(out.total_missing >= 0, "total_missing");
+    return "missing=" + out.total_missing + " (e2e excluded)";
   });
   await test("preview presign + attach (backfill path)", async () => {
     const p = await api("/api/presign", { method: "POST",
@@ -683,7 +684,13 @@ async function main() {
       const gone = await chrome.waitFor("!document.getElementById('arkpile-boot-watchdog')", 3000);
       const elapsed = Date.now() - t0;
       assert(gone && elapsed >= 850, "dismissed at " + elapsed + "ms");
-      /* Stall path: reload, never ready, reset appears after 4s. */
+      /* Repeat boot within 60s: overlay suppressed, no reload-loop feel. */
+      await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test?repeat=1" });
+      await new Promise(r => setTimeout(r, 400));
+      assert(!(await chrome.evaluate("!!document.getElementById('arkpile-boot-watchdog')")),
+        "boot overlay repeated within 60s");
+      /* Stall path: clear repeat guard, reload, reset appears after 4s. */
+      await chrome.evaluate("sessionStorage.removeItem('arkpile_boot_shown')");
       const t1 = Date.now();
       await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test?stall=1" });
       const stalled = await chrome.waitFor(
@@ -865,13 +872,13 @@ async function main() {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);
       const out = await chrome.evaluate(`(() => {
-        setPeople(["PersonA","PersonB","too-close","unmatched","PersonC"]);
+        setPeople(["Lucas","Nathan","too-close","unmatched","Sharon"]);
         window.__arkpileSharedPreviews = new Map();
         const px = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
         state.items = [0,1,2].map(i => { const h=String(900+i).padStart(64,"0");
           window.__arkpileSharedPreviews.set(h, px);
           return {id:"t"+i,hash:h,name:"seed"+i+".jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
-            date:new Date("2026-12-24T00:00:00Z"),people:[],autoPeople:[],faceBoxes:[],faceResults:[{box:{x:.1,y:.1,w:.2,h:.2},label:"too-close",between:["PersonA","PersonB"]}],
+            date:new Date("2026-12-24T00:00:00Z"),people:[],autoPeople:[],faceBoxes:[],faceResults:[{box:{x:.1,y:.1,w:.2,h:.2},label:"too-close",between:["Lucas","Nathan"]}],
             burstId:"b1",fav:false,del:false,keeper:0,notes:"",url:""}; });
         state.queueIds = state.items.map(x=>x.id); state.idx = 0; state.queueLabel = "to check";
         renderPeopleSettings(); renderTag();
@@ -901,7 +908,18 @@ async function main() {
       const pg = await api("/api/items/page?limit=5");
       assert(pg.status === 200, "page " + i + " " + pg.status);
     }
-    return "5x bootstrap+page ok, total authoritative";
+    const agg = await api("/api/aggregates");
+    const pg = await api("/api/items/page?limit=5");
+    const health = await api("/health");
+    assert(agg.body.total === pg.body.total, "agg/page total mismatch (e2e leak?)");
+    assert(health.body.items === baseline.items, "health counts e2e items: " + health.body.items + " vs " + baseline.items);
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
+    for (const m of [/syncSettled/, /knownReady/, /arkpile-shared/, /isTestName/])
+      assert(m.test(shared), "boot-stable marker missing " + m);
+    assert(/watchdog-suppressed-repeat/.test(worker) && /__arkpileSyncSettled/.test(worker),
+      "overlay once-per-boot / sync-settled gate missing");
+    return "5x bootstrap+page ok, totals exclude e2e, chip gated on syncSettled";
   });
 
   await test("multipart 30MB video (create/parts/complete + CORS POST)", async () => {
