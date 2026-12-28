@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-tagprev1";
+const APP_VERSION = "2026-12-28-tagprev2";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -825,6 +825,22 @@ export default {
             ? (since ? last.updated_at : (last.captured_at || "") + "|" + last.hash) : null,
           watermark: (wm && wm.wm) || "", total: (wm && wm.n) || 0,
         });
+      }
+      if (path === "/api/previews/urls" && req.method === "POST") {
+        const hashes = [...new Set((body.hashes || []).filter(h => /^[a-f0-9]{64}$/.test(h)))].slice(0, 500);
+        const urls = {}; const missing = [];
+        if (hashes.length) {
+          const ph = hashes.map(() => "?").join(",");
+          const rows = await env.DB.prepare(
+            "SELECT hash, preview_key FROM items WHERE hash IN (" + ph + ")").bind(...hashes).all();
+          const byHash = new Map((rows.results || []).map(r => [r.hash, r.preview_key]));
+          await Promise.all(hashes.map(async h => {
+            const k = byHash.get(h);
+            if (k) urls[h] = await presign(env, "GET", k, 3600);
+            else missing.push(h);
+          }));
+        }
+        return json({ urls, missing });
       }
       if (path === "/api/previews/missing" && req.method === "GET") {
         const limit = Math.min(500, Math.max(1, Number(u.searchParams.get("limit")) || 200));

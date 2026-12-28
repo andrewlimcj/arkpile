@@ -495,6 +495,33 @@
       ? "/api/items/page?limit=500&since=" + encodeURIComponent(syncWatermark)
       : "/api/items/page?limit=500";
   }
+  let previewUrlsAt = 0;
+  async function resolveMissingPreviews(first) {
+    if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
+    const stale = Date.now() - previewUrlsAt > 50 * 60e3;
+    const want = [...state.catalog.keys()].filter(h =>
+      !state.previews.get(h) && (stale || !window.__arkpileSharedPreviews.get(h)));
+    if (!want.length) { if (first) beacon("tag-preview", "resolved=0 missing=0 catalog=" + state.catalog.size, true); return; }
+    let resolved = 0, missing = 0;
+    for (let i = 0; i < want.length; i += 500) {
+      const out = await api("/api/previews/urls", { method: "POST",
+        body: JSON.stringify({ hashes: want.slice(i, i + 500) }) });
+      for (const [h, url] of Object.entries(out.urls || {})) {
+        window.__arkpileSharedPreviews.set(h, url); resolved++;
+        if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(h, url);
+      }
+      missing += (out.missing || []).length;
+    }
+    previewUrlsAt = Date.now();
+    beacon("tag-preview", "resolved=" + resolved + " missing=" + missing +
+      " want=" + want.length + " catalog=" + state.catalog.size, true);
+    if (resolved) {
+      try { renderLibrary(true);
+        if (typeof renderTag === "function" && typeof currentItem === "function" && currentItem()) renderTag();
+        if (typeof renderViewer === "function" && state.viewerIdx >= 0) renderViewer();
+      } catch (e) { beacon("tag-preview-render-fail", friendly(e), true); }
+    }
+  }
   async function pull(first) {
     if (first) setTask("sync", "Loading shared pile…");
     const pre = first ? bootPrefetch : null;
@@ -579,6 +606,11 @@
         } catch (e) { beacon("render-fail", friendly(e), true); }
         window.__arkpileBootStage = "render-done";
       }
+      /* Delta boot returns 0 rows, so shared preview URLs never
+         populate and Tag items beyond the local preview cap show
+         placeholders. Resolve URLs for catalog hashes with no local
+         or shared preview, then re-render. */
+      resolveMissingPreviews(first).catch(() => {});
       setStatus(me.name + " · shared ✓", false);
       /* Heavy post-sync work (preview decode/backfill, black-poster
          repair, auto-upload) must not pile onto the first render —

@@ -334,6 +334,19 @@ async function main() {
     return "preview attached + GET 200";
   });
 
+  await test("previews/urls resolves delta-boot Tag previews", async () => {
+    const out = await api("/api/previews/urls", { method: "POST",
+      body: JSON.stringify({ hashes: [h1, "e".repeat(64)] }) });
+    assert(out.body.urls && out.body.urls[h1], "no url for h1: "+JSON.stringify(out).slice(0,200));
+    assert(out.body.missing.includes("e".repeat(64)), "missing not reported");
+    const g = await fetch(out.body.urls[h1]);
+    assert(g.ok && (await g.arrayBuffer()).byteLength > 0, "preview bytes");
+    const shared = await (await fetch(BASE + "/shared.js")).text();
+    assert(shared.includes("resolveMissingPreviews") && shared.includes("tag-preview"),
+      "client resolver/diag missing");
+    return "urls resolved + client resolver present";
+  });
+
   const h2 = sha256(Buffer.concat([media.mp4, Buffer.from(RUN + "2")]));
   testHashes.push(h2); testKeys.push(`staging/${h2}/e2e-video.mp4`);
   await test("proxy session PUT (video)", async () => {
