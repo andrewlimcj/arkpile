@@ -237,7 +237,7 @@
   }
   function setStatus(text, busy) {
     const el = $s("#shared-status");
-    if (el && !busy) el.textContent = syncCountLabel(); // busy: dot only, no label flicker
+    if (el) el.textContent = busy ? "Syncing\u2026" : syncCountLabel();
     const dot = $s("#shared-dot"); if (dot) dot.className = "dot" + (busy ? " busy" : "");
   }
   /* ---------- local-vs-shared visibility ----------
@@ -264,8 +264,8 @@
       total: sharedAuth + localOnly.length };
   }
   function syncCountLabel() {
-    if (!syncSettled)  // chip stable during boot sync: cached total only
-      return serverTotal != null ? serverTotal + " shared \u2713" : "shared \u2713";
+    if (!syncSettled)  // never show an unsettled count
+      return "Syncing\u2026";
     const c = syncCounts();
     if (!c.total) return "shared \u2713";
     return c.localOnly.length
@@ -343,7 +343,7 @@
       return;
     }
     failTask("localonly",
-      c.localOnly.length + " on this phone only \u2014 re-add to share",
+      c.localOnly.length + " on this phone \u2014 re-add to share when ready",
       openAdd, "Re-add", "localonly:" + c.localOnly.length);
   }
   async function api(path, opts) {
@@ -479,14 +479,14 @@
         panel.style.cssText = "position:fixed;left:12px;right:12px;top:64px;z-index:9001;background:#fffdf7;color:#2b2620;border:1px solid #e2d5b8;border-radius:16px;padding:16px;box-shadow:0 12px 32px rgba(61,54,39,.22);max-height:60vh;overflow:auto;overscroll-behavior:contain;font:14px system-ui";
         document.body.appendChild(panel); }
       panel.style.display = "block";
-      panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Loading…</p>";
+      panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Faces: " + (localStorage.getItem("arkpile_faces_synced_at") ? "last synced " + new Date(localStorage.getItem("arkpile_faces_synced_at")).toLocaleString() : "not synced yet on this device") + "</p><p>Loading…</p>";
       try {
         const out = await api("/api/bootstrap?lite=1");
         const rows = (out.activity || []).slice(0, 30).map(a =>
           "<div style=\"padding:8px 0;border-top:1px solid #eee3cb\">" +
           (a.actor || "Someone") + " · " + (a.action || "") +
           "<div style=\"opacity:.65;font-size:12px\">" + (a.created_at || "") + "</div></div>").join("");
-        panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p>" +
+        panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Faces: " + (localStorage.getItem("arkpile_faces_synced_at") ? "last synced " + new Date(localStorage.getItem("arkpile_faces_synced_at")).toLocaleString() : "not synced yet on this device") + "</p>" +
           (rows || "<p>No activity yet.</p>") +
           '<button id="sh-activity-close" style="margin-top:12px;border:0;border-radius:999px;background:#a34a28;color:#fff;padding:10px 18px;font-weight:700">Close</button>';
       } catch (e) { panel.innerHTML = "<strong>Activity</strong><p>Couldn't load activity.</p>"; }
@@ -749,7 +749,7 @@
     beacon("visibility-pause", "hidden=" + document.hidden);
     for (const xhr of [...activeUploadXhrs]) { try { xhr.abort(); } catch (e) {} }
     const t = bgTasks.get("upload");
-    if (t && !t.failed) setTask("upload", "Upload paused — resumes when ArkPile is open", t.pct);
+    if (t && !t.failed) setTask("upload", "Paused \u2014 return to resume, nothing lost", t.pct);
   }
   function resumeUploads() {
     const waiters = visibleWaiters; visibleWaiters = [];
@@ -1516,14 +1516,15 @@
       else localStorage.removeItem("arkpile_upload_queue");
     } catch (e) {}
     if (failed) failTask("upload",
-      failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload — retrying when you tap Retry",
-      () => uploadNewItems().catch(() => {}), "Retry",
+      failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload: " +
+        failedNames.slice(0, 3).join(", ") + (failedNames.length > 3 ? " +" + (failedNames.length - 3) + " more" : ""),
+      () => uploadNewItems().catch(() => {}), "Retry these " + failed,
       "upload-failed:" + failedNames.slice().sort().join(","));
     else clearTask("upload");
     // Exactly one summary toast per batch, never per-file spam.
     banner(failed
-      ? failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload — " +
-        "they stay on this phone; tap Retry in the status bar"
+      ? failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload (" +
+        failedNames.slice(0, 3).join(", ") + ") \u2014 tap Retry these " + failed + " in the status bar"
       : "Shared pile updated ✓ (" + (done + recovered) + ")", failed ? 8000 : 4000);
     decorateSyncUI();
     pull(false).catch(() => {});
@@ -1738,6 +1739,7 @@
       const skipNote = Object.entries(skippedNoThumb)
         .map(([p, n]) => n + " of " + p + "'s couldn't sync (no crop on this device — re-enrol to share)")
         .join("; ");
+      try { localStorage.setItem("arkpile_faces_synced_at", new Date().toISOString()); } catch (e) {}
       banner("Face references synced: " + uploaded + " up, " + downloaded + " learned here" +
         (repaired ? ", " + repaired + " repaired" : "") +
         (failed ? ", " + failed + " failed" : "") +
@@ -1750,6 +1752,12 @@
   }
 
   /* ---------- hooks into the app ---------- */
+  let facesAutoTimer = null;
+  window.addEventListener("arkpile:enrolled", () => {
+    if (!me) return;
+    clearTimeout(facesAutoTimer);
+    facesAutoTimer = setTimeout(() => { syncRefs().catch(() => {}); }, 1200);
+  });
   function installHooks() {
     const origCatalogPut = catalogPut;
     catalogPut = function (entry) {

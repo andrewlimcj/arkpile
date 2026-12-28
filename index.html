@@ -2601,6 +2601,18 @@ input,select{min-height:48px;border-radius:var(--r12)}
 .tag-swipe-hint{margin:6px 16px 0;text-align:center}
 #panel-tag .flow-head{position:static}
 .tag-stage{overflow:hidden}
+.age-timeline-card{display:flex;flex-direction:column}.age-timeline-card .memory-cover{flex:none}.age-timeline-card .memory-meta{flex:1}.age-timeline-card .memory-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.flow-hero-btn{margin-top:12px;background:#fffdf7;color:#2f5d3a;border:0;border-radius:999px;padding:12px 20px;font-weight:800;font-size:15px;cursor:pointer}
+.resume-banner{margin:12px 16px 0;background:var(--green-soft,#e3efe2);border:1px solid #b9d2b6;border-radius:16px;padding:12px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+.resume-banner button{border:0;border-radius:999px;background:#2f5d3a;color:#fff;padding:9px 14px;font-weight:700;cursor:pointer;white-space:nowrap}
+.parsed-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 16px 0}
+.parsed-chip{border:1px solid #d8c9a8;background:#fffdf7;border-radius:999px;padding:6px 10px;font-weight:650;cursor:pointer}
+.burst-details{margin-top:14px}.burst-details>summary{cursor:pointer;font-weight:750;padding:10px 2px}
+.enrol-check{font-size:13px;margin-top:6px;color:var(--muted,#6b6252)}
+.viewer-card.chrome-hidden .viewer-bottom,.viewer-card.chrome-hidden .viewer-head{opacity:0;pointer-events:none}
+.viewer-bottom,.viewer-head{transition:opacity .18s ease}
+@media (prefers-reduced-motion:reduce){.viewer-bottom,.viewer-head{transition:none}}
 </style>
 
 </head>
@@ -3513,7 +3525,7 @@ function faceLabelText(f){
   if(PEOPLE.includes(f.label))return f.label;
   if(f.label==="too-close")return (f.between&&f.between.length?f.between.join(" or "):"Who")+"?";
   if(f.label==="not-family")return "Not family";
-  return "Unknown";
+  return "Not sure?";
 }
 function faceBoxClass(f){
   if(PEOPLE.includes(f.label))return personClass(f.label);
@@ -4692,7 +4704,7 @@ async function addFiles(fileList,sourceLabel){
   state.libraryNotice="";
   state.addCancel=false;
   setAddBusy(true);
-  let done=0,failed=0;
+  let done=0,failed=0,alreadyKnown=0,failedNames=[];const seenHashes=new Set();
   try{
     status.innerHTML=statusLine(files.length+" chosen — reading photo 1 of "+files.length+"…",0);
     await nextFrame(); /* let the spinner paint before heavy hashing */
@@ -4719,7 +4731,7 @@ async function addFiles(fileList,sourceLabel){
           duration:null,posterTime:null,videoFrames:null,selectedFrameIdx:0,posterFrameIdx:0,
           keyframeThumb:"",videoUncertainCount:0,videoCheckError:"",
         };
-        const known=state.catalog.get(hash);
+        const known=state.catalog.get(hash);if(known||seenHashes.has(hash))alreadyKnown++;seenHashes.add(hash);
         if(known){item.people=peopleOf(known);item.noPeople=isNoPeople(known);item.legacyFamily=!!known.legacyFamily;item.fav=!!known.fav;item.del=!!known.del;item.keeper=known.keeper||0;item.notes=known.notes||"";
           /* a remembered (especially hand-corrected) date wins over the
              file's own date, so age months don't jump back on re-add */
@@ -4749,7 +4761,7 @@ async function addFiles(fileList,sourceLabel){
           status.innerHTML=statusLine("Keeping a playable copy of "+item.name+" on this device ("+fmtSize(item.size)+")…",done/files.length*100);
           await storeVideoCopy(item);
         }
-      }catch(e){failed++;}
+      }catch(e){failed++;failedNames.push(file.name);}
       done++;
       status.innerHTML=statusLine("Read "+done+" of "+files.length+"…",done/files.length*100);
     }
@@ -4767,7 +4779,7 @@ async function addFiles(fileList,sourceLabel){
       (state.items.some(it=>it.isVideo&&it.videoStoreNote==="too-large")
         ? '. A clip over '+fmtSize(MAX_STORED_VIDEO_BYTES)+' plays only this session' : '')+
       '.</p>';
-    renderBatchSummary();updateSteps();
+    state.lastAddSummary={added:added,already:alreadyKnown,skipped:skipped+failed,skippedNames:failedNames.slice(),total:files.length};renderBatchSummary();updateSteps();
     toast(added+" added — check your piles");
     if(state.step==="add")gotoStep("piles"); /* don't yank them if they wandered off */
     maybeAutoAnalyseFaces();
@@ -6686,7 +6698,7 @@ function renderFaceRefs(){
       '<div class="row">'+
       '<button class="btn small-btn" data-enrol="'+esc(person)+'">Add photos of '+esc(person)+"</button>"+
       '<button class="btn small-btn ghost" data-crop-enrol="'+esc(person)+'">Crop from a group photo</button>'+
-      '<button class="btn small-btn ghost" data-clear-person="'+esc(person)+'">Clear</button>'+
+      '<button class="btn small-btn ghost danger" data-clear-person="'+esc(person)+'">Clear references</button>'+
       "</div>"+
       '<div class="enrol-status" id="ref-'+i+'-status" aria-live="polite"></div></div>').join("")
       :'<p class="small muted">Add people first — Memories → People &amp; birthdates — then enrol their faces here.</p>';
@@ -6705,7 +6717,7 @@ function renderFaceSetup(){
     const unsavedN=r[boy].filter(ref=>ref.thumb&&ref.thumbUnsaved).length;
     const countEl=$("#ref-"+key+"-count");
     if(!countEl)return;
-    countEl.innerHTML=n
+    countEl.innerHTML=(n?'<span class="enrol-check">'+(n>=8?'✓ Enough to recognise':'○ '+(8-n)+' more to be sure ('+n+'/8)')+' · auto-syncs after enrolment</span><br>':'<span class="enrol-check">1 Add clear photos · 2 Pick their face if asked · 3 Done at 8</span><br>')+(n
       ? '<span class="'+(grew?"count-tick":"")+'"><b>'+n+'</b> reference'+(n===1?"":"s")+' enrolled ✓'+
         (learnedN?' <span class="muted">· '+learnedN+' learned from your tags</span>':"")+'</span>'+
         (noThumbN?'<br><span class="ref-device-only">'+
@@ -6714,7 +6726,7 @@ function renderFaceSetup(){
           " — re-enrol to share "+(noThumbN===1?"it":"them")+"</span>":"")+
         (unsavedN?'<br><span class="ref-device-only">Saving '+unsavedN+
           " reference photo"+(unsavedN===1?"":"s")+" on this device…</span>":"")
-      : "No references yet — add 5–15 clear photos.";
+      : "No references yet — add 5–15 clear photos.");
     const pending=(state.enrolPending&&state.enrolPending.person===boy)
       ?Math.max(0,state.enrolPending.total-state.enrolPending.done):0;
     const thumbsEl=$("#ref-"+key+"-thumbs");
@@ -6744,7 +6756,7 @@ function renderFaceSetup(){
     const clearBtn=document.querySelector('[data-clear-person="'+boy+'"]');
     if(clearBtn&&!clearBtn.dataset.armed){
       clearBtn.disabled=state.enrolBusy||state.faceBusy||!n;
-      clearBtn.textContent="Clear";
+      clearBtn.textContent="Clear references";
     }
   });
   const ready=refsReady(), any=enrolledPeople().length>0;
@@ -8732,7 +8744,7 @@ async function enrolFiles(boy,fileList,mode){
   faceStatus('<p><b>'+esc(headline)+'</b></p>');
   toast(added?added+" reference"+(added===1?"":"s")+" added for "+boy:"No references added for "+boy+" — see the reasons in the card");
   if(usedPicker){const b=document.querySelector('[data-enrol="'+boy+'"]');if(b)b.focus();}
-  if(added)maybeAutoAnalyseFaces(); /* new references may auto-tag this batch */
+  if(added){maybeAutoAnalyseFaces();try{window.dispatchEvent(new CustomEvent("arkpile:enrolled",{detail:{person:boy,added:added}}));}catch(e){}}
 }
 
 /* ============ library: photo grid, search, viewer ============ */
@@ -10292,7 +10304,7 @@ function openMemoryForm(mem,opts){
     '<label class="field" for="memory-name">Name</label>'+
     '<input type="text" id="memory-name" maxlength="80" placeholder="e.g. Swimming" autocomplete="off" value="'+
       esc(isEdit?mem.name:(opts.prefillName||""))+'">'+
-    '<label class="field" for="memory-date">Date <span class="muted">(optional)</span></label>'+
+    (isEdit?'<label class="field" for="memory-date">Date <span class="muted">(optional)</span></label>':'<p class="small muted" style="margin-top:10px">Next: pick photos. Date and cover can wait.</p><label class="field" for="memory-date">Date <span class="muted">(optional, later)</span></label>')+
     '<input type="date" id="memory-date" aria-label="Memory date (optional)" value="'+esc(isEdit&&mem.date?mem.date:"")+'">'+
     (isEdit&&members.length
       ?'<label class="field">Cover photo</label>'+
@@ -10309,7 +10321,7 @@ function openMemoryForm(mem,opts){
       :"")+
     '<div id="memory-form-status" class="small" style="margin-top:12px" aria-live="polite"></div>'+
     '<div class="sheet-actions"><button class="btn primary grow" type="submit" id="memory-form-submit">'+
-      (isEdit?"Save Memory":"Create Memory")+'</button>'+
+      (isEdit?"Save Memory":"Create & pick photos")+'</button>'+
     '<button class="btn" type="button" data-memory-close>Cancel</button></div></form>'+
     (isEdit?'<div class="viewer-remove"><div class="row between"><div><b>Delete this Memory</b>'+
       '<p class="tiny muted" style="margin-top:2px">Photos stay in your Library.</p></div>'+
@@ -10363,6 +10375,7 @@ function openMemoryForm(mem,opts){
     }else{
       openMemoryDetail(saved.id);
       toast("✓ Memory created — “"+saved.name+"”");
+      if(!(opts.initialHashes&&opts.initialHashes.length))setTimeout(()=>{const b=$("#detail-add-photos")||$("#detail-add-photos-empty");if(b)b.click();},80);
     }
   });
 }
@@ -12359,7 +12372,7 @@ document.addEventListener("DOMContentLoaded",init);
 /* person colours come from personColor() in the main script */
 const SPANS=["w2 h2","","","","","w2","","","","h2","","w2","","","","","w2 h2","","","","","","w2","","","","h2","","","","w2",""];
 const VIEWS={sort:"#view-sort",library:"#view-library",memories:"#view-memories",search:"#view-search"};
-let currentScreen="library",lastMain="library",suppressPilesOnce=false;
+let currentScreen="library",lastMain="library",suppressPilesOnce=false;const scrollMemory={};
 let activeCollection=null; /* named smart collection currently filtering Library */
 let sigChips="",sigSpot="",sigAgeRow="",sigSmart="",sigSearchHome="";
 const catalogRows=()=>Array.from(state.catalog.values());
@@ -12441,6 +12454,7 @@ function annotateMosaic(root,hideAges){
 }
 const SCREEN_ORDER=["sort","library","memories","search"];
 function showScreen(name,opts){
+  if(document.body.dataset.screen)scrollMemory[document.body.dataset.screen]=window.scrollY;
   pauseVideosIn(document); /* leaving a screen pauses its clip */
   opts=opts||{};
   /* Direction from the screen actually showing (body dataset is kept
@@ -12477,7 +12491,7 @@ function showScreen(name,opts){
     if(window.matchMedia&&window.matchMedia("(hover:hover) and (pointer:fine)").matches)
       setTimeout(()=>{const i=$("#search-input");
         if(i&&currentScreen==="search")i.focus({preventScroll:true});},60);}
-  if(!opts.keepScroll)window.scrollTo({top:0,behavior:reducedMotion()?"auto":"smooth"});
+  if(!opts.keepScroll){const y=opts.top?0:(scrollMemory[name]||0);requestAnimationFrame(()=>window.scrollTo({top:y,behavior:"instant"}));}
   updateBadge();
 }
 function applyQuery(q,label){
@@ -12573,7 +12587,7 @@ function updateBadge(){
   if(btn)btn.setAttribute("aria-label",n?"Sort, "+n+" to check: "+breakdown:"Sort, all clear");
   badge.title=breakdown;
   const pill=$("#sort-count-pill");
-  if(pill){setText(pill,state.catalogLoading?"LOADING…":n?n+" TO CHECK":"ALL CLEAR");
+  if(pill){setText(pill,state.catalogLoading?"LOADING…":"SORT");
     pill.title=breakdown;}
 }
 
@@ -12908,8 +12922,19 @@ function renderSearchResults(){
   box.removeAttribute("aria-busy");
   const rows=catalogRows().filter(r=>searchMatches(r,q))
     .sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+  const shownCount=Math.min(rows.length,300);
+  const parsed=[];const ql=q.toLowerCase();
+  PEOPLE.forEach(person=>{if(new RegExp("\\b"+person.toLowerCase()+"\\b").test(ql))parsed.push([person,person]);});
+  const ageM=ql.match(/(\d+)y\s*(\d+)m|(\d+)\s*(?:months?|m)\b/);
+  if(ageM)parsed.push(["age "+ageM[0].replace(/\s+/g,""),ageM[0]]);
+  ["favourites","favorites","videos","video","needs people","auto-tagged"].forEach(t=>{if(ql.includes(t))parsed.push([t,t]);});
+  const monthM=ql.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+20\d\d\b/);
+  if(monthM)parsed.push([monthM[0],monthM[0]]);
   if(line)line.innerHTML="<b>"+rows.length+"</b> result"+(rows.length===1?"":"s")+
-    " for “"+esc(q)+"”";
+    (rows.length>shownCount?" · showing "+shownCount:"")+" for “"+esc(q)+"”"+
+    (parsed.length?'<span class="parsed-chips">'+parsed.map(pc=>'<button type="button" class="parsed-chip" data-parsed-remove="'+esc(pc[1])+'" aria-label="Remove '+esc(pc[0])+' from search">'+esc(pc[0])+' ✕</button>').join("")+"</span>":"");
+  if(line)line.querySelectorAll("[data-parsed-remove]").forEach(b=>b.addEventListener("click",()=>{
+    const input=$("#search-input");input.value=input.value.replace(new RegExp(b.dataset.parsedRemove.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"i"),"").replace(/\s+/g," ").trim();renderSearchResults();}));
   if(!rows.length){
     const untagged=catalogRows().filter(r=>needsPeople(r)&&!isNoPeople(r)&&!isBurstReject(r)).length;
     box.innerHTML='<div class="empty search-empty"><h3>No matches for “'+esc(q)+'”</h3>'+
@@ -12949,9 +12974,9 @@ const PILE_STYLE={
   ready:{ic:"✓",bg:"var(--green-soft)"},
 };
 function pileSub(key,c){
-  if(key==="needs")return c.needs.length
-    ?"One question each"
-    :"All tagged ✓";
+  if(key==="needs"){if(!c.needs.length)return "All tagged ✓";
+    const dates=c.needs.map(x=>x.date?new Date(x.date):null).filter(Boolean).sort((a,b)=>a-b);
+    return "One question each"+(dates.length?" · waiting since "+dates[0].toLocaleDateString(undefined,{day:"numeric",month:"short"}):"");}
   if(key==="autoreview")return c.autoreview.length
     ?"Fast once-over"
     :"All reviewed ✓";
@@ -12964,7 +12989,7 @@ function pileSub(key,c){
     :(c.batchCount?"No exact copies":"Spotted when you add a batch");
   if(key==="del")return "Mark only — never deleted";
   if(key==="favourites")return plural(c.favourites.length,"item")+" in your Library";
-  if(key==="ready")return plural(c.ready.length,"item")+" ready to promote";
+  if(key==="ready")return plural(c.ready.length,"item")+" ready";
   return "";
 }
 function transformPile(btn,c){
@@ -13046,7 +13071,7 @@ function afterPiles(){
         ?"<h2>Add this week’s photos —<br>then you’re done.</h2>"
         :heroState==="checks"
           ?'<h2><span class="hero-count"></span> <span class="hero-check-word"></span> left</h2>'+
-           '<p class="hero-breakdown"></p><p class="hero-ready"></p>'
+           '<p class="hero-ready"></p><button type="button" class="flow-hero-btn" id="hero-next"></button>'
           :'<h2>All clear ✓</h2><p class="hero-ready"></p>';
     }
     if(heroState==="checks"){
@@ -13055,9 +13080,14 @@ function afterPiles(){
       const heroPop=checksChanged&&countPopAllowed("sort-hero");
       setText(countEl,String(checks));
       setText(hero.querySelector(".hero-check-word"),checks===1?"check":"checks");
-      setText(hero.querySelector(".hero-breakdown"),breakdown);
       setText(hero.querySelector(".hero-ready"),
-        plural(c.ready.length,"item")+" ready to promote");
+        c.ready.length?plural(c.ready.length,"item")+" ready":"");
+      const heroBtn=hero.querySelector("#hero-next");
+      if(heroBtn){const next=c.needs.length?["Check "+plural(c.needs.length,"face"),()=>openQueue("needs")]
+        :c.autoreview.length?["Review "+plural(c.autoreview.length,"auto-tag"),()=>openQueue("autoreview")]
+        :c.burstGroupsLeft.length?["Review "+plural(c.burstGroupsLeft.length,"burst group"),()=>openBurstReview()]
+        :["Sort duplicates",()=>openQueue("duplicates")];
+        heroBtn.textContent=next[0]+" →";heroBtn.onclick=next[1];}
       if(countEl){
         if(heroPop&&!reducedMotion()){
           countEl.classList.remove("hero-count-pop");void countEl.offsetWidth;
@@ -13117,6 +13147,15 @@ function itemThumb(it){
 const batchItems=()=>state.items.filter(i=>i.file);
 function renderTray(){
   const tray=$("#batch-tray");if(!tray)return;
+  const choose=$("#add-choose");
+  if(choose&&!choose.hidden){
+    let rb=$("#resume-banner");const c0=pileCounts();const checks0=checksTotal(c0);
+    if(c0.total&&checks0&&!state.addBusy){
+      if(!rb){rb=document.createElement("div");rb.id="resume-banner";rb.className="resume-banner";choose.insertBefore(rb,choose.firstChild);}
+      rb.innerHTML="<span><b>Batch in progress</b> — "+plural(checks0,"check")+" left</span><button type=\"button\">Continue →</button>";
+      rb.querySelector("button").onclick=()=>gotoStep("piles");
+    }else if(rb)rb.remove();
+  }
   const batch=batchItems();
   if(!batch.length){tray.innerHTML="";return;}
   const photos=batch.filter(i=>!i.isVideo).length;
@@ -13234,8 +13273,11 @@ function refreshAddSummary(enter){
   const c=pileCounts();
   const checks=checksTotal(c);
   const cards=addSummaryCards(c);
-  const heroSub=plural(c.batchCount,"item")+" in. "+
-    (checks?plural(checks,"check")+" to go.":"All clear ✓");
+  const ls=state.lastAddSummary;
+  const heroSub=ls?(ls.added+" added"+(ls.already?" · "+ls.already+" already in your pile":"")+
+    (ls.skipped?" · "+ls.skipped+" skipped"+(ls.skippedNames&&ls.skippedNames.length?" ("+ls.skippedNames.slice(0,3).join(", ")+")":""):"")+". "+
+    (checks?plural(checks,"check")+" to go.":"All clear ✓"))
+    :plural(c.batchCount,"item")+" in. "+(checks?plural(checks,"check")+" to go.":"All clear ✓");
   const noteReady=plural(c.ready.length,"item")+" ready.";
   const sig=summarySig(cards)+"#"+heroSub+"#"+noteReady;
   const entering=addSummaryEnter;addSummaryEnter=false;
@@ -13250,7 +13292,7 @@ function refreshAddSummary(enter){
   if(note){
     const bold=note.querySelector("b");
     if(bold)setText(bold,noteReady);
-    else note.innerHTML="<b>"+esc(noteReady)+"</b> Nothing archived until Promote.";
+    else note.innerHTML="<b>"+esc(noteReady)+"</b> Originals untouched.";
   }
 }
 let lastAddState=null;
@@ -13375,11 +13417,12 @@ function afterTag(){
   const count=$("#tag-count");
   const countBefore=count?count.textContent:null;
   if(count){
+    const pileName=reviewing?"Review":state.queueLabel==="Needs people / check"?"Faces":(state.queueLabel||"Tag");
     count.textContent=!total?"All clear"
-      :done?(remaining?total+" of "+total
-        :total+" of "+total+(reviewing?" reviewed"
+      :done?(remaining?pileName+" · "+total+" of "+total
+        :pileName+" · "+total+" of "+total+(reviewing?" reviewed"
           :state.queueLabel==="Needs people / check"?" checked":" done"))
-      :position+" of "+total+(reviewing?" to review":" to check");
+      :pileName+" · "+position+" of "+total;
   }
   if(!item&&!total){
     /* Tag opened without a queue (step tab / enrolment CTA): never claim
@@ -13453,6 +13496,11 @@ function afterTag(){
     }
   }
   decorateWhoButtons(document);
+  const burstBox=$("#burst-box");
+  if(burstBox&&burstBox.innerHTML&&!burstBox.querySelector(".burst-details")){
+    const mates=item.burstId?burstMates(item):[];
+    burstBox.innerHTML='<details class="burst-details"><summary>Burst of '+mates.length+' — star the keeper when ready</summary>'+burstBox.innerHTML+"</details>";
+  }
   const fav=$("#btn-fav");
   if(fav)fav.textContent=item.fav?"★ Favourite":"☆ Favourite";
   const del=$("#btn-del");
@@ -13585,10 +13633,10 @@ function afterViewer(){
   if(head&&close&&head.firstElementChild!==close)head.insertBefore(close,head.firstElementChild);
   const boxesBtn=$("#viewer-toggle-boxes");
   if(head&&boxesBtn){
-    boxesBtn.className="icon-btn";
-    boxesBtn.textContent="☺";
+    boxesBtn.className="btn small-btn";
+    boxesBtn.textContent=state.showBoxes?"☺ Boxes on":"☺ Boxes off";
     boxesBtn.title="Face boxes";
-    boxesBtn.setAttribute("aria-label","Toggle face boxes");
+    boxesBtn.setAttribute("aria-label","Toggle face boxes, currently "+(state.showBoxes?"on":"off"));
     head.appendChild(boxesBtn);
   }
   const prev=$("#viewer-prev"),next=$("#viewer-next");
@@ -13640,7 +13688,16 @@ function afterViewer(){
       if(on&&extra)extra.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"start"});
     });
     actions.appendChild(infoBtn);
+    const peopleBtn=document.createElement("button");peopleBtn.type="button";peopleBtn.textContent="☺ People";
+    peopleBtn.addEventListener("click",()=>{people.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});const f=people.querySelector("button");if(f)f.focus();});
+    actions.insertBefore(peopleBtn,actions.firstChild);
+    const capBtn=document.createElement("button");capBtn.type="button";capBtn.textContent="✎ Caption";
+    capBtn.addEventListener("click",()=>{const cb=card.querySelector("#viewer-caption-block");if(cb)cb.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});const ta=card.querySelector("#viewer-notes");if(ta)ta.focus();});
+    actions.insertBefore(capBtn,infoBtn);
     bottom.appendChild(actions);
+    const mediaImg=card.querySelector("#viewer-media img");
+    if(mediaImg&&!mediaImg.dataset.chromeBound){mediaImg.dataset.chromeBound="1";
+      mediaImg.addEventListener("click",()=>card.classList.toggle("chrome-hidden"));}
     const captionBlock=card.querySelector("#viewer-caption-block");
     if(captionBlock)bottom.appendChild(captionBlock);
     const whoLabel=card.querySelector(".viewer-who-label");
@@ -13731,7 +13788,7 @@ function setup(){
   $$(".bottom-nav [data-nav]").forEach(b=>b.addEventListener("click",()=>{
     /* Library tab = full library, every time: clears smart-collection,
        people, month, order, Memory and age views alike */
-    if(b.dataset.nav==="library")resetLibraryView();
+    if(b.dataset.nav==="library"){scrollMemory.library=0;resetLibraryView();}
     else showScreen(b.dataset.nav);
   }));
   const newMem=$("#new-mem");

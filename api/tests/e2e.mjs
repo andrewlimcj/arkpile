@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/"+(process.env.ARKPILE_D1_ID||"")+"/query", JSON.stringify({ sql })],
+    "/d1/database/<D1_DATABASE_ID>/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -1032,6 +1032,102 @@ async function main() {
         !out.chips.includes("too-close") && !out.chips.includes("unmatched"), "bogus people present: " + JSON.stringify(out));
       return "main+burst(3)+strip(3) imgs, people=" + out.people.join(",");
     });
+
+    await test("existing flows 1-9 seeded proof + screenshots", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot","Parent"]);
+        state.birthdates={Kid:"2023-01-09",Tot:"2026-01-26"}; refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        for(let i=0;i<100;i++){const h=String(i).padStart(64,"0");const hue=(i*47)%360;
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/><circle cx="200" cy="140" r="70" fill="hsl('+((hue+90)%360)+',70%,75%)"/></svg>'));
+          state.catalog.set(h,{hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
+            date:i<50?"2026-11-20T00:00:00Z":"2026-12-20T00:00:00Z",
+            people:i<60?["Kid"]:["Tot"],autoPeople:[],faceBoxes:[],notes:""});}
+        state.items=[...state.catalog.values()].slice(0,43).map((r,i)=>({id:"f"+i,hash:r.hash,name:r.name,size:1000,
+          type:"image/jpeg",isVideo:false,isHeic:false,date:new Date(r.date),people:[],autoPeople:[],
+          faceBoxes:[],faceResults:[{box:{x:.38,y:.08,w:.24,h:.16},label:"unmatched",between:[]}],
+          burstId:i<3?"b1":"",fav:false,del:false,keeper:0,notes:"",url:""}));
+        renderLibrary(true); renderPiles();
+      })()`);
+      await new Promise(r=>setTimeout(r,900));
+      // 6 Sort hero single action + 3 resume banner
+      await chrome.evaluate(`document.querySelector('[data-nav="sort"]').click()`);
+      await new Promise(r=>setTimeout(r,700)); await shot("flow-sort.png");
+      const sort = await chrome.evaluate(`({hero:document.querySelector('#sort-hero')?.innerText||"",
+        btn:document.querySelector('#hero-next')?.textContent||"",pill:document.querySelector('#sort-count-pill')?.textContent||""})`);
+      assert(/Check 43 faces/.test(sort.btn) && sort.pill==="SORT" && !/ready to promote/.test(sort.hero),
+        "sort hero wrong: "+JSON.stringify(sort));
+      await chrome.evaluate(`gotoStep("add"); showAddState("choose"); renderTray();`);
+      await new Promise(r=>setTimeout(r,500)); await shot("flow-add.png");
+      const add = await chrome.evaluate(`({resume:document.querySelector('#resume-banner')?.innerText||""})`);
+      assert(/Batch in progress/.test(add.resume) && /Continue/.test(add.resume), "resume banner missing "+JSON.stringify(add));
+      await chrome.evaluate(`state.lastAddSummary={added:90,already:7,skipped:3,skippedNames:["a.heic"],total:100};
+        showAddState("done"); refreshAddSummary(true);`);
+      await new Promise(r=>setTimeout(r,400));
+      const doneSub = await chrome.evaluate("document.querySelector('#done-hero-sub')?.textContent||''");
+      assert(/90 added/.test(doneSub)&&/7 already/.test(doneSub)&&/3 skipped/.test(doneSub),"add summary "+doneSub);
+      // 2 Tag one-job
+      await chrome.evaluate(`state.queueIds=state.items.map(x=>x.id);state.idx=0;state.queueLabel="Needs people / check";gotoStep("tag");`);
+      await new Promise(r=>setTimeout(r,800)); await shot("flow-tag.png");
+      const tag = await chrome.evaluate(`({count:document.querySelector('#tag-count')?.textContent||"",
+        burst:!!document.querySelector('#burst-box .burst-details'),burstOpen:document.querySelector('#burst-box .burst-details')?.open,
+        label:document.querySelector('.face-tag-label')?.textContent||""})`);
+      assert(/^Faces · 1 of 43$/.test(tag.count)&&tag.burst&&tag.burstOpen===false&&tag.label==="Not sure?",
+        "tag one-job wrong "+JSON.stringify(tag));
+      // 4 Library scroll restoration
+      await chrome.evaluate(`document.querySelector('[data-nav="library"]').click();`);
+      await new Promise(r=>setTimeout(r,600));
+      await chrome.evaluate("window.scrollTo(0,900)");
+      await new Promise(r=>setTimeout(r,300));
+      const y1 = await chrome.evaluate("window.scrollY");
+      await chrome.evaluate(`document.querySelector('[data-nav="memories"]').click()`);
+      await new Promise(r=>setTimeout(r,600)); await shot("flow-memories.png");
+      await chrome.evaluate(`document.querySelector('[data-nav="library"]').click()`);
+      await new Promise(r=>setTimeout(r,700)); await shot("flow-library.png");
+      const y2 = await chrome.evaluate("window.scrollY");
+      assert(y1>500 && Math.abs(y2-y1)<160, "scroll not restored y1="+y1+" y2="+y2);
+      // 7 Search parsed chips
+      await chrome.evaluate(`document.querySelector('[data-nav="search"]').click();
+        const i=document.querySelector('#search-input');i.value="Kid 3y 11m";i.dispatchEvent(new Event("input",{bubbles:true}));`);
+      await new Promise(r=>setTimeout(r,800)); await shot("flow-search.png");
+      const search = await chrome.evaluate(`({line:document.querySelector('#search-results-line')?.innerText||"",
+        chips:[...document.querySelectorAll('.parsed-chip')].map(b=>b.textContent),
+        tiles:document.querySelectorAll('#search-results .tile').length})`);
+      assert(search.chips.length>=2 && search.tiles>0, "search chips/tiles "+JSON.stringify(search));
+      // 8 Viewer action row
+      await chrome.evaluate(`openViewer([...state.catalog.keys()],[...state.catalog.keys()][0]);`);
+      await new Promise(r=>setTimeout(r,900)); await shot("flow-viewer.png");
+      const viewer = await chrome.evaluate(`({actions:document.querySelector('.action-row')?.innerText||"",
+        boxes:document.querySelector('#viewer-toggle-boxes')?.textContent||""})`);
+      assert(/People/.test(viewer.actions)&&/Caption/.test(viewer.actions)&&/Memory/.test(viewer.actions)&&
+        /Favourite/.test(viewer.actions)&&/Boxes (on|off)/.test(viewer.boxes),"viewer row "+JSON.stringify(viewer));
+      await chrome.evaluate("closeViewer()");
+      // 9 Memories create order
+      await chrome.evaluate(`document.querySelector('[data-nav="memories"]').click();openMemoryForm(null,{});`);
+      await new Promise(r=>setTimeout(r,600)); await shot("flow-memory-create.png");
+      const memForm = await chrome.evaluate("document.querySelector('#memory-modal-card')?.innerText||''");
+      assert(/Next: pick photos/.test(memForm)&&/Create & pick photos/.test(memForm),"memory form "+memForm.slice(0,200));
+      await chrome.evaluate("closeMemoryModal()");
+      // 5 Enrolment checklist
+      await chrome.evaluate(`document.querySelector('[data-nav="sort"]').click();gotoStep("add");
+        const refs=loadRefs();refs.Kid=Array.from({length:9},(_,i)=>({id:"r"+i,d:new Array(128).fill(0),thumb:"",src:"enrolled",name:"k"+i}));
+        refs.Tot=Array.from({length:3},(_,i)=>({id:"t"+i,d:new Array(128).fill(0),thumb:"",src:"enrolled",name:"t"+i}));
+        saveRefs(refs);renderFaceRefs();renderFaceSetup();
+        document.querySelector('#face-refs')?.scrollIntoView();`);
+      await new Promise(r=>setTimeout(r,700)); await shot("flow-enrol.png");
+      const enrol = await chrome.evaluate("document.querySelector('#face-refs')?.innerText||''");
+      assert(/Enough to recognise/.test(enrol)&&/5 more to be sure/.test(enrol)&&/Clear references/.test(enrol),
+        "enrol checklist "+enrol.slice(0,300));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "sort/add/tag/library/search/viewer/memory/enrol proof screenshots flow-*.png";
+    });
   } catch (e) {
     record("browser suite launch", false, e.message);
   } finally {
@@ -1053,7 +1149,7 @@ async function main() {
     assert(health.body.items === baseline.items, "health counts e2e items: " + health.body.items + " vs " + baseline.items);
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
-    for (const m of [/syncSettled/, /knownReady/, /arkpile-shared/, /isTestName/])
+    for (const m of [/syncSettled/, /knownReady/, /arkpile-shared/, /isTestName/, /Syncing/, /Retry these/, /Paused/, /arkpile:enrolled/, /arkpile_faces_synced_at/])
       assert(m.test(shared), "boot-stable marker missing " + m);
     assert(/watchdog-suppressed-repeat/.test(worker) && /__arkpileSyncSettled/.test(worker),
       "overlay once-per-boot / sync-settled gate missing");
