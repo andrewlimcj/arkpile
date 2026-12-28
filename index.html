@@ -913,8 +913,9 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .brand .brand-tag{font-size:12px;font-style:italic;color:var(--muted)}
 /* ArkPile mark: ark roof over a pile of photos, hull on the flood.
    One lockup — mark + ArkPile wordmark — sits in every tab's topbar
-   at the same size and position; the small line under the wordmark
-   names the tab (Library carries the tagline instead). */
+   (and the Add step's) at the same size and position; the small line
+   under the wordmark names the tab (Library and Add carry the
+   tagline instead, as their headings name the screen). */
 .ark-mark{--mark-roof:#c96f4a;--mark-bar1:#d99a3d;--mark-bar2:#3e7c59;
   --mark-hull:#a8552f;--mark-wave:#3e7c59;--mark-window:#fffdf7;
   flex:none;display:block}
@@ -922,11 +923,6 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .ark-bar1{fill:var(--mark-bar1)}.ark-bar2{fill:var(--mark-bar2)}
 .ark-hull{fill:var(--mark-hull)}
 .ark-wave{fill:none;stroke:var(--mark-wave);stroke-width:2.6;stroke-linecap:round}
-.setup-brand{display:flex;flex-direction:column;align-items:center;gap:1px;margin-bottom:10px}
-.setup-brand .ark-mark{width:48px;height:48px;margin-bottom:4px}
-.setup-brand .brand-name{font-family:var(--serif);font-size:25px;line-height:1.1}
-.setup-brand .brand-pile{color:var(--terra-d);font-style:italic}
-.setup-brand .brand-tag{font-family:var(--serif);font-size:13px;font-style:italic;color:var(--muted)}
 .choose-card .ark-mark{width:48px;height:48px;margin:0 auto}
 .empty .ark-mark{width:54px;height:54px;margin:0 auto}
 .app-foot{display:flex;align-items:center;justify-content:center;gap:9px;
@@ -1221,6 +1217,9 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .flow-head h2{font-family:var(--serif);font-weight:500;font-size:24px;margin:0;line-height:1.1}
 .flow-head small{color:var(--muted);display:block;margin-top:2px;font-size:12.5px}
 .flow-head .mock-pill{margin-left:auto}
+/* Add carries the same brand topbar as the tabs, above its flow head;
+   the pill lives in that topbar, so the flow head sits closer under it */
+#panel-add .flow-head{padding-top:6px}
 
 /* add flow */
 .choose-card{margin:14px 16px 0;background:var(--card);border:1.5px dashed #cfb98f;border-radius:24px;
@@ -2521,10 +2520,12 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
 
     <!-- ADD (mock flow screen) -->
     <section id="panel-add" class="hidden">
+      <div class="topbar">
+        <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Preserving what matters</span></span></span><span class="mock-pill">ON THIS DEVICE</span></div>
+      </div>
       <div class="flow-head">
         <button class="back-btn" data-goto="piles" aria-label="Back to Sort piles">← Sort</button>
         <div><h2>Add</h2><small>Step 1 of 4</small></div>
-        <span class="mock-pill">ON THIS DEVICE</span>
       </div>
       <div id="add-choose">
         <div class="choose-card">
@@ -2537,7 +2538,6 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
           <p class="small muted" id="folder-note" style="margin:12px 0 0">A folder is read whole, subfolders included (MacBook Chrome).</p>
         </div>
         <div class="choose-card" id="people-setup-card" hidden>
-          <div class="setup-brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-name">Ark<span class="brand-pile">Pile</span></span><span class="brand-tag">Preserving what matters through the flood of photos</span></div>
           <h3>Who are you sorting for?</h3>
           <p>Add the people in your photos — you can tag them, enrol their faces for auto-tagging, and (with a birthdate) see age timelines. Stored only on this device.</p>
           <div class="people-settings" data-people-settings style="text-align:left"></div>
