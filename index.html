@@ -8873,7 +8873,7 @@ async function confirmClearLibrary(){
 }
 let __libSig="";
 function renderLibrary(force){
-  const sig=state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
+  const sig=JSON.stringify(state.libView||{})+"|"+state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
   if(!force&&sig===__libSig&&document.querySelector(".lib-grid .tile"))return;
   __libSig=sig;
   const sort=$("#lib-sort")?$("#lib-sort").value:"new";
