@@ -439,7 +439,7 @@ ul.tight{margin:8px 0;padding-left:20px} ul.tight li{margin:4px 0}
 .fp-face .fp-num{position:absolute;top:-15px;left:-15px;width:34px;height:34px;border-radius:50%;background:var(--terra);
   color:#fff;font-weight:800;display:grid;place-items:center;border:2.5px solid #fff;font-size:17px;pointer-events:none}
 .fp-face:hover,.fp-face:focus-visible{border-color:var(--gold);background:rgba(255,217,61,.2)}
-.fp-face.chosen{border-color:#57c785;background:rgba(87,199,133,.28);animation:tick .34s ease}
+.fp-face.chosen{border-color:#57c785;background:rgba(87,199,133,.28);animation:fpChosen .34s ease}
 .fp-face.chosen .fp-num{background:var(--green)}
 .fp-chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px;margin-top:12px}
 .fp-chip{display:flex;gap:10px;align-items:center;border:2px solid var(--line);background:var(--surface);
@@ -691,7 +691,7 @@ details summary,.details-body{padding-inline:16px}
 @keyframes panelPrev{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:none}}
 @keyframes staggerIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes countPop{35%{transform:scale(1.14)}}
-@keyframes faceDraw{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
+@keyframes faceDraw{from{opacity:0}}
 @keyframes viewerIn{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
 @keyframes listFade{from{opacity:.45;transform:translateY(4px)}to{opacity:1;transform:none}}
 @keyframes sheen{from{background-position:180% 0}to{background-position:-80% 0}}
@@ -896,7 +896,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @keyframes riseIn{from{opacity:.25;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes tileIn{from{opacity:.3;transform:scale(.97)}to{opacity:1;transform:none}}
-@keyframes drawIn{from{opacity:0;transform:scale(1.25)}to{opacity:1;transform:none}}
+@keyframes drawIn{from{opacity:0}}
 @keyframes popIn{0%{transform:scale(.6)}60%{transform:scale(1.18)}100%{transform:scale(1)}}
 @keyframes zoomFade{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
 @keyframes sheetUp{from{opacity:0;transform:translateY(26px)}to{opacity:1;transform:none}}
@@ -1401,7 +1401,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .face-box::after{content:"";position:absolute;inset:-6px}
 .face-box.small-face::after{inset:-14px}
 .face-box.p0,.face-box.p1,.face-box.p2,.face-box.p3,.face-box.p4,.face-box.p5,.face-box.p6,.face-box.p7{border-color:#a9d3b8}
-.face-box.uncertain{border:2px dashed #ffd98a;background:rgba(255,217,138,.08);animation:pulse 1.6s ease-in-out infinite}
+.face-box.uncertain{border:2px dashed #ffd98a;background:rgba(255,217,138,.08);animation:uncertainPulse 1.6s ease-in-out infinite}
 .face-box.unknown{border:2px dashed #ffd98a;background:rgba(255,217,138,.08)}
 .face-box.not-family{border-color:rgba(255,255,255,.6);border-style:dotted;opacity:.8}
 .face-box.selected{box-shadow:0 0 0 3px #ffd98a,0 0 0 5px rgba(0,0,0,.5);z-index:4}
@@ -1416,7 +1416,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .face-box-remove{position:absolute;z-index:6;width:34px;height:34px;min-height:34px;padding:0;
   border-radius:50%;border:2px solid #fff;background:rgba(40,40,38,.92);color:#fff;font-size:15px;
   font-weight:800;line-height:1;display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.55);
-  transform:translate(-50%,-50%);animation:popIn .3s ease both}
+  transform:translate(-50%,-50%);animation:faceFade .3s ease both}
 .draw-overlay{position:absolute;inset:0;z-index:6;cursor:crosshair;touch-action:none;background:rgba(10,10,8,.18)}
 .missed-box{position:absolute;border:2px dashed #ffd98a;border-radius:10px;background:rgba(255,217,138,.14);
   box-shadow:0 0 0 1px rgba(0,0,0,.4);pointer-events:none}
@@ -2372,6 +2372,51 @@ img.skel-fade{transition:opacity .28s ease,transform .35s ease}
 .people-settings .add-person{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
 .people-settings .add-person .btn{grid-column:1/-1}
 @media(max-width:560px){.people-settings .person-fields,.people-settings .add-person{grid-template-columns:1fr}}
+/* ===== Face boxes never move on press/select =====
+   .fp-face and .face-box-remove are centred with translate(-50%,-50%);
+   any :active scale or scale keyframe would override that translate and
+   jump the box off the face. Pin their transforms in every state and keep
+   selection feedback to colour/badge/shadow only. (.missed-box and
+   .fp-cropbox carry no transform or animation, so they need no guard.)
+   Selection animation is subtle and geometry-safe: border/background/
+   shadow transitions, a soft ring pulse that fades out, the enrolment
+   number badge pops, and the Tag/viewer label chip settles. Only the
+   badge and label ever transform — the box rect is identical idle,
+   mid-animation, and selected. */
+@keyframes fpChosen{0%{box-shadow:0 0 0 1px rgba(0,0,0,.25),0 0 0 0 rgba(87,199,133,.55)}
+  100%{box-shadow:0 0 0 1px rgba(0,0,0,.25),0 0 0 12px rgba(87,199,133,0)}}
+@keyframes fpNumPop{0%{transform:scale(.7)}55%{transform:scale(1.18)}100%{transform:scale(1)}}
+@keyframes faceSelectPulse{
+  0%{box-shadow:0 0 0 3px #ffd98a,0 0 0 5px rgba(0,0,0,.5),0 0 0 5px rgba(255,217,138,.55)}
+  100%{box-shadow:0 0 0 3px #ffd98a,0 0 0 5px rgba(0,0,0,.5),0 0 0 17px rgba(255,217,138,0)}}
+@keyframes faceLabelSettle{from{opacity:.35;transform:translateY(3px)}
+  to{opacity:1;transform:translateY(0)}}
+@keyframes uncertainPulse{0%,100%{background:rgba(255,217,138,.08)}
+  50%{background:rgba(255,217,138,.24)}}
+@keyframes faceFade{from{opacity:0}}
+.fp-face,.fp-face:active,.fp-face.chosen{transform:translate(-50%,-50%)}
+.face-box,.face-box:active,.face-box.selected{transform:none}
+.face-box-remove,.face-box-remove:active{transform:translate(-50%,-50%)}
+/* enrolment picker: green border fade, ring pulse, badge pop */
+.fp-face{transition:border-color .18s ease,background-color .18s ease,box-shadow .18s ease}
+.fp-face .fp-num{transition:background-color .18s ease}
+.fp-face.chosen{animation:fpChosen .25s ease-out}
+.fp-face.chosen .fp-num{animation:fpNumPop .22s var(--ease-out)}
+/* Tag/viewer: shadow transition + ring pulse; label chip settles.
+   Boxes carry an inline stagger animation-delay for their draw-in, so
+   the selection pulse explicitly starts at 0s. A selected uncertain
+   box keeps its gentle background pulse after the ring fades. */
+.face-box{transition:border-color .18s ease,background-color .18s ease,box-shadow .18s ease}
+.face-box.selected{animation:faceSelectPulse .25s ease-out;animation-delay:0s!important}
+.face-box.uncertain.selected{animation:faceSelectPulse .25s ease-out,
+  uncertainPulse 1.6s ease-in-out .25s infinite;animation-delay:0s,.25s!important}
+.face-box.selected + .face-tag-label{animation:faceLabelSettle .2s var(--ease-out)}
+@media(prefers-reduced-motion:reduce){
+  .fp-face,.fp-face .fp-num,.face-box{transition:none}
+  .fp-face.chosen,.fp-face.chosen .fp-num,.face-box.selected,
+  .face-box.uncertain.selected,.face-box.selected + .face-tag-label,
+  .face-box.uncertain{animation:none!important}
+}
 </style>
 
 </head>
