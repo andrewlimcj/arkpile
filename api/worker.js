@@ -11,7 +11,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-28-uploadfix1";
+const APP_VERSION = "2026-12-28-bootsplash2";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -146,7 +146,7 @@ const UPLOAD_EXTS = new Set(["jpg","jpeg","png","gif","webp","heic","heif","avif
 const UPLOAD_MAX = 95 * 1024 * 1024;
 async function proxyUploadInner(env, req, hash, url) {
   const kind = url.searchParams.get("kind") || "original";
-  const len = Number(req.headers.get("Content-Length") || url.searchParams.get("size") || 0);
+  const len = Math.max(Number(req.headers.get("Content-Length") || 0), Number(url.searchParams.get("size") || 0));
   const ctype = (req.headers.get("Content-Type") || "application/octet-stream").split(";")[0].trim();
   if (!/^(image|video)\//.test(ctype) && ctype !== "application/octet-stream")
     return err("bad content type", 415);
@@ -451,13 +451,20 @@ async function serveApp(req, env, ctx) {
     "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self' data:",
   ].join("; ");
   const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();"
-    + "setTimeout(function(){if(window.__arkpileBooted)return;"
+    + "function uiReady(){var t=(document.body&&document.body.innerText)||'';"
+    + "return /Sort|Library|Memories|Sign in|shared/.test(t)&&t.length>40;}"
+    + "setTimeout(function(){if(uiReady())return;"
     + "var d=document.createElement('div');d.id='arkpile-boot-watchdog';"
     + "d.setAttribute('style','position:fixed;inset:0;z-index:99999;background:#f7f2e7;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#3d3627;padding:24px;text-align:center');"
     + "d.innerHTML='<div style=\"font-size:22px;font-weight:700\">ArkPile is taking a while\u2026</div>"
-    + "<div style=\"font-size:14.5px;color:#6b6250;max-width:320px\">Your photos are safe in the shared pile. Tap reload \u2014 if it keeps happening, clear only \u201cCached images and files\u201d in Chrome settings (never site data).</div>"
-    + "<button onclick=\"location.reload()\" style=\"border:0;border-radius:12px;background:#3e7c59;color:#fff;font:700 16px system-ui;padding:14px 28px\">Reload ArkPile</button>';"
-    + "(document.body||document.documentElement).appendChild(d);},5000);})();</" + "script>";
+    + "<div style=\"font-size:14.5px;color:#6b6250;max-width:320px\">Your photos are safe in the shared pile. Tap reset app cache \u2014 it keeps your sign-in, catalog and face enrolments.</div>"
+    + "<button id=\"arkpile-boot-reset\" style=\"border:0;border-radius:12px;background:#3e7c59;color:#fff;font:700 16px system-ui;padding:14px 28px\">Reset app cache &amp; reload</button>';"
+    + "(document.body||document.documentElement).appendChild(d);"
+    + "document.getElementById('arkpile-boot-reset').onclick=function(){"
+    + "var done=function(){location.replace('/?r='+Date.now())};"
+    + "var jobs=[];try{if(window.caches)jobs.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k)}))}))}catch(e){}"
+    + "try{if(navigator.serviceWorker)jobs.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))}))}catch(e){}"
+    + "Promise.all(jobs).then(done,done);setTimeout(done,3000);};},5000);})();</" + "script>";
   html = html
     .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
       `<meta http-equiv="Content-Security-Policy" content="${csp}">`)

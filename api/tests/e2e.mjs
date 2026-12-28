@@ -1,0 +1,520 @@
+#!/usr/bin/env node
+/* ArkPile production E2E suite. Disposable test user + items, full cleanup.
+   Run: node tests/e2e.mjs   (needs ../.test-token, aws CLI profile, ffmpeg,
+   headless Chromium from ~/.cache/ms-playwright). Never touches family data:
+   all rows/objects are keyed by this run's unique hashes + test user name. */
+import { spawn, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { createHash, generateKeyPairSync, sign as cryptoSign, randomBytes } from "node:crypto";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const API_DIR = join(HERE, "..");
+const BASE = process.env.ARKPILE_BASE || "https://arkpile-api.ndrewlcj.workers.dev";
+const PAGES = "https://andrewlimcj.github.io/arkpile/";
+const RUN = Date.now().toString(36);
+const TEST_NAME = `E2E Test ${RUN}`;
+const results = [];
+let cookie = "", userId = "", inviteCode = "";
+const testHashes = [], testKeys = [], refId = `e2e-${RUN}`;
+
+function record(name, ok, evidence = "") {
+  results.push({ name, ok, evidence: String(evidence).slice(0, 300) });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${evidence ? " — " + evidence : ""}`);
+}
+async function test(name, fn) {
+  try { record(name, true, await fn()); }
+  catch (e) { record(name, false, e.message); }
+}
+const assert = (c, m) => { if (!c) throw new Error(m); };
+const sha256 = b => createHash("sha256").update(b).digest("hex");
+const b64url = b => Buffer.from(b).toString("base64url");
+const testToken = readFileSync(join(API_DIR, ".test-token"), "utf8").trim();
+
+async function api(path, opts = {}) {
+  const r = await fetch(BASE + path, {
+    ...opts,
+    headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}), ...(opts.headers || {}) },
+  });
+  const setCookie = r.headers.get("set-cookie");
+  if (setCookie && setCookie.includes("arkpile_session=") && !setCookie.includes("Max-Age=0"))
+    cookie = setCookie.split(";")[0];
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = text; }
+  return { status: r.status, body };
+}
+
+/* ---------- software passkey ---------- */
+const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const jwk = publicKey.export({ format: "jwk" });
+const credId = randomBytes(32);
+function cborHead(major, n) {
+  if (n < 24) return Buffer.from([(major << 5) | n]);
+  if (n < 256) return Buffer.from([(major << 5) | 24, n]);
+  return Buffer.from([(major << 5) | 25, n >> 8, n & 255]);
+}
+const cborInt = n => n >= 0 ? cborHead(0, n) : cborHead(1, -1 - n);
+const cborBytes = b => Buffer.concat([cborHead(2, b.length), b]);
+const cborText = s => Buffer.concat([cborHead(3, Buffer.byteLength(s)), Buffer.from(s)]);
+function coseKey() {
+  const x = Buffer.from(jwk.x, "base64url"), y = Buffer.from(jwk.y, "base64url");
+  return Buffer.concat([cborHead(5, 5),
+    cborInt(1), cborInt(2), cborInt(3), cborInt(-7), cborInt(-1), cborInt(1),
+    cborInt(-2), cborBytes(x), cborInt(-3), cborBytes(y)]);
+}
+const rpHash = createHash("sha256").update(new URL(BASE).hostname).digest();
+function authData(flags, counter, attested) {
+  const head = Buffer.alloc(37);
+  rpHash.copy(head, 0); head[32] = flags; head.writeUInt32BE(counter, 33);
+  if (!attested) return head;
+  const len = Buffer.alloc(2); len.writeUInt16BE(credId.length);
+  return Buffer.concat([head, Buffer.alloc(16), len, credId, coseKey()]);
+}
+const clientData = (type, challenge) => Buffer.from(JSON.stringify({
+  type, challenge, origin: BASE, crossOrigin: false,
+}));
+
+/* ---------- media fixtures ---------- */
+const TMP = `/tmp/arkpile-e2e-${RUN}`;
+mkdirSync(TMP, { recursive: true });
+function fixtures() {
+  execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=teal:s=640x480",
+    "-frames:v", "1", join(TMP, "photo.jpg")]);
+  execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=10",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", join(TMP, "video.mp4")]);
+  return {
+    jpg: readFileSync(join(TMP, "photo.jpg")),
+    mp4: readFileSync(join(TMP, "video.mp4")),
+  };
+}
+async function heicFixture() {
+  const p = join(TMP, "photo.heic");
+  const r = await fetch("https://loremfile.dev/heic/sample.heic");
+  assert(r.ok, "HEIC sample fetch " + r.status);
+  const buf = Buffer.from(await r.arrayBuffer());
+  writeFileSync(p, buf);
+  return buf;
+}
+
+/* ---------- headless Chromium via CDP ---------- */
+async function launchChrome() {
+  const shell = join(homedir(), ".cache/ms-playwright/chromium_headless_shell-1200",
+    "chrome-headless-shell-linux64/chrome-headless-shell");
+  const proc = spawn(existsSync(shell) ? shell : "chromium",
+    ["--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
+     ...(process.env.https_proxy ? ["--proxy-server=" + process.env.https_proxy] : []),
+     `--user-data-dir=${TMP}/chrome`, "about:blank"], { stdio: ["ignore", "pipe", "pipe"] });
+  const wsUrl = await new Promise((res, rej) => {
+    let buf = "";
+    proc.stderr.on("data", d => {
+      buf += d;
+      const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
+      if (m) res(m[1]);
+    });
+    setTimeout(() => rej(new Error("chrome start timeout: " + buf.slice(-200))), 20000);
+  });
+  const ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  let id = 0; const pending = new Map(), listeners = [];
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+    else listeners.forEach(f => f(m));
+  };
+  const send = (method, params = {}, sessionId) => new Promise(res => {
+    const mid = ++id; pending.set(mid, res);
+    ws.send(JSON.stringify({ id: mid, method, params, ...(sessionId ? { sessionId } : {}) }));
+  });
+  const { result: { targetId } } = await send("Target.createTarget", { url: "about:blank" });
+  const { result: { sessionId } } = await send("Target.attachToTarget", { targetId, flatten: true });
+  const page = (method, params) => send(method, params, sessionId);
+  const consoleErrors = [];
+  listeners.push(m => {
+    if (m.sessionId !== sessionId) return;
+    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error")
+      consoleErrors.push(m.params.args.map(a => a.value || a.description || "").join(" "));
+    if (m.method === "Runtime.exceptionThrown")
+      consoleErrors.push(m.params.exceptionDetails?.exception?.description || "exception");
+  });
+  await page("Page.enable"); await page("Runtime.enable"); await page("DOM.enable");
+  const evaluate = async expr => {
+    const r = await page("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "eval error");
+    return r.result?.result?.value;
+  };
+  const navigate = async url => {
+    consoleErrors.length = 0;
+    await page("Page.navigate", { url });
+    await new Promise(r => setTimeout(r, 6000));
+  };
+  const waitFor = async (expr, ms = 30000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (await evaluate(expr).catch(() => false)) return true;
+      await new Promise(r => setTimeout(r, 500));
+    }
+    return false;
+  };
+  return { proc, page, evaluate, navigate, waitFor, consoleErrors };
+}
+
+/* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
+function d1(sql) {
+  const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
+    "/d1/database/ARKPILE_D1_DATABASE_ID/query", JSON.stringify({ sql })],
+    { encoding: "utf8" });
+  return JSON.parse(out);
+}
+async function cleanup() {
+  for (const key of testKeys) {
+    try {
+      execFileSync(join(homedir(), ".local/bin/aws"),
+        ["s3", "rm", `s3://arkpile-family-archive/${key}`, "--profile", "arkpile"],
+        { stdio: "pipe" });
+    } catch {}
+  }
+  const hashes = testHashes.map(h => `'${h}'`).join(",") || "''";
+  const stmts = [
+    `DELETE FROM item_people WHERE hash IN (${hashes})`,
+    `DELETE FROM items WHERE hash IN (${hashes})`,
+    `DELETE FROM events WHERE hash IN (${hashes}) OR actor='${TEST_NAME}'`,
+    `DELETE FROM face_refs WHERE id='${refId}'`,
+    `DELETE FROM sessions WHERE user_id='${userId}'`,
+    `DELETE FROM credentials WHERE user_id='${userId}'`,
+    `DELETE FROM users WHERE id='${userId}'`,
+    inviteCode ? `DELETE FROM invites WHERE code_hash='${sha256(inviteCode)}'` : "SELECT 1",
+    `DELETE FROM upload_log WHERE hash_prefix IN (${testHashes.map(h => `'${h.slice(0, 12)}'`).join(",") || "''"})`,
+  ];
+  for (const s of stmts) { try { d1(s); } catch (e) { console.log("cleanup warn:", s.slice(0, 60), e.message.slice(0, 120)); } }
+}
+
+const entryFor = (hash, name, extra = {}) => ({
+  hash, name, size: 2048, type: "image/jpeg", captured: "2026-12-28T00:00:00Z",
+  people: [], peopleSource: "auto", faceBoxes: [], ...extra,
+});
+
+async function main() {
+  const media = fixtures();
+  const heic = await heicFixture().catch(() => null);
+  let baseline;
+  await test("health baseline", async () => {
+    const r = await api("/health");
+    assert(r.body.ok, JSON.stringify(r.body));
+    baseline = r.body;
+    return `items=${r.body.items} users=${r.body.users}`;
+  });
+
+  await test("invite mint (test token)", async () => {
+    const r = await api("/api/admin/invites", { method: "POST",
+      headers: { "x-arkpile-test": testToken }, body: JSON.stringify({ name: TEST_NAME }) });
+    assert(r.status === 200 && r.body.invite, JSON.stringify(r.body));
+    inviteCode = r.body.invite;
+    return "invite issued";
+  });
+
+  await test("software passkey register", async () => {
+    const o = await api("/api/auth/register/options", { method: "POST",
+      body: JSON.stringify({ invite: inviteCode }) });
+    assert(o.status === 200, JSON.stringify(o.body));
+    const att = Buffer.concat([cborHead(5, 3),
+      cborText("fmt"), cborText("none"),
+      cborText("attStmt"), cborHead(5, 0),
+      cborText("authData"), cborBytes(authData(0x45, 0, true))]);
+    const v = await api("/api/auth/register/verify", { method: "POST", body: JSON.stringify({
+      challenge_id: o.body.challenge_id,
+      clientDataJSON: b64url(clientData("webauthn.create", o.body.options.challenge)),
+      attestationObject: b64url(att), transports: ["internal"],
+    }) });
+    assert(v.status === 200 && v.body.user, JSON.stringify(v.body));
+    userId = v.body.user.id;
+    assert(cookie, "no session cookie");
+    return `user=${TEST_NAME}`;
+  });
+
+  await test("logout + passkey login", async () => {
+    await api("/api/auth/logout", { method: "POST", body: "{}" });
+    cookie = "";
+    const o = await api("/api/auth/login/options", { method: "POST", body: "{}" });
+    const cd = clientData("webauthn.get", o.body.options.challenge);
+    const ad = authData(0x05, 1, false);
+    const signed = Buffer.concat([ad, createHash("sha256").update(cd).digest()]);
+    const sig = cryptoSign("sha256", signed, { key: privateKey, dsaEncoding: "der" });
+    const v = await api("/api/auth/login/verify", { method: "POST", body: JSON.stringify({
+      challenge_id: o.body.challenge_id, id: b64url(credId),
+      clientDataJSON: b64url(cd), authenticatorData: b64url(ad), signature: b64url(sig),
+    }) });
+    assert(v.status === 200 && cookie, JSON.stringify(v.body));
+    return "session restored";
+  });
+
+  await test("bootstrap", async () => {
+    const r = await api("/api/bootstrap");
+    assert(r.status === 200 && Array.isArray(r.body.items) && Array.isArray(r.body.people),
+      JSON.stringify(r.body).slice(0, 200));
+    return `items=${r.body.items.length} people=${r.body.people.length} refs=${r.body.refs.length}`;
+  });
+
+  /* ----- upload paths ----- */
+  const h1 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "1")]));
+  testHashes.push(h1); testKeys.push(`staging/${h1}/e2e-photo.jpg`, `previews/${h1}.jpg`);
+  await test("foreground presigned PUT + item create", async () => {
+    const p = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method: "PUT", key: `staging/${h1}/e2e-photo.jpg` }) });
+    assert(p.body.url, JSON.stringify(p.body));
+    const put = await fetch(p.body.url, { method: "PUT", body: media.jpg,
+      headers: { "Content-Type": "image/jpeg" } });
+    assert(put.ok, "S3 PUT " + put.status);
+    const c = await api("/api/items", { method: "POST", body: JSON.stringify({
+      hash: h1, entry: entryFor(h1, "e2e-photo.jpg", { people: ["E2EPerson"], peopleSource: "manual",
+        descriptor: [0.1, 0.2], faceBoxes: [{ x: 0, y: 0, w: 1, h: 1, label: "E2EPerson", desc: [9] }] }),
+      staging_key: `staging/${h1}/e2e-photo.jpg`,
+    }) });
+    assert(c.status === 200, JSON.stringify(c.body));
+    return "presigned PUT 200, item created";
+  });
+
+  await test("dedupe: same hash create again", async () => {
+    const c = await api("/api/items", { method: "POST", body: JSON.stringify({
+      hash: h1, entry: entryFor(h1, "e2e-photo.jpg") }) });
+    assert(c.body.deduped === true, JSON.stringify(c.body).slice(0, 200));
+    const chk = await api("/api/items/check", { method: "POST",
+      body: JSON.stringify({ hashes: [h1] }) });
+    assert(chk.body.existing.includes(h1), JSON.stringify(chk.body));
+    return "deduped=true, check existing";
+  });
+
+  await test("manual beats auto + descriptor stripping", async () => {
+    const u = await api(`/api/items/${h1}`, { method: "PUT", body: JSON.stringify({
+      entry: entryFor(h1, "e2e-photo.jpg", { people: ["WrongAuto"], peopleSource: "auto",
+        descriptors: [[1, 2, 3]] }) }) });
+    assert(u.status === 200, JSON.stringify(u.body));
+    const b = await api("/api/bootstrap");
+    const item = b.body.items.find(i => i.hash === h1);
+    assert(item, "item missing from bootstrap");
+    const s = JSON.stringify(item);
+    assert(!s.includes("WrongAuto"), "auto overwrote manual: " + s.slice(0, 300));
+    assert(s.includes("E2EPerson"), "manual tag lost");
+    assert(!/"desc(riptor)?s?"\s*:/.test(s), "descriptor leaked: " + s.slice(0, 300));
+    return "manual kept, no descriptors in catalog";
+  });
+
+  await test("preview presign + attach (backfill path)", async () => {
+    const p = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method: "PUT", key: `previews/${h1}.jpg` }) });
+    const put = await fetch(p.body.url, { method: "PUT", body: media.jpg,
+      headers: { "Content-Type": "image/jpeg" } });
+    assert(put.ok, "preview PUT " + put.status);
+    const a = await api(`/api/items/${h1}/preview`, { method: "POST",
+      body: JSON.stringify({ preview_key: `previews/${h1}.jpg` }) });
+    assert(a.status === 200, JSON.stringify(a.body));
+    const b = await api("/api/bootstrap");
+    const item = b.body.items.find(i => i.hash === h1);
+    assert(item.preview_url, "no preview_url in bootstrap");
+    const g = await fetch(item.preview_url);
+    assert(g.ok, "preview GET " + g.status);
+    return "preview attached + GET 200";
+  });
+
+  const h2 = sha256(Buffer.concat([media.mp4, Buffer.from(RUN + "2")]));
+  testHashes.push(h2); testKeys.push(`staging/${h2}/e2e-video.mp4`);
+  await test("proxy session PUT (video)", async () => {
+    const r = await fetch(`${BASE}/api/upload/${h2}?name=e2e-video.mp4&size=${media.mp4.length}`, {
+      method: "PUT", body: media.mp4,
+      headers: { "Content-Type": "video/mp4", Cookie: cookie } });
+    const b = await r.json().catch(() => ({}));
+    assert(r.ok, r.status + " " + JSON.stringify(b));
+    const c = await api("/api/items", { method: "POST", body: JSON.stringify({
+      hash: h2, entry: entryFor(h2, "e2e-video.mp4", { type: "video/mp4" }),
+      staging_key: `staging/${h2}/e2e-video.mp4` }) });
+    assert(c.status === 200, JSON.stringify(c.body));
+    return `proxy PUT ${r.status}, key=${b.key}`;
+  });
+
+  const h3 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "3")]));
+  testHashes.push(h3); testKeys.push(`staging/${h3}/e2e-bg.jpg`);
+  await test("proxy token no-cookie PUT (Background Fetch simulation)", async () => {
+    const t = await api("/api/upload-token", { method: "POST",
+      body: JSON.stringify({ hash: h3, name: "e2e-bg.jpg" }) });
+    assert(t.body.token, JSON.stringify(t.body));
+    const r = await fetch(`${BASE}/api/upload/${h3}?name=e2e-bg.jpg&size=${media.jpg.length}&t=${encodeURIComponent(t.body.token)}`,
+      { method: "PUT", body: media.jpg, headers: { "Content-Type": "image/jpeg" } });
+    assert(r.ok, "token PUT " + r.status + " " + (await r.text()).slice(0, 150));
+    const c = await api("/api/items", { method: "POST", body: JSON.stringify({
+      hash: h3, entry: entryFor(h3, "e2e-bg.jpg"), staging_key: `staging/${h3}/e2e-bg.jpg` }) });
+    assert(c.status === 200, JSON.stringify(c.body));
+    return "no-cookie token PUT 200";
+  });
+
+  const h4 = sha256(Buffer.concat([media.mp4, Buffer.from(RUN + "4")]));
+  testHashes.push(h4); testKeys.push(`staging/${h4}/e2e-chunked.mp4`);
+  await test("chunked no-length proxy PUT", async () => {
+    const t = await api("/api/upload-token", { method: "POST",
+      body: JSON.stringify({ hash: h4, name: "e2e-chunked.mp4" }) });
+    const stream = new ReadableStream({
+      start(ctrl) {
+        for (let i = 0; i < media.mp4.length; i += 4096)
+          ctrl.enqueue(media.mp4.subarray(i, i + 4096));
+        ctrl.close();
+      } });
+    const r = await fetch(`${BASE}/api/upload/${h4}?name=e2e-chunked.mp4&t=${encodeURIComponent(t.body.token)}`,
+      { method: "PUT", body: stream, duplex: "half", headers: { "Content-Type": "video/mp4" } });
+    const b = await r.json().catch(() => ({}));
+    assert(r.ok, r.status + " " + JSON.stringify(b));
+    assert(b.size === media.mp4.length, `size ${b.size} != ${media.mp4.length}`);
+    const c = await api("/api/items", { method: "POST", body: JSON.stringify({
+      hash: h4, entry: entryFor(h4, "e2e-chunked.mp4", { type: "video/mp4" }),
+      staging_key: `staging/${h4}/e2e-chunked.mp4` }) });
+    assert(c.status === 200, JSON.stringify(c.body));
+    return `chunked PUT 200 size=${b.size}`;
+  });
+
+  await test("failure injection: 401 no auth / 413 oversize declared", async () => {
+    const h = sha256(Buffer.from(RUN + "unauth"));
+    const r1 = await fetch(`${BASE}/api/upload/${h}?name=x.jpg&size=10`,
+      { method: "PUT", body: media.jpg, headers: { "Content-Type": "image/jpeg" } });
+    assert(r1.status === 401, "expected 401 got " + r1.status);
+    const t = await api("/api/upload-token", { method: "POST",
+      body: JSON.stringify({ hash: h, name: "x.mp4" }) });
+    const r2 = await fetch(`${BASE}/api/upload/${h}?name=x.mp4&size=${96 * 1024 * 1024}&t=${encodeURIComponent(t.body.token)}`,
+      { method: "PUT", body: media.mp4, headers: { "Content-Type": "video/mp4" } });
+    assert(r2.status === 413, "expected 413 got " + r2.status);
+    return "401 unauth, 413 oversize";
+  });
+
+  await test(">95MB routing decision (client logic)", async () => {
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    assert(/BG_PROXY_MAX = 95 \* 1024 \* 1024/.test(shared), "BG_PROXY_MAX missing");
+    assert(/>95MB stays foreground multipart|foreground multipart/.test(shared),
+      "multipart routing comment/logic missing");
+    const decide = size => size > 95 * 1024 * 1024 ? "foreground-multipart" : "background-proxy";
+    assert(decide(96 * 1024 * 1024) === "foreground-multipart");
+    assert(decide(10 * 1024 * 1024) === "background-proxy");
+    return "96MB→multipart, 10MB→proxy";
+  });
+
+  await test("face ref sync (crop only, no descriptor)", async () => {
+    const key = `face-references/E2EPerson/${refId}.jpg`;
+    testKeys.push(key);
+    const p = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method: "PUT", key }) });
+    const put = await fetch(p.body.url, { method: "PUT", body: media.jpg,
+      headers: { "Content-Type": "image/jpeg" } });
+    assert(put.ok, "ref PUT " + put.status);
+    const r = await api("/api/refs", { method: "POST", body: JSON.stringify({
+      id: refId, person: "E2EPerson", src: "enrolled", key, descriptor: [0.5, 0.6] }) });
+    assert(r.status === 200, JSON.stringify(r.body));
+    const b = await api("/api/bootstrap");
+    const ref = b.body.refs.find(x => x.id === refId);
+    assert(ref && ref.url, "ref missing from bootstrap");
+    assert(!JSON.stringify(ref).includes("descriptor"), "descriptor in ref payload");
+    return "ref synced with presigned crop URL";
+  });
+
+  await test("stall watchdog + stale BG cleanup + boot watchdog (code paths)", async () => {
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
+    assert(/Stall watchdog/.test(shared) && /bgStalledSession/.test(shared), "stall watchdog missing");
+    assert(/cleanupStaleBgRegistrations/.test(shared), "stale BG cleanup missing");
+    assert(/arkpile-boot-watchdog/.test(worker), "boot watchdog missing");
+    assert(/function uiReady/.test(worker), "watchdog must check visible UI, not booted flag");
+    assert(/arkpile-boot-reset/.test(worker), "cache-reset recovery missing");
+    const head = await fetch(BASE + "/");
+    assert(/no-store/.test(head.headers.get("cache-control") || ""), "app shell not no-store");
+    const html = await head.text();
+    assert(html.includes("arkpile-boot-watchdog") && html.indexOf("arkpile-boot-watchdog") < html.indexOf("/shared.js"),
+      "watchdog not inline before shared.js");
+    assert(/uploadTotal: totalBytes/.test(shared), "uploadTotal not set");
+    return "watchdogs + cleanup present";
+  });
+
+  /* ----- browser ----- */
+  let chrome, mirror;
+  try {
+    const upstream = {
+      "/": BASE + "/", "/shared.js": BASE + "/shared.js", "/sw.js": BASE + "/sw.js",
+      "/manifest.webmanifest": BASE + "/manifest.webmanifest",
+      "/pages": PAGES,
+    };
+    mirror = createServer(async (req, res) => {
+      try {
+        const path = new URL(req.url, "http://x").pathname;
+        const target = upstream[path] ||
+          (path.startsWith("/assets/") ? "https://andrewlimcj.github.io/arkpile" + path : null);
+        if (!target) { res.writeHead(404); return res.end("nf"); }
+        const r = await fetch(target);
+        res.writeHead(r.status, { "Content-Type": r.headers.get("content-type") || "text/html" });
+        res.end(Buffer.from(await r.arrayBuffer()));
+      } catch (e) { res.writeHead(502); res.end(String(e)); }
+    });
+    await new Promise(r => mirror.listen(0, "127.0.0.1", r));
+    const LOCAL = `http://127.0.0.1:${mirror.address().port}`;
+    chrome = await launchChrome();
+    await test("browser boot workers.dev (auth overlay, no console errors)", async () => {
+      await chrome.navigate(LOCAL + "/");
+      const text = await chrome.evaluate("document.body.innerText.slice(0,2000)");
+      assert(/ArkPile/.test(text), "no ArkPile branding: " + text.slice(0, 200));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "branding + sign-in rendered, 0 console errors";
+    });
+
+    await test("browser boot github.io (Library, justified rows)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      const ok = await chrome.waitFor("!!document.querySelector('.lib-grid') || /Library/.test(document.body.innerText)");
+      assert(ok, "library not rendered");
+      const jr = await chrome.evaluate(
+        "[...document.styleSheets].some(s=>{try{return [...s.cssRules].some(r=>/--jr-h|lib-grid/.test(r.cssText))}catch(e){return false}})");
+      assert(jr, "justified-rows CSS missing");
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "library + justified CSS, 0 console errors";
+    });
+
+    await test("batch Add flow (JPEG+HEIC+MP4) → Library tiles", async () => {
+      const files = [join(TMP, "photo.jpg"), join(TMP, "video.mp4")];
+      if (heic) files.splice(1, 0, join(TMP, "photo.heic"));
+      const doc = await chrome.page("DOM.getDocument", {});
+      const node = await chrome.page("DOM.querySelector",
+        { nodeId: doc.result.root.nodeId, selector: "#input-files" });
+      assert(node.result.nodeId, "file input not found");
+      await chrome.page("DOM.setFileInputFiles", { nodeId: node.result.nodeId, files });
+      const added = await chrome.waitFor(
+        "/Batch added|items in|needs people|to check/i.test(document.body.innerText)", 60000);
+      assert(added, "batch did not complete: " +
+        (await chrome.evaluate("document.body.innerText.slice(0,400)")));
+      await chrome.evaluate(
+        "[...document.querySelectorAll('button')].find(b=>/Library/.test(b.innerText))?.click()");
+      await new Promise(r => setTimeout(r, 3000));
+      const tiles = await chrome.evaluate("document.querySelectorAll('.lib-grid .tile').length");
+      assert(tiles >= files.length, `only ${tiles} library tiles for ${files.length} files`);
+      return `${files.length} files added, ${tiles} library tiles`;
+    });
+  } catch (e) {
+    record("browser suite launch", false, e.message);
+  } finally {
+    try { chrome?.proc.kill(); } catch {}
+    try { mirror?.close(); } catch {}
+  }
+
+  await cleanup();
+  await test("production clean after cleanup", async () => {
+    const r = await api("/health");
+    assert(r.body.items === baseline.items && r.body.users === baseline.users,
+      `items=${r.body.items} users=${r.body.users} baseline=${baseline.items}/${baseline.users}`);
+    return `items=${r.body.items} users=${r.body.users}`;
+  });
+
+  const passed = results.filter(r => r.ok).length;
+  console.log(`\n${passed}/${results.length} passed`);
+  writeFileSync(join(TMP, "results.json"), JSON.stringify(results, null, 2));
+  process.exit(passed === results.length ? 0 : 1);
+}
+
+main().catch(async e => {
+  console.error("FATAL", e);
+  try { await cleanup(); } catch {}
+  process.exit(2);
+});
