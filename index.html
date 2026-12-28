@@ -2504,6 +2504,15 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
 #people-row-toggle{background:none;border:0;width:100%;display:flex;align-items:center;gap:10px;text-align:left;font:inherit;color:inherit;min-height:44px;cursor:pointer}
 .people-row-sub{font-family:var(--sans);font-size:var(--t13);color:var(--muted);font-weight:500;flex:1}
 #people-row-toggle .chev{color:var(--muted);font-size:var(--t20)}
+
+/* UI-E empty states */
+.try-label{font-size:var(--t12);letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:700;margin:20px 16px 10px}
+.examples-row{display:flex;flex-wrap:wrap;gap:8px;margin:0 16px}
+.ex-chip{font-size:var(--t15);font-weight:600;padding:11px 16px;min-height:44px}
+#btn-new-memory{min-height:44px;padding:11px 18px}
+.age-line{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r16);padding:16px 18px;margin:0 16px;font-size:var(--t15)}
+.age-line span{color:var(--muted);font-size:var(--t13)}
+.age-line .chev{margin-left:auto;color:var(--muted);font-size:var(--t20)}
 </style>
 
 </head>
@@ -2622,7 +2631,7 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
       <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name slim-tab">Search</span></span></span><span class="mock-pill">ON THIS DEVICE</span></div>
     </div>
     <div class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="People, memories, captions, ages…" aria-label="Search photos by people, Memory, age, filename, caption or date" autocomplete="off"><button class="search-clear" id="search-clear" aria-label="Clear search">✕</button></div>
-    <p class="results" id="search-results-line">People, memories, ages, dates.</p>
+    <p class="results" id="search-results-line"></p>
     <div id="search-home"></div>
     <div id="search-results" aria-live="polite"></div>
   </section>
@@ -9633,7 +9642,7 @@ function renderAgeCards(rows){
   if(!CHILDREN.length){
     if(sigAgeCards!=="none"||!wrap.children.length){
       sigAgeCards="none";wrap.dataset.ageOwner="cards";
-      wrap.innerHTML='<div class="age-card age-empty"><strong>Age timelines</strong><small>Add a birthdate under People &amp; birthdates to build them.</small></div>';
+      wrap.innerHTML='<div class="age-line"><strong>Growing up</strong><span>add a birthdate to start age timelines</span><span class="chev" aria-hidden="true">›</span></div>';
     }
     return;
   }
@@ -12659,7 +12668,7 @@ function renderSmart(){
   const sig=defs.map(d=>d[1]+d[2]).join("|");
   if(sig===sigSmart&&grid.children.length)return;
   sigSmart=sig;
-  grid.innerHTML=defs.map((d,i)=>{
+  grid.innerHTML=defs.filter(d=>(parseInt(d[2],10)||0)>0).map((d)=>{const i=defs.indexOf(d);
     const n=parseInt(d[2],10)||0;
     return '<button type="button" class="smart'+(d[3]?"":" soon")+'" data-smart="'+i+'" '+
     (d[3]&&n?"":"disabled")+' style="animation-delay:'+(i*45)+'ms">'+
@@ -12729,7 +12738,11 @@ function renderSearchHome(){
   if(sig!==sigSearchHome||!home.children.length){
     sigSearchHome=sig;
     const recents=recentSearches();
-    home.innerHTML=
+    const tryMonth=now.toLocaleDateString(undefined,{month:"short",year:"numeric"});
+    const tryChips=rows.length?'<p class="try-label">Try</p><div class="examples-row">'+
+      [tryMonth,"Favourites","Videos","Needs people"].map(t=>
+        '<button type="button" class="chip ex-chip" data-term="'+esc(t)+'">'+esc(t)+"</button>").join("")+"</div>":"";
+    home.innerHTML=tryChips+
       (recents.length?'<div class="browse-head"><h2>Recent searches</h2></div><div class="recent-row">'+
         recents.map(t=>'<button type="button" class="chip" data-term="'+esc(t)+'"><span aria-hidden="true">◷</span> '+esc(t)+"</button>").join("")+"</div>":"")+
       (mems.length?'<div class="browse-head"><h2>Suggested memories</h2></div><div class="mini-mem-grid">'+
@@ -12763,7 +12776,7 @@ function renderSearchResults(){
   if(home)home.style.display=q?"none":"";
   if(!q){
     box.innerHTML="";
-    if(line)line.innerHTML="People, memories, ages, dates.";
+    if(line)line.innerHTML="";
     return;
   }
   if(state.catalogLoading&&!state.catalog.size){
@@ -12958,7 +12971,7 @@ function afterPiles(){
       :k==="piles"&&c.total&&!checks?"done"
       :k==="tag"&&c.total&&!checks?"done":"";
   });
-  $$(".steps .step").forEach((el,i)=>{
+  $$(".steps:not(.add-steps) .step").forEach((el,i)=>{
     const st=stepState[el.dataset.step]||"";
     el.classList.toggle("done",st==="done");
     el.classList.toggle("now",st==="now");
