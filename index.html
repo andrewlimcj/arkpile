@@ -2513,6 +2513,15 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
 .age-line{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r16);padding:16px 18px;margin:0 16px;font-size:var(--t15)}
 .age-line span{color:var(--muted);font-size:var(--t13)}
 .age-line .chev{margin-left:auto;color:var(--muted);font-size:var(--t20)}
+
+/* UI-F viewer */
+.viewer{background:#12100d}
+.viewer-head{padding:18px;background:linear-gradient(rgba(18,16,13,.72),transparent)}
+.icon-btn{width:44px;height:44px;min-height:44px;background:rgba(255,253,247,.14);backdrop-filter:blur(10px)}
+.viewer-media img,.viewer-media video{outline:1px solid rgba(255,255,255,.1);outline-offset:-1px}
+.viewer-people .who{min-height:56px;border-radius:var(--r-pill)}
+.viewer-card{overscroll-behavior:contain}
+@media(min-width:760px){.viewer-card{width:min(760px,100%)}}
 </style>
 
 </head>
