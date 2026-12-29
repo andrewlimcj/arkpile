@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-29-storage16";
+const APP_VERSION = "2026-12-29-storage17";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -496,7 +496,7 @@ function promoteEligibility(row) {
   let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
   const people = Array.isArray(e.people) ? e.people : [];
   const autoPeople = (Array.isArray(e.autoPeople) ? e.autoPeople : []).filter(x => people.includes(x));
-  const unreviewedAuto = autoPeople.length > 0 && e.peopleSource === "auto" && !e.autoReviewed;
+  const unreviewedAuto = autoPeople.length > 0 && ((e.peopleSource === "auto" && !e.autoReviewed) || e.reviewRequested);
   const uncertain = Array.isArray(e.faceBoxes) && e.faceBoxes.some(f =>
     f && (f.label === "too-close" || f.label === "unmatched")) && !e.faceChecked;
   const burstReject = !!(e.burstGroup && e.burstReviewed === true && !e.fav);
@@ -507,6 +507,7 @@ function promoteEligibility(row) {
   if (!row.staging_key && !row.archive_key) reasons.push("no staging original");
   if (!settled) reasons.push("needs people");
   if (unreviewedAuto) reasons.push("auto-tags not reviewed");
+  if (e.reviewRequested && !autoPeople.length) reasons.push("sent back to review");
   if (uncertain) reasons.push("uncertain face to check");
   if (e.del || row.delete_marked) reasons.push("delete-marked");
   if (burstReject) reasons.push("burst reject");

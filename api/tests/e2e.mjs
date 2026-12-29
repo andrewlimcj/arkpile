@@ -1533,6 +1533,60 @@ async function main() {
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "Ready pile · 3 tiles imgs loaded, unreviewed excluded, tap opens viewer, screenshot storage-ready-pile.png";
     });
+    await test("send back to review: tile + viewer, excluded Promote (seeded)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot"]); refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear(); state.items=[];
+        const seed=(i,auto)=>{const h=String(2300+i).padStart(64,"0");
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+(i*120)+',65%,55%)"/></svg>'));
+          state.catalog.set(h,{hash:h,name:"sendback"+i+".jpg",size:200000,type:"image/jpeg",
+            date:"2026-12-2"+i+"T00:00:00Z",people:["Kid"],autoPeople:auto?["Kid"]:[],
+            peopleSource:auto?"mixed":"manual",autoReviewed:true,faceChecked:true,faceBoxes:[],notes:"",status:"staging"});};
+        seed(0,false); seed(1,true);
+        try{catalogPut=()=>{};}catch(e){}
+        gotoStep("export");
+      })()`);
+      await new Promise(r=>setTimeout(r,800));
+      const before = await chrome.evaluate(`(() => { const c=pileCounts();
+        return {ready:c.ready.length,needs:c.needs.length,auto:c.autoreview.length,
+          btns:document.querySelectorAll('[data-ready-review]').length,
+          btnH:Math.round(document.querySelector('[data-ready-review]')?.getBoundingClientRect().height||0)}; })()`);
+      assert(before.ready===2 && before.btns===2 && before.btnH>=44, "before "+JSON.stringify(before));
+      await chrome.evaluate(`document.querySelector('.ready-pile-card').scrollIntoView({block:"start"})`);
+      await new Promise(r=>setTimeout(r,500)); await shot("storage-send-review.png");
+      // Tile button: manual item -> Needs pile, out of Ready/Promote.
+      await chrome.evaluate(`document.querySelector('[data-ready-review]').click()`);
+      await new Promise(r=>setTimeout(r,600));
+      const mid = await chrome.evaluate(`(() => { const c=pileCounts();
+        const row=[...state.catalog.values()].find(r=>r.reviewRequested);
+        return {ready:c.ready.length,needs:c.needs.length,auto:c.autoreview.length,
+          flagged:!!row,eligible:row?promoteEligible(row):null,
+          heading:document.querySelector('.ready-pile-card h3')?.textContent||""}; })()`);
+      assert(mid.ready===1 && mid.needs===1 && mid.flagged && mid.eligible===false,
+        "tile send-back "+JSON.stringify(mid));
+      // Viewer button: remaining auto-tagged ready item -> Review auto-tags pile.
+      await chrome.evaluate(`document.querySelector('.ready-tile').click()`);
+      await new Promise(r=>setTimeout(r,700));
+      const vbtn = await chrome.evaluate(`(() => { const b=document.querySelector('#viewer-send-review');
+        return {present:!!b,text:b?b.textContent:"",h:b?Math.round(b.getBoundingClientRect().height):0}; })()`);
+      assert(vbtn.present && /Send back to review/.test(vbtn.text) && vbtn.h>=44,
+        "viewer btn "+JSON.stringify(vbtn));
+      await chrome.evaluate(`document.querySelector('#viewer-send-review').click()`);
+      await new Promise(r=>setTimeout(r,600));
+      const after = await chrome.evaluate(`(() => { const c=pileCounts();
+        return {ready:c.ready.length,needs:c.needs.length,auto:c.autoreview.length,
+          viewerHidden:document.querySelector('#viewer').classList.contains('hidden')}; })()`);
+      assert(after.ready===0 && after.needs===1 && after.auto===1 && after.viewerHidden,
+        "viewer send-back "+JSON.stringify(after));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "tile->Needs, viewer->Review auto-tags, Ready 2->0 excluded Promote, screenshot storage-send-review.png";
+    });
   } catch (e) {
     record("browser suite launch", false, e.message);
   } finally {

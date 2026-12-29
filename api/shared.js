@@ -584,6 +584,7 @@
         people: clean.people, noPeople: clean.noPeople, fav: clean.fav, del: clean.del,
         keeper: clean.keeper, notes: clean.notes, peopleSource: clean.peopleSource,
         autoPeople: clean.autoPeople, faceChecked: clean.faceChecked,
+        autoReviewed: clean.autoReviewed, reviewRequested: clean.reviewRequested,
         status: clean.status, archiveKey: clean.archiveKey, promotedAt: clean.promotedAt,
         rejectKey: clean.rejectKey, rejectedAt: clean.rejectedAt,
         url: item.original_url || item.preview_url || local.url,

@@ -2745,6 +2745,9 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 .ready-tile .ready-name{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ready-tile .ready-meta{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-4px}
 .ready-more{width:100%;margin-top:12px;min-height:44px}
+.ready-cell{display:flex;flex-direction:column;gap:6px;min-width:0}
+.ready-review-btn{min-height:44px;padding:8px 6px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer}
+#viewer .viewer-send-review{display:block;width:100%;margin:14px 0 2px;padding:13px 16px;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:14px;font-weight:700;cursor:pointer;min-height:48px}
 /* Viewer Unpromote (storage14): full-width quiet button under people */
 #viewer .viewer-unpromote{display:block;width:100%;margin:14px 0 2px;padding:13px 16px;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:14px;font-weight:700;cursor:pointer}
 #viewer .viewer-unpromote.armed{border-color:var(--terra);color:var(--terra);background:var(--terra-soft)}
@@ -3645,9 +3648,12 @@ function hasUncertainFace(x){
 }
 function needsCheck(x){
   /* Burst rejects and extra exact duplicates are already decided — they
-     don't need people tagging, so they never inflate the action count. */
+     don't need people tagging, so they never inflate the action count.
+     Send-back-to-review (reviewRequested) reopens a Ready item here
+     when it has no auto-tags to re-check. */
   return !x.del&&!x.isDupExtra&&!isBurstReject(x)&&
-    ((needsPeople(x)&&!isNoPeople(x))||(hasUncertainFace(x)&&!x.faceChecked));
+    ((needsPeople(x)&&!isNoPeople(x))||(hasUncertainFace(x)&&!x.faceChecked)||
+     (x.reviewRequested&&!autoPeopleOf(x).length));
 }
 function autoPeopleOf(x){return cleanPeople(x&&x.autoPeople).filter(p=>peopleOf(x).includes(p));}
 /* Review auto-tags: every auto-tagged item a human has not yet checked.
@@ -3658,7 +3664,20 @@ function autoPeopleOf(x){return cleanPeople(x&&x.autoPeople).filter(p=>peopleOf(
    face/chip learns per the existing correction rules. */
 function needsAutoReview(x){
   return !!x&&!x.del&&!x.isDupExtra&&!isBurstReject(x)&&
-    autoPeopleOf(x).length>0&&x.peopleSource==="auto"&&!x.autoReviewed;
+    autoPeopleOf(x).length>0&&
+    ((x.peopleSource==="auto"&&!x.autoReviewed)||x.reviewRequested);
+}
+/* Send back to review: clear reviewed/settled so a Ready item returns
+   to Needs/Review pile and is excluded from Promote until a human
+   confirms again (confirm paths clear reviewRequested). */
+function sendBackToReview(hash){
+  const row=state.catalog.get(hash);if(!row||isPromoted(row))return false;
+  row.reviewRequested=true;row.autoReviewed=false;row.faceChecked=false;
+  row.updated=new Date().toISOString();catalogPut(row);
+  state.items.filter(x=>x.hash===hash).forEach(x=>{
+    x.reviewRequested=true;x.autoReviewed=false;x.faceChecked=false;});
+  renderPiles();updateSteps();renderLibrary();renderExport();
+  return true;
 }
 function isManuallyTagged(x){return x&&(x.peopleSource==="manual"||x.peopleSource==="mixed");}
 /* Storage strategy: Sort is the inbox (staging);
@@ -4752,7 +4771,7 @@ function sanitizeCatalogEntry(r){
     faceBoxes:cleanFaceBoxes(r.faceBoxes),
     dismissedFaces:cleanDismissedFaces(r.dismissedFaces),
     faceChecked:!!r.faceChecked,
-    autoReviewed:!!r.autoReviewed,
+    autoReviewed:!!r.autoReviewed,reviewRequested:!!r.reviewRequested,
     burstGroup:(typeof r.burstGroup==="string"&&/^burst-[a-z0-9-]{1,80}$/i.test(r.burstGroup))?r.burstGroup:"",
     burstReviewed:r.burstReviewed===true?true:r.burstReviewed===false?false:null,
     fav:!!r.fav,del:!!r.del,
@@ -4782,7 +4801,7 @@ function catalogEntryFor(item){
     who:legacyWhoFor(people,item.legacyFamily),
     autoPeople:autoPeopleOf(item),peopleSource:item.peopleSource||"",
     faceBoxes:faceBoxesForSave(item),dismissedFaces:dismissedFacesOf(item),
-    faceChecked:!!item.faceChecked,autoReviewed:!!item.autoReviewed,
+    faceChecked:!!item.faceChecked,autoReviewed:!!item.autoReviewed,reviewRequested:!!item.reviewRequested,
     burstGroup:item.burstGroup||"",
     burstReviewed:(item.burstReviewed===true||item.burstReviewed===false)?item.burstReviewed:null,
     fav:!!item.fav,del:!!item.del,keeper:item.keeper||0,notes:item.notes||"",
@@ -5000,7 +5019,7 @@ function catalogItemFromRow(row){
     suggestedPeople:[],suggestionNote:"",faces:null,previewNote:"",
     faceResults:(row.faceBoxes&&row.faceBoxes.length)?faceResultsOf(row):null,
     autoPeople:autoPeopleOf(row),peopleSource:row.peopleSource||"",
-    faceChecked:!!row.faceChecked,autoReviewed:!!row.autoReviewed,faceCheckFailed:false,
+    faceChecked:!!row.faceChecked,autoReviewed:!!row.autoReviewed,reviewRequested:!!row.reviewRequested,faceCheckFailed:false,
     dismissedFaces:dismissedFacesOf(row),
     duration:(row.duration!=null?row.duration:null),
     posterTime:(row.posterTime!=null?row.posterTime:null),
@@ -5596,7 +5615,7 @@ function pushUndo(item,extra){
     originalDate:item.originalDate||null,originalDateSource:item.originalDateSource||"",
     burstReviewed:item.burstReviewed,burstGroup:item.burstGroup||"",burstIdx:state.burstIdx,
     burstMates:item.burstId?burstMates(item).map(m=>({id:m.id,fav:!!m.fav,burstReviewed:m.burstReviewed,burstGroup:m.burstGroup||""})):null,
-    autoPeople:autoPeopleOf(item),peopleSource:item.peopleSource||"",faceChecked:!!item.faceChecked,autoReviewed:!!item.autoReviewed,
+    autoPeople:autoPeopleOf(item),peopleSource:item.peopleSource||"",faceChecked:!!item.faceChecked,autoReviewed:!!item.autoReviewed,reviewRequested:!!item.reviewRequested,
     faceResults:item.faceResults?cloneFaceResults(item):null,
     dismissedFaces:dismissedFacesOf(item),
     videoFrames:cloneVideoFrames(item),
@@ -6453,11 +6472,11 @@ function renderTag(direction){
     :selMatches&&peopleOf(item).length?(state.idx<total-1?"Looks right — next →":"Looks right ✓")
     :"Save "+sel.join(" + ")+(state.idx<total-1?" & next →":" ✓");
   const batchBtn=$("#btn-tag-batch");
-  if(batchBtn){const autoLeft=state.queueIds.map(id=>state.items.find(x=>x.id===id)).filter(x=>x&&autoPeopleOf(x).length&&!x.autoReviewed).length;
+  if(batchBtn){const autoLeft=state.queueIds.map(id=>state.items.find(x=>x.id===id)).filter(x=>x&&autoPeopleOf(x).length&&(!x.autoReviewed||x.reviewRequested)).length;
     batchBtn.textContent=autoLeft?("Confirm all auto-tags ("+autoLeft+")"):"Auto-tags confirmed ✓";
     batchBtn.disabled=!autoLeft;
     batchBtn.onclick=()=>{let n=0;state.queueIds.forEach(id=>{const x=state.items.find(y=>y.id===id);
-      if(x&&autoPeopleOf(x).length&&!x.autoReviewed){x.people=cleanPeople(peopleOf(x).concat(autoPeopleOf(x)));x.peopleSource="manual";x.faceChecked=true;x.autoReviewed=true;x._selection=x.people.slice();saveItem(x);n++;}});
+      if(x&&autoPeopleOf(x).length&&(!x.autoReviewed||x.reviewRequested)){x.people=cleanPeople(peopleOf(x).concat(autoPeopleOf(x)));x.peopleSource="manual";x.faceChecked=true;x.autoReviewed=true;x.reviewRequested=false;x._selection=x.people.slice();saveItem(x);n++;}});
       updateSteps();renderLibrary();renderTag();toast(n+" auto-tag"+(n===1?"":"s")+" confirmed ✓");};}
   const keepBtn=$("#btn-tag-keep"); if(keepBtn)keepBtn.onclick=()=>{const sel=cleanPeople(item._selection&&item._selection.length?item._selection:peopleOf(item).concat(autoPeopleOf(item)));
     if(sel.length)confirmPeople(item,sel);else toast("Tap who's in this photo first — or Reject");};
@@ -6572,7 +6591,7 @@ function togglePerson(item,person){
     syncFacesToPeople(item,item.people,previous);
     item.autoPeople=autoPeopleOf(item);
     item.peopleSource=item.autoPeople.length?"mixed":"manual";
-    item.autoReviewed=true;
+    item.autoReviewed=true;item.reviewRequested=false;
     if(item.people.length)item.legacyFamily=false;
     if(!hasUncertainFace(item))item.faceChecked=true;
     saveItem(item);updateSteps();renderLibrary();
@@ -6594,7 +6613,7 @@ function confirmPeople(item,people){
   item.people=sel;item.noPeople=false;item.legacyFamily=false;item._selection=sel.slice();
   syncFacesToPeople(item,sel,previous);
   item.autoPeople=autoPeopleOf(item); /* badge history kept; human has now checked it */
-  item.peopleSource="manual";item.faceChecked=true;item.autoReviewed=true;
+  item.peopleSource="manual";item.faceChecked=true;item.autoReviewed=true;item.reviewRequested=false;
   item.suggestedPeople=[];item.suggestionNote="";
   state.selectedFaceIdx=-1;
   saveItem(item);updateSteps();renderLibrary();
@@ -6618,7 +6637,7 @@ function confirmNoPeople(item){
   captureTagNotes(item);
   pushUndo(item);
   item.people=[];item._selection=[];item.noPeople=true;item.legacyFamily=false;
-  item.autoPeople=[];item.peopleSource="manual";item.faceChecked=true;item.autoReviewed=true;
+  item.autoPeople=[];item.peopleSource="manual";item.faceChecked=true;item.autoReviewed=true;item.reviewRequested=false;
   item.suggestedPeople=[];item.suggestionNote="";state.selectedFaceIdx=-1;
   saveItem(item);updateSteps();renderLibrary();renderBatchSummary();renderPiles();
   toast("Kept — nobody / not family. Undo if that was a tap too far.");
@@ -11506,7 +11525,7 @@ function renderViewer(direction){
       row.faceBoxes=faceBoxesForSave(holder);
     }
     row.autoPeople=autoPeopleOf(row);
-    row.peopleSource=row.autoPeople.length?"mixed":"manual";
+    row.peopleSource=row.autoPeople.length?"mixed":"manual";row.autoReviewed=true;row.reviewRequested=false;
     if(!hasUncertainFace(batch&&batch.isVideo?batch:{faceBoxes:row.faceBoxes}))row.faceChecked=true;
     row.legacyFamily=row.people.length?false:!!row.legacyFamily;
     row.who=legacyWhoFor(row.people,row.legacyFamily);
@@ -11521,7 +11540,7 @@ function renderViewer(direction){
     if(isNoPeople(row))return;
     pushViewerUndo(row);
     row.people=[];row.noPeople=true;row.legacyFamily=false;row.autoPeople=[];
-    row.peopleSource="manual";row.faceChecked=true;row.autoReviewed=true;
+    row.peopleSource="manual";row.faceChecked=true;row.autoReviewed=true;row.reviewRequested=false;
     row.who="";row.updated=new Date().toISOString();
     captureViewerNotes(row);
     saveViewerRow(row);renderViewer();renderLibrary();renderPiles();
@@ -11736,15 +11755,20 @@ function renderReadyPile(c){
       const src=it.keyframeThumb||it.url||previewFor(it.hash);
       const people=peopleOf(it).join(", ");
       const d=it.date instanceof Date?it.date:new Date(it.date);const when=isNaN(d)?"":d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"});
-      return '<button class="ready-tile" data-ready-open="'+esc(it.hash)+'" aria-label="View '+esc(it.name||"photo")+'">'+
+      return '<div class="ready-cell"><button class="ready-tile" data-ready-open="'+esc(it.hash)+'" aria-label="View '+esc(it.name||"photo")+'">'+
         '<span class="ready-thumb">'+(src?'<img src="'+src+'" alt="" loading="lazy">':'<span class="ready-ph" aria-hidden="true">'+(it.isVideo?"▶":"🖼️")+'</span>')+'</span>'+
         '<span class="ready-name">'+esc(it.name||"photo")+'</span>'+
-        '<span class="ready-meta">'+esc([when,people].filter(Boolean).join(" · "))+'</span></button>';
+        '<span class="ready-meta">'+esc([when,people].filter(Boolean).join(" · "))+'</span></button>'+
+        '<button class="ready-review-btn" data-ready-review="'+esc(it.hash)+'">↩ Send back to review</button></div>';
     }).join("")+'</div>'+
     (ready.length>shown?'<button class="btn ready-more" id="ready-more">Show more ('+(ready.length-shown)+' more)</button>':"")+
     '</div>';
   host.querySelectorAll("[data-ready-open]").forEach(b=>b.addEventListener("click",()=>{
     openViewer(ready.map(x=>x.hash),b.dataset.readyOpen,b);
+  }));
+  host.querySelectorAll("[data-ready-review]").forEach(b=>b.addEventListener("click",()=>{
+    if(sendBackToReview(b.dataset.readyReview))
+      toast("Sent back to review \u2014 in Sort checks, excluded from Promote");
   }));
   const more=$("#ready-more");
   if(more)more.addEventListener("click",()=>{state.readyShown=(state.readyShown||60)+60;renderReadyPile(pileCounts());});
@@ -12200,7 +12224,7 @@ function init(){
   });
   const nobodyBtn=$("#btn-nobody");
   if(nobodyBtn)nobodyBtn.addEventListener("click",()=>{
-    const it=currentItem();if(it&&!isNoPeople(it))confirmNoPeople(it);
+    const it=currentItem();if(it&&(!isNoPeople(it)||it.reviewRequested))confirmNoPeople(it);
   });
   $("#btn-fav").addEventListener("click",()=>{
     const it=currentItem();if(!it||state.tagLock||state.burstReviewActive)return;
@@ -12543,7 +12567,7 @@ function doUndo(){
   if(!u)return;
   const it=state.items.find(x=>x.id===u.id);if(!it)return;
   Object.assign(it,{people:u.people||[],noPeople:!!u.noPeople,legacyFamily:!!u.legacyFamily,fav:u.fav,del:u.del,keeper:u.keeper,notes:u.notes,
-    autoPeople:u.autoPeople||[],peopleSource:u.peopleSource||"",faceChecked:!!u.faceChecked,autoReviewed:!!u.autoReviewed,
+    autoPeople:u.autoPeople||[],peopleSource:u.peopleSource||"",faceChecked:!!u.faceChecked,autoReviewed:!!u.autoReviewed,reviewRequested:!!u.reviewRequested,
     dateSource:u.dateSource||it.dateSource||"",originalDate:u.originalDate||null,
     originalDateSource:u.originalDateSource||""});
   if(u.date)it.date=new Date(u.date);
@@ -13948,6 +13972,18 @@ function afterViewer(){
     });
     actions.insertBefore(dlBtn,infoBtn);
     const vrow=viewerRow();
+    if(vrow&&!isPromoted(vrow)&&promoteEligible(vrow)){
+      const rvBtn=document.createElement("button");rvBtn.type="button";
+      rvBtn.id="viewer-send-review";rvBtn.className="viewer-send-review";
+      rvBtn.textContent="\u21a9 Send back to review";
+      rvBtn.setAttribute("aria-label","Send back to review: back to Sort checks, excluded from Promote");
+      rvBtn.addEventListener("click",()=>{
+        const r=viewerRow();if(!r)return;
+        if(sendBackToReview(r.hash)){closeViewer();showScreen("sort");gotoStep("piles");
+          toast("Sent back to review \u2014 in Sort checks, excluded from Promote");}
+      });
+      bottom.appendChild(rvBtn);
+    }
     if(vrow&&isPromoted(vrow)){
       const unBtn=document.createElement("button");unBtn.type="button";
       unBtn.id="viewer-unpromote";unBtn.className="viewer-unpromote";
