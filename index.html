@@ -2672,6 +2672,17 @@ html.arkpile-shared-known #panel-tag .flow-head{padding-top:56px}
 .shared-promote-card h3{margin:0 0 6px}
 .reject-row{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line,#eee2c8)}
 .reject-row img{width:44px;height:44px;object-fit:cover;border-radius:10px}
+
+/* storage5 dark-mode fixes: nav pill, promote contrast, needs chip */
+@media (prefers-color-scheme:dark){
+  .bottom-nav .nav-pill{background:var(--surface2)}
+  .bottom-nav .nav-btn[aria-current="page"]{color:var(--ink)}
+  .promote,#btn-new-memory{color:#2a1608}
+  .active-filters .af-clear-all{background:var(--surface2);color:var(--ink)}
+  .still-sorting-btn{background:var(--surface);color:var(--ink);border-color:var(--line)}
+}
+.person-chip{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.people-chips,.filter-chips{display:flex;flex-wrap:wrap;min-width:0}
 </style>
 
 </head>

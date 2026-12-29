@@ -1284,6 +1284,24 @@ async function main() {
         return {ready:c.ready.length,auto:c.autoreview.length,promoted:c.promoted.length}; })()`);
       assert(counts.ready===10 && counts.auto===10 && counts.promoted===10,
         "eligibility counts "+JSON.stringify(counts));
+      await chrome.evaluate(`document.querySelector('[data-nav="library"]').click(); renderLibrary(true);`);
+      await new Promise(r=>setTimeout(r,400));
+      const tap = await chrome.evaluate(`(() => { const b=document.querySelector('#btn-still-sorting');
+        if(!b) return {ok:false,why:"no button"}; b.click();
+        return {ok:document.body.dataset.screen==="sort" && !document.querySelector('#panel-piles').classList.contains('hidden'),
+          screen:document.body.dataset.screen}; })()`);
+      assert(tap.ok, "still-sorting tap -> Sort piles "+JSON.stringify(tap));
+      await chrome.page("Emulation.setEmulatedMedia",{features:[{name:"prefers-color-scheme",value:"dark"}]});
+      await new Promise(r=>setTimeout(r,500)); await shot("storage-dark-sort.png");
+      const dark = await chrome.evaluate(`(() => { const pill=document.querySelector('.bottom-nav .nav-pill');
+        const active=document.querySelector('.bottom-nav [aria-current="page"]');
+        const pr=document.querySelector('.promote');
+        return {pillBg:getComputedStyle(pill).backgroundColor, activeColor:getComputedStyle(active).color,
+          bodyBg:getComputedStyle(document.body).backgroundColor,
+          promoteColor:pr?getComputedStyle(pr).color:""}; })()`);
+      assert(dark.pillBg!=="rgb(241, 230, 207)" && dark.activeColor!==dark.pillBg,
+        "dark nav pill/label "+JSON.stringify(dark));
+      await chrome.page("Emulation.setEmulatedMedia",{features:[]});
       await chrome.evaluate(`state.catalog.forEach(r=>{r.status="staging";});
         document.querySelector('[data-nav="memories"]').click(); renderLibrary(true);`);
       await new Promise(r=>setTimeout(r,600)); await shot("storage-memories-empty.png");

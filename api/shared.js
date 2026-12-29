@@ -47,9 +47,9 @@
   const css = document.createElement("style");
   css.textContent = `
     #shared-bar{min-width:118px;justify-content:center;animation:sharedFade .45s ease both;position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;z-index:9000;cursor:pointer;
-      display:flex;gap:6px;align-items:center;background:rgba(255,250,238,.94);border:1px solid #e2d5b8;
+      display:flex;gap:6px;align-items:center;background:var(--surface,#fffdf6);border:1px solid var(--line,#e2d5b8);
       border-radius:999px;padding:5px 6px 5px 12px;font:600 13px/1.2 inherit;color:#3d3627;
-      box-shadow:0 4px 18px rgba(61,54,39,.16);backdrop-filter:blur(6px)}
+      box-shadow:0 4px 18px rgba(61,54,39,.16);backdrop-filter:blur(6px);color:var(--ink,#3d3627)}
     #shared-bar button{border:0;border-radius:999px;background:#3e7c59;color:#fff;font:700 12px inherit;
       padding:6px 10px;cursor:pointer}
     #shared-bar button.ghost{background:transparent;color:#3e7c59}
@@ -78,8 +78,8 @@
       font:600 13.5px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:92vw;text-align:center}
     #shared-statusbar{position:fixed;left:50%;transform:translateX(-50%);
       bottom:calc(env(safe-area-inset-bottom,0px) + 104px);z-index:8999;width:min(92vw,520px);box-sizing:border-box;
-      background:rgba(255,250,238,.96);border:1px solid #e2d5b8;border-radius:999px;
-      padding:7px 14px;font:600 12.5px/1.25 system-ui,sans-serif;color:#3d3627;
+      background:var(--surface,#fffdf6);border:1px solid var(--line,#e2d5b8);border-radius:999px;
+      padding:7px 14px;font:600 12.5px/1.25 system-ui,sans-serif;color:var(--ink,#3d3627);
       box-shadow:0 4px 16px rgba(61,54,39,.16);display:none;align-items:center;gap:10px;
       overflow:hidden;pointer-events:none}
     #shared-statusbar.show{display:flex}
@@ -136,6 +136,7 @@
     if (/NotAllowed|passkey|credentials/i.test(msg) &&
         (me || localStorage.getItem("arkpile_session_known"))) return;
     /* Single error surface: banner only, no duplicate Retry status bar. */
+    try { beacon("client-error", label + ": " + msg); } catch (e) {}
     try { banner("ArkPile hit a snag — photos are safe; refresh to retry", 9000); } catch (e) {}
   }
   window.addEventListener("error", e => reportError("error", e.error || e.message));
