@@ -13839,13 +13839,16 @@ function afterExport(){
   ];
   if(c.ready.length!==sel.length)cards.push(
     {key:"ready",cls:"",num:c.ready.length,title:"Ready",
-     sub:plural(c.total,"item")+" in your Library"});
+     sub:"Reviewed & settled — safe to promote"});
   if(c.needs.length)cards.push(
     {key:"needs",cls:"warn",num:c.needs.length,
      title:"Need people / check",sub:"Left out by default"});
   if(c.autoreview.length)cards.push(
     {key:"autoreview",cls:"warn",num:c.autoreview.length,
-     title:"Review auto-tags",sub:"Still promotable"});
+     title:"Review auto-tags",sub:"Excluded until reviewed"});
+  if(c.promoted.length)cards.push(
+    {key:"promoted",cls:"good",num:c.promoted.length,title:"Promoted ✓",
+     sub:"In Library / Glacier"});
   if(c.del.length+c.burstRejects.length)cards.push(
     {key:"setaside",cls:"",num:c.del.length+c.burstRejects.length,
      title:"Set aside",sub:"In the CSV"});

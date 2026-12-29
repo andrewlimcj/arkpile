@@ -1278,7 +1278,7 @@ async function main() {
       await chrome.evaluate(`document.querySelector('[data-nav="sort"]').click();gotoStep("export");`);
       await new Promise(r=>setTimeout(r,800)); await shot("storage-promote.png");
       const exp = await chrome.evaluate(`document.querySelector('#panel-export')?.innerText||""`);
-      assert(/ready to promote \\(reviewed\\)/.test(exp) && /auto-tags NOT reviewed \\(excluded\\)/.test(exp),
+      assert(/Reviewed & settled/.test(exp) && /Excluded until reviewed/.test(exp),
         "promote counts missing: "+exp.slice(0,400));
       const counts = await chrome.evaluate(`(() => { const c=pileCounts();
         return {ready:c.ready.length,auto:c.autoreview.length,promoted:c.promoted.length}; })()`);
