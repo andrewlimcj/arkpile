@@ -3113,6 +3113,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
           <p class="small muted" style="margin-top:10px">5–15 clear photos each, facing the camera.</p>
           <div class="row" style="margin-top:14px">
             <button class="btn primary" id="btn-face-on">Turn on &amp; auto-tag faces</button>
+            <button class="btn hidden" id="btn-face-cancel">Cancel face check</button>
             <button class="btn" id="btn-face-clear">Clear all reference sets</button>
           </div>
           <div id="face-status" class="small" style="margin-top:12px" aria-live="polite"></div>
@@ -3414,7 +3415,7 @@ const state={
   libFilters:new Set(), viewerHashes:[], viewerIdx:-1, viewerReturnFocus:null,
   libraryBusy:false, libraryNotice:"", previewCancelled:new Set(),
   autoTag:true, showBoxes:true, learnFromTags:true, selectedFaceIdx:-1, viewerFaceIdx:-1, viewerUndo:[],
-  missedDraw:null, faceBusyLabel:"", faceCheckingHash:"",
+  missedDraw:null, faceBusyLabel:"", faceCheckingHash:"", faceCancelRequested:false, faceCancelResolve:null, faceRunStartedAt:0,
   /* Memories: collections in the catalog (member hashes, no file copies);
      age timelines are derived from birthdates + capture dates, not stored */
   memories:new Map(), birthdates:{}, ageCovers:{}, ageCoverFocals:{},
@@ -7346,6 +7347,10 @@ function renderFaceSetup(){
     :(state.autoTag?"Turn on & auto-tag faces":"Turn on & check faces");
   $("#btn-face-on").disabled=state.enrolBusy||state.faceBusy;
   $("#btn-face-on").setAttribute("aria-busy",String(state.faceBusy));
+  const faceCancel=$("#btn-face-cancel");
+  if(faceCancel){faceCancel.classList.toggle("hidden",!state.faceBusy);
+    faceCancel.disabled=!state.faceBusy||state.faceCancelRequested;
+    faceCancel.textContent=state.faceCancelRequested?"Cancelling…":"Cancel face check";}
   const reanalyse=$("#btn-face-reanalyse");
   if(reanalyse){reanalyse.disabled=state.enrolBusy||state.faceBusy;}
   $("#btn-face-clear").disabled=state.enrolBusy||state.faceBusy;
@@ -7585,7 +7590,7 @@ async function enrolSkipMessage(file,e){
    attempted — the native error stands for anything else. */
 /* Downscale before detection: full-size phone photos are slow and can run a
    mobile webview out of memory; the model works at ~512px anyway. */
-async function imageToCanvas(source,maxDim){
+async function imageToCanvas(source,maxDim,opts){
   let bmp=null,url=null,img=null;
   /* Shared previews/originals are presigned cross-origin (S3) URLs.
      Loading one into an <img> without CORS taints the canvas, and the
@@ -7597,7 +7602,9 @@ async function imageToCanvas(source,maxDim){
      soft) rather than failing the tag. */
   if(typeof source==="string"&&/^https?:\/\//i.test(source)){
     try{
-      const r=await fetch(source,{mode:"cors",credentials:"omit"});
+      const fetchMs=(opts&&opts.fetchTimeoutMs)||15000;
+      const r=await fetch(source,{mode:"cors",credentials:"omit",
+        signal:(typeof AbortSignal!=="undefined"&&AbortSignal.timeout)?AbortSignal.timeout(fetchMs):undefined});
       if(r.ok)source=await r.blob();
     }catch(e){/* CORS-mode img fallback below */}
   }
@@ -7612,12 +7619,12 @@ async function imageToCanvas(source,maxDim){
     if(/^https?:\/\//i.test(url))img.crossOrigin="anonymous";
     img.src=url;
     try{
-      await img.decode(); /* throws for HEIC where the browser can't decode it */
+      await withTimeout(img.decode(),(opts&&opts.decodeTimeoutMs)||20000,"image-decode"); /* throws for HEIC where the browser can't decode it */
     }catch(nativeError){
       if(img.crossOrigin&&/^https?:\/\//i.test(url)){
         /* CORS-mode load refused (no ACAO): plain load still gives a
            canvas for display/thumbs; face detect on it fails soft. */
-        try{const plain=new Image();plain.src=url;await plain.decode();img=plain;}
+        try{const plain=new Image();plain.src=url;await withTimeout(plain.decode(),(opts&&opts.decodeTimeoutMs)||20000,"image-decode");img=plain;}
         catch(e2){img=null;}
         if(!img)throw nativeError;
       }else{
@@ -7847,6 +7854,9 @@ async function refineFaceCandidate(canvas,candBox,relaxed){
 async function detectFacesInCanvas(canvas,opts){
   const mode=(opts&&opts.mode)||"thorough";
   const onStage=(opts&&opts.onStage)||null;
+  const shouldStop=(opts&&opts.shouldStop)||null;
+  const checkpoint=()=>{if(shouldStop&&shouldStop()){const e=new Error("face check cancelled");e.code="cancelled";throw e;}};
+  checkpoint();
   const W=canvas.width,H=canvas.height;
   const finish=list=>{
     const sorted=list.slice().sort((a,b)=>(a.box.x+a.box.w/2)-(b.box.x+b.box.w/2));
@@ -7888,6 +7898,7 @@ async function detectFacesInCanvas(canvas,opts){
         box:{x:b.x+(offX||0),y:b.y+(offY||0),w:b.width,h:b.height}});
     });
   };
+  checkpoint();
   if(onStage)onStage(mode==="video"?"Checking this video frame…":"Finding faces — scanning the whole photo…");
   try{collect(await faceapi.detectAllFaces(canvas,
     new faceapi.SsdMobilenetv1Options({minConfidence:mode==="video"?0.24:0.28})),"ssd");
@@ -7902,7 +7913,7 @@ async function detectFacesInCanvas(canvas,opts){
        foreground face fills a section the way detectors like. */
     if(mode!=="video"&&onStage)onStage("Finding faces — zooming into sections so nobody is missed…");
     const tw=0.62,th=0.62;
-    for(const ty of (mode==="video"?[]:[0,1-th]))for(const tx of [0,1-tw]){
+    for(const ty of (mode==="video"?[]:[0,1-th]))for(const tx of [0,1-tw]){checkpoint();
       const sx=Math.round(tx*W),sy=Math.round(ty*H);
       const sw=Math.round(tw*W),sh=Math.round(th*H);
       const tile=document.createElement("canvas");
@@ -7918,7 +7929,7 @@ async function detectFacesInCanvas(canvas,opts){
   const merged=mergeFaceCandidates(candidates,W,H);
   if(onStage)onStage("Finding faces — checking each face up close ("+merged.length+" spotted)…");
   const faces=[];
-  for(const cand of merged){
+  for(const cand of merged){checkpoint();
     const refined=await refineFaceCandidate(canvas,cand.box);
     if(refined){refined.source=cand.source;faces.push(refined);continue;}
     /* A candidate the crop re-check could not validate is usually a false
@@ -7950,11 +7961,12 @@ async function detectFacesInCanvas(canvas,opts){
   });
   return finish(plausible);
 }
-async function detectFacesIn(source,onStage){
+async function detectFacesIn(source,onStage,opts){
   /* 1440px keeps small faces recognisable; the detectors shrink internally,
      and the zoomed-section pass works from this canvas. */
-  const canvas=await imageToCanvas(source,1440);
-  return detectFacesInCanvas(canvas,{mode:"thorough",onStage});
+  const canvas=await imageToCanvas(source,1440,opts||{});
+  return detectFacesInCanvas(canvas,{mode:"thorough",onStage,
+    shouldStop:opts&&opts.shouldStop});
 }
 /* Descriptor for a specific box (missed-face drawing, Library corrections
    where no descriptor was stored): crop around the box and re-detect. */
@@ -8710,6 +8722,29 @@ function renderFaceGroups(){
       :"Group labelled "+label+" — suggestions waiting in Tag");
   }));
 }
+/* Face-check bounds: a hung fetch/decode/detector must never strand the
+   batch (16449 sat >40s on "scanning the whole photo", storage33).
+   Preview detection is capped, the original fallback only runs inside the
+   remaining per-item budget, Cancel interrupts the current await at once,
+   and elapsed time ticks in the status line. A timed-out item is marked
+   failed (manual rerun retries it) and the batch moves on. */
+function faceCheckBudget(){
+  const o=(typeof window!=="undefined"&&window.__arkpileFaceTimeoutMs)||{};
+  return{preview:o.preview||12000,original:o.original||15000,
+    item:o.item||25000,load:o.load||25000,fetch:o.fetch||8000};
+}
+function boundedFaceWork(work,ms,stage){
+  let timer=null;
+  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{
+    const e=new Error("face check timed out");e.code="timeout";e.stage=stage;reject(e);},ms);});
+  const cancelled=new Promise((_,reject)=>{
+    const prev=state.faceCancelResolve;
+    state.faceCancelResolve=()=>{if(prev)prev();
+      const e=new Error("face check cancelled");e.code="cancelled";e.stage=stage;reject(e);};
+  });
+  return Promise.race([Promise.resolve(work),timeout,cancelled])
+    .finally(()=>{if(timer)clearTimeout(timer);});
+}
 async function analyseBatch(manual){
   if(state.enrolBusy){
     if(manual)faceStatus('<p class="muted">Still checking references — one moment.</p>');
@@ -8721,13 +8756,19 @@ async function analyseBatch(manual){
     renderFaceSetup();
     return;
   }
-  state.faceBusy=true;renderFaceSetup();
+  state.faceBusy=true;state.faceCancelRequested=false;state.faceCancelResolve=null;
+  state.faceRunStartedAt=Date.now();renderFaceSetup();
   if(state.step==="tag")renderTag();
   faceStatus(statusLine("Loading face model…",null)+skelDotsHTML);
   try{
-    await loadFaceLib();
+    await boundedFaceWork(loadFaceLib(),faceCheckBudget().load,"model-load");
   }catch(e){
-    state.faceBusy=false;renderFaceSetup();
+    state.faceBusy=false;state.faceRunStartedAt=0;renderFaceSetup();
+    if(e&&e.code==="cancelled"){
+      faceStatus('<p><b>Face check cancelled.</b> <span class="muted">Tags so far are kept.</span></p>');
+      if(manual)toast("Face check cancelled");
+      return;
+    }
     if(state.step==="tag")renderTag();
     faceStatus('<p><b>Face checking couldn\'t load</b> <span class="muted">— '+faceLoadProblem(e)+'. Tagging by hand still works.</span></p>');
     return;
@@ -8754,15 +8795,24 @@ async function analyseBatch(manual){
     ?"Checking faces again — "+targets.length+" item"+(targets.length===1?"":"s")+
       (rerunCount?" · re-running detection on "+rerunCount+" unchecked":"")+"…"
     :"Nothing to check — no photos with a preview or original on this device",5200);
-  let done=0,found=0,facesFound=0,autoTaggedItems=0;
+  let done=0,found=0,facesFound=0,autoTaggedItems=0,timeouts=0,cancelled=false;
+  const budget=faceCheckBudget();
+  let lastProgressLabel="";
+  const elapsedS=()=>Math.max(0,Math.round((Date.now()-state.faceRunStartedAt)/1000));
   const progress=(label)=>{
+    lastProgressLabel=label;
     state.faceBusyLabel=label;
+    const secs=elapsedS();
     faceStatus(statusLine(label+" Item "+Math.min(done+1,targets.length)+" of "+targets.length+
+      " \u00b7 "+secs+"s elapsed"+
+      (secs>=8?" \u00b7 still working \u2014 Cancel stops it":"")+
       (autoTaggedItems?" \u00b7 "+autoTaggedItems+" auto-tagged so far":""),
       targets.length?done/targets.length*100:null));
   };
+  const elapsedTimer=setInterval(()=>{if(state.faceBusy&&lastProgressLabel)progress(lastProgressLabel);},1000);
   try{
     for(const item of targets){
+      if(state.faceCancelRequested){cancelled=true;break;}
       state.faceCheckingHash=item.hash;
       /* “Check faces again” must actually re-detect unchecked / empty /
          failed photos — a cached empty result (e.g. a tainted preview
@@ -8774,10 +8824,10 @@ async function analyseBatch(manual){
       if(item.isVideo){
         if(!detected||!detected.video){
           try{
-            const extracted=await extractVideoFrames(item,(i,total)=>{
+            const extracted=await boundedFaceWork(extractVideoFrames(item,(i,total)=>{
               progress("Checking video frames\u2026 "+(i+1)+" of "+total+" — "+item.name+".");
               if(state.step==="tag"&&currentItem()===item&&!state.missedDraw)renderTag();
-            });
+            }),Math.max(budget.item,30000),"video-frames");
             const frames=[];
             for(let fi=0;fi<extracted.frames.length;fi++){
               const fr=extracted.frames[fi];
@@ -8786,7 +8836,8 @@ async function analyseBatch(manual){
               if(state.step==="tag"&&currentItem()===item&&!state.missedDraw)renderTag();
               let faces=[];
               try{
-                const res=await detectFacesInCanvas(fr.canvas,{mode:"video"});
+                const res=await boundedFaceWork(detectFacesInCanvas(fr.canvas,
+                  {mode:"video",shouldStop:()=>state.faceCancelRequested}),budget.preview,"video-frame");
                 faces=res.faces.map((desc,i)=>({desc,box:res.normBoxes[i],
                   score:(res.scores||[])[i]||0,
                   quality:(res.qualities||[])[i]!=null?(res.qualities||[])[i]:null}));
@@ -8804,7 +8855,8 @@ async function analyseBatch(manual){
               progress("Checking the clearest video frame up close ("+
                 fmtDuration(frames[bestIdx].time)+") — "+item.name+".");
               try{
-                const res=await detectFacesInCanvas(frames[bestIdx].canvas,{mode:"thorough"});
+                const res=await boundedFaceWork(detectFacesInCanvas(frames[bestIdx].canvas,
+                  {mode:"thorough",shouldStop:()=>state.faceCancelRequested}),budget.original,"video-thorough");
                 const thorough=res.faces.map((desc,i)=>({desc,box:res.normBoxes[i],
                   score:(res.scores||[])[i]||0,
                   quality:(res.qualities||[])[i]!=null?(res.qualities||[])[i]:null}));
@@ -8887,29 +8939,67 @@ async function analyseBatch(manual){
             progress(stage+" — "+item.name);
             if(state.step==="tag"&&currentItem()===item&&!state.missedDraw)renderTag();
           };
+          const itemStartedAt=Date.now();
           try{
             let source=item.file||previewFor(item.hash)||item.url||originalSourceFor(item);
             if(!source&&window.__arkpileRefreshPreview){
               progress("Loading preview to check faces — "+item.name);
-              source=await window.__arkpileRefreshPreview(item.hash).catch(()=>null);
+              source=await boundedFaceWork(window.__arkpileRefreshPreview(item.hash),
+                budget.fetch,"preview-url").catch(e=>{
+                  if(e&&(e.code==="cancelled"))throw e;return null;});
             }
             if(!source)throw new Error("no preview or original available");
-            let foundFaces=await detectFacesIn(source,stageCb);
+            const shouldStop=()=>state.faceCancelRequested;
+            let foundFaces=await boundedFaceWork(
+              detectFacesIn(source,stageCb,{shouldStop,fetchTimeoutMs:budget.fetch,
+                decodeTimeoutMs:budget.preview}),
+              budget.preview,"preview-detect");
             /* Preview found nobody: retry on the original at full
                resolution before accepting “no faces” — small faces and
-               a bad preview read both hide there. */
-            if(!foundFaces.faces.length&&!item.file&&window.__arkpileOriginalUrl){
+               a bad preview read both hide there. Bounded by whatever is
+               left of the per-item budget; a preview timeout never falls
+               through to the slower original. */
+            const remaining=budget.item-(Date.now()-itemStartedAt);
+            if(!foundFaces.faces.length&&!item.file&&window.__arkpileOriginalUrl&&
+               !state.faceCancelRequested&&remaining>4000){
               progress("No faces in the preview — checking the original photo — "+item.name);
-              const original=await window.__arkpileOriginalUrl(item.hash).catch(()=>null);
+              const original=await boundedFaceWork(window.__arkpileOriginalUrl(item.hash),
+                Math.min(budget.fetch,remaining-3000),"original-url").catch(e=>{
+                  if(e&&(e.code==="cancelled"))throw e;return null;});
               if(original&&original!==source){
-                const retry=await detectFacesIn(original,stageCb).catch(()=>null);
-                if(retry&&retry.faces.length)foundFaces=retry;
+                const left=budget.item-(Date.now()-itemStartedAt);
+                if(left>3000){
+                  const retry=await boundedFaceWork(
+                    detectFacesIn(original,stageCb,{shouldStop,
+                      fetchTimeoutMs:Math.min(budget.fetch,left),
+                      decodeTimeoutMs:left}),
+                    Math.min(budget.original,left),"original-detect").catch(e=>{
+                      if(e&&(e.code==="cancelled"))throw e;
+                      if(e&&e.code==="timeout"){timeouts++;
+                        if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-timeout",
+                          "stage=original-detect item="+item.name+" elapsedMs="+(Date.now()-itemStartedAt));}
+                      return null;});
+                  if(retry&&retry.faces.length)foundFaces=retry;
+                }
               }
             }
             detected={faces:foundFaces.faces,normBoxes:foundFaces.normBoxes,
               scores:foundFaces.scores||[],qualities:foundFaces.qualities||[],failed:false};
-          }catch(e){detected={faces:[],normBoxes:[],scores:[],qualities:[],failed:true};}
-          state.faceCache.set(item.hash,detected);
+          }catch(e){
+            const code=(e&&e.code)||"";
+            if(code==="timeout"){timeouts++;
+              if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-timeout",
+                "stage="+((e&&e.stage)||"detect")+" item="+item.name+
+                " elapsedMs="+(Date.now()-itemStartedAt));}
+            detected={faces:[],normBoxes:[],scores:[],qualities:[],failed:true,
+              error:code||"check"};
+            if(code==="cancelled")cancelled=true;
+          }
+          /* Cancelled work is not cached as a result — a rerun re-detects.
+             Timeouts cache as failed so auto-runs don't loop on a hang;
+             “Check faces again” clears failed entries and retries. */
+          if(!(detected.failed&&detected.error==="cancelled"))
+            state.faceCache.set(item.hash,detected);
         }
         item.faces=detected.faces;
         item.faceCheckFailed=!!detected.failed;
@@ -8958,6 +9048,7 @@ async function analyseBatch(manual){
       if(item.faceCheckFailed&&item.isVideo)saveItem(item);
       if(outcome.autoTagged)autoTaggedItems++;
       done++;
+      if(cancelled||state.faceCancelRequested){cancelled=true;break;}
       faceStatus(statusLine((state.autoTag?"Auto-tagging faces on-device\u2026 ":"Finding faces on-device\u2026 ")+
         done+" of "+targets.length+" items \u00b7 "+facesFound+" face"+(facesFound===1?"":"s")+" boxed"+
         (state.autoTag&&autoTaggedItems?" \u00b7 "+autoTaggedItems+" auto-tagged so far":""),
@@ -8967,16 +9058,24 @@ async function analyseBatch(manual){
       await nextFrame();
     }
   }finally{
+    clearInterval(elapsedTimer);
     state.faceBusyLabel="";
     state.faceCheckingHash="";
     state.faceBusy=false;renderFaceSetup();
   }
+  const runElapsedMs=Date.now()-state.faceRunStartedAt;
+  state.faceRunStartedAt=0;state.faceCancelResolve=null;
   buildFaceGroups();
   const needCheck=targets.filter(needsCheck).length;
   const suggested=state.items.filter(it=>cleanPeople(it.suggestedPeople).length&&needsPeople(it)).length;
   const missing=missingPeople();
   const videoCount=targets.filter(it=>it.isVideo).length;
-  if(!targets.length){
+  if(cancelled){
+    faceStatus('<p><b>Face check cancelled</b> · checked '+done+' of '+targets.length+
+      ' · '+facesFound+' face'+(facesFound===1?"":"s")+' boxed · '+
+      Math.round(runElapsedMs/1000)+'s elapsed. <span class="muted">Tap “Check faces again” to resume.</span></p>');
+    if(manual)toast("Face check cancelled — "+done+" of "+targets.length+" checked",5200);
+  }else if(!targets.length){
     faceStatus('<p><b>Nothing to check yet</b> <span class="muted">— add photos first.</span></p>');
     if(manual)toast("Nothing to check — add photos first");
   }else if(state.autoTag){
@@ -8995,9 +9094,17 @@ async function analyseBatch(manual){
     if(manual)toast("✓ Face check done — "+targets.length+" checked · "+facesFound+
       " faces found · "+suggested+" suggestion"+(suggested===1?"":"s"),5600);
   }
+  if(timeouts&&!cancelled){
+    faceStatus('<p><b>✓ Checked '+done+' of '+targets.length+'</b> · '+timeouts+
+      ' item'+(timeouts===1?"":"s")+' timed out and '+(timeouts===1?"was":"were")+
+      ' skipped — tap “Check faces again” to retry '+(timeouts===1?"it":"them")+'.</p>');
+    if(manual)toast("Face check done — "+timeouts+" timed out, tap Check faces again to retry",6200);
+  }
   if(window.__arkpileBeacon)window.__arkpileBeacon("face-check",
     "manual="+!!manual+" targets="+targets.length+" rerun="+rerunCount+
-    " faces="+facesFound+" auto="+autoTaggedItems+" needCheck="+needCheck);
+    " done="+done+" faces="+facesFound+" auto="+autoTaggedItems+
+    " needCheck="+needCheck+" timeouts="+timeouts+" cancelled="+cancelled+
+    " elapsedMs="+runElapsedMs);
   updateSteps();renderBatchSummary();renderLibrary();
   if(state.step==="piles")renderPiles();
   if(state.step==="tag")renderTag();
@@ -12878,6 +12985,15 @@ function init(){
     state.faceEnabled=true;
     try{localStorage.setItem("fps_face_enabled","1");}catch(e){}
     renderFaceSetup();analyseBatch(true);
+  });
+  $("#btn-face-cancel").addEventListener("click",()=>{
+    if(!state.faceBusy||state.faceCancelRequested)return;
+    state.faceCancelRequested=true;
+    if(state.faceCancelResolve)state.faceCancelResolve();
+    renderFaceSetup();
+    faceStatus(statusLine("Cancelling face check…",null));
+    if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-cancel",
+      "elapsedMs="+(state.faceRunStartedAt?Date.now()-state.faceRunStartedAt:0));
   });
   $("#btn-face-off").addEventListener("click",()=>{
     state.faceEnabled=false;

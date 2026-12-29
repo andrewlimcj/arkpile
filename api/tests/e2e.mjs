@@ -2278,6 +2278,66 @@ async function main() {
     return JSON.stringify(out).slice(0,220);
   });
 
+  await test("face check timeout + cancel: hanging detector bounded, elapsed + cancel (seeded)", async () => {
+    await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const out = await chrome.evaluate(`(async () => {
+      setPeople(["Kid","Tot"]); refreshChildren();
+      const desc=Array.from({length:128},(_,i)=>Math.sin(i)*0.08);
+      const refs=loadRefs(); refs.Kid=[{d:desc,thumb:"",src:"enrolled"}]; refs.Tot=[]; saveRefs(refs);
+      state.faceEnabled=true; state.autoTag=true; state.enrolBusy=false; state.faceBusy=false;
+      const svg="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/></svg>');
+      const mk=(id,h,name)=>({id,hash:h,name,size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+        date:new Date("2026-12-24T03:07:00Z"),people:[],autoPeople:[],peopleSource:"",
+        faceChecked:false,faceResults:[],burstId:"",fav:false,del:false,keeper:0,notes:"",url:svg});
+      const h1="6".padStart(64,"0"), h2="7".padStart(64,"0");
+      window.__arkpileSharedPreviews=new Map([[h1,svg],[h2,svg]]);
+      window.__arkpileOriginalUrl=async()=>{ throw new Error("original must not run after preview timeout"); };
+      window.__arkpileFaceTimeoutMs={preview:600,original:600,item:1500,load:2000,fetch:500};
+      const realDetect=detectFacesIn, realLoad=loadFaceLib;
+      loadFaceLib=async()=>window.faceapi||{};
+      /* hanging detector: never resolves */
+      detectFacesIn=()=>new Promise(()=>{});
+      state.items=[mk("t1",h1,"hang1.jpg"),mk("t2",h2,"hang2.jpg")];
+      state.queueIds=["t1","t2"]; state.idx=0; state.faceCache.clear();
+      const t0=Date.now();
+      const run=analyseBatch(true);
+      await new Promise(r=>setTimeout(r,250));
+      const cancelBtn=document.querySelector("#btn-face-cancel");
+      const cancelVisible=!!cancelBtn&&!cancelBtn.classList.contains("hidden")&&!cancelBtn.disabled;
+      const statusDuring=document.querySelector("#face-status")?.innerText||"";
+      await run;
+      const timeoutMs=Date.now()-t0;
+      const statusAfter=document.querySelector("#face-status")?.innerText||"";
+      const toastAfter=document.querySelector("#toast")?.textContent||"";
+      /* cancel path: long budget, tap Cancel mid-hang */
+      window.__arkpileFaceTimeoutMs={preview:30000,original:30000,item:60000,load:2000,fetch:500};
+      state.faceCache.clear(); state.faceBusy=false;
+      state.items.forEach(it=>{it.faceChecked=false;it.faceResults=[];});
+      const c0=Date.now();
+      const run2=analyseBatch(true);
+      await new Promise(r=>setTimeout(r,300));
+      document.querySelector("#btn-face-cancel").click();
+      await run2;
+      const cancelMs=Date.now()-c0;
+      const statusCancel=document.querySelector("#face-status")?.innerText||"";
+      detectFacesIn=realDetect; loadFaceLib=realLoad;
+      delete window.__arkpileFaceTimeoutMs;
+      return {cancelVisible,statusDuring,timeoutMs,statusAfter,toastAfter,
+        cancelMs,statusCancel,faceBusy:state.faceBusy};
+    })()`);
+    assert(out.cancelVisible, "cancel visible during hang " + JSON.stringify(out));
+    assert(/elapsed/.test(out.statusDuring), "elapsed ticking " + out.statusDuring);
+    assert(out.timeoutMs < 4000, "timeout bounded both items " + out.timeoutMs + "ms");
+    assert(/timed out/.test(out.statusAfter + out.toastAfter), "timeout reported " + JSON.stringify(out));
+    assert(out.cancelMs < 3000, "cancel interrupts hang " + out.cancelMs + "ms");
+    assert(/cancelled/i.test(out.statusCancel) && !out.faceBusy, "cancelled state " + JSON.stringify(out));
+    assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
+    return JSON.stringify(out).slice(0,260);
+  });
+
   await test("multipart 30MB video (create/parts/complete + CORS POST)", async () => {
     const size = 30 * 1024 * 1024, partSize = 5 * 1024 * 1024;
     const buf = Buffer.alloc(size, 7);
