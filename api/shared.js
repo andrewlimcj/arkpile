@@ -382,6 +382,10 @@
   };
   /* Same-origin item bytes (preview/original) as a Blob, for face
      detection on an origin-clean canvas — no CORS, no taint. */
+  /* Same-origin stream URL for a shared original (staging/archive):
+     Tag/Viewer play clips with Range requests, no re-add needed. */
+  window.__arkpileStreamUrl = hash =>
+    me ? "/api/items/" + hash + "/bytes?kind=original" : "";
   window.__arkpileItemBytes = async (hash, kind) => {
     const r = await fetch("/api/items/" + hash + "/bytes?kind=" +
       encodeURIComponent(kind || "preview"),
@@ -829,6 +833,7 @@
         " videos=" + state.videos.size, !!first);
       if (changed || first) {
         window.__arkpileBootStage = "render";
+        try { window.dispatchEvent(new CustomEvent("arkpile:shared-pulled")); } catch (e) {}
         try { renderLibrary(true); renderPiles(); updateSteps(); if (!(typeof state!=='undefined'&&state.missedDraw) && typeof renderTag === 'function' && typeof currentItem === 'function' && currentItem()) renderTag(); if (!(typeof state!=='undefined'&&state.missedDraw) && typeof renderViewer === 'function' && state.viewerIdx >= 0) renderViewer(); if (typeof renderMemoriesShelf === 'function') renderMemoriesShelf();
           beacon("render-done", "tiles=" + document.querySelectorAll(".lib-grid .tile").length, !!first);
         } catch (e) { beacon("render-fail", friendly(e), true); }
@@ -1752,12 +1757,15 @@
     const c = (typeof pileCounts === "function") ? pileCounts() : { ready: [], autoreview: [], del: [] };
     const eligible = preview ? preview.eligible : c.ready.length;
     const unreviewed = preview ? preview.unreviewed_auto : c.autoreview.length;
+    const unchecked = preview ? (preview.unchecked_faces || 0)
+      : (c.unchecked ? c.unchecked.length : 0);
     const promoted = preview ? preview.promoted : 0;
     host.innerHTML =
       '<div class="shared-promote-card" id="shared-promote-card">' +
       '<h3>Promote to archive</h3>' +
       '<p class="small muted">' + eligible + ' reviewed &amp; settled ready · ' +
       unreviewed + ' auto-tagged not reviewed (excluded — may be incorrect) · ' +
+      (unchecked ? unchecked + ' not face-checked yet (excluded — checking resumes automatically) · ' : '') +
       promoted + ' promoted ✓</p>' +
       '<p class="small muted">Originals move staging → Glacier Instant Retrieval ' +
       'archive/Year/Year-Month. Previews stay Standard for instant Library. ' +
@@ -1792,7 +1800,8 @@
       try {
         const out = await api("/api/promote", { method: "POST", body: "{}" });
         banner("Promoted " + out.promoted + " to Glacier ✓" +
-          (out.unreviewed_auto ? " · " + out.unreviewed_auto + " unreviewed auto-tags excluded" : ""), 6000);
+          (out.unreviewed_auto ? " · " + out.unreviewed_auto + " unreviewed auto-tags excluded" : "") +
+          (out.unchecked_faces ? " · " + out.unchecked_faces + " not face-checked yet, excluded" : ""), 6000);
         await pull(false).catch(() => {});
       } catch (e) { banner("Promote failed — " + friendly(e), 6000); }
       promoteBusy = false; renderSharedPromote();

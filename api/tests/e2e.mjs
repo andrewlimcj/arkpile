@@ -204,7 +204,7 @@ async function cleanup() {
 
 const entryFor = (hash, name, extra = {}) => ({
   hash, name, size: 2048, type: "image/jpeg", captured: "2026-12-28T00:00:00Z",
-  people: [], peopleSource: "auto", faceBoxes: [], ...extra,
+  people: [], peopleSource: "auto", faceBoxes: [], faceChecked: true, ...extra,
 });
 
 async function main() {
@@ -545,6 +545,25 @@ async function main() {
     assert(bp.ok && (await bp.arrayBuffer()).byteLength > 0, "bytes preview " + bp.status);
     const b401 = await fetch(`${BASE}/api/items/${h1}/bytes?kind=preview`);
     assert(b401.status === 401, "bytes unauth " + b401.status);
+    // Range streaming for shared clips (Tag/Viewer play from staging).
+    const rg = await fetch(`${BASE}/api/items/${h1}/bytes?kind=original`,
+      { headers: { Cookie: cookie, Range: "bytes=0-99" } });
+    assert(rg.status === 206 && (rg.headers.get("content-range") || "").startsWith("bytes 0-99/") &&
+      rg.headers.get("accept-ranges") === "bytes",
+      "bytes range " + rg.status + " " + rg.headers.get("content-range"));
+    assert((await rg.arrayBuffer()).byteLength === 100, "bytes range length");
+    // Completion gate: hand-tagged but never face-checked must not promote.
+    const hGate = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "gate")]));
+    testHashes.push(hGate); testKeys.push(`staging/${hGate}/e2e-gate.jpg`);
+    await seedItem(hGate, "e2e-gate.jpg", { people: ["E2EPerson"],
+      peopleSource: "manual", autoReviewed: true, faceChecked: false });
+    const gatePreview = await api("/api/promote/preview");
+    assert(gatePreview.body.unchecked_faces >= 1,
+      "preview unchecked " + JSON.stringify(gatePreview.body));
+    const gateBlocked = await api("/api/promote", { method: "POST",
+      body: JSON.stringify({ hashes: [hGate] }) });
+    assert(gateBlocked.body.promoted === 0 && gateBlocked.body.unchecked_faces === 1,
+      "unchecked promoted: " + JSON.stringify(gateBlocked.body).slice(0, 250));
     return "auto excluded, h1 Glacier IR " + res.archive_key + ", idempotent, restore+bytes exact";
   });
   await test("unpromote: hides, archive kept, re-promote idempotent", async () => {
@@ -1405,10 +1424,10 @@ async function main() {
           window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/></svg>'));
           state.catalog.set(h,{hash:h,name:"mix"+i+".jpg",size:200000,type:"image/jpeg",
             date:"2026-12-20T00:00:00Z",people:["Kid"],autoPeople:i>=20?["Kid"]:[],peopleSource:i>=20?"auto":"manual",
-            autoReviewed:i<20,faceBoxes:[],notes:"",status:i<10?"archived":"staging"});}
+            autoReviewed:i<20,faceBoxes:[],faceChecked:true,notes:"",status:i<10?"archived":"staging"});}
         state.items=[...state.catalog.values()].map((r,i)=>({id:"m"+i,hash:r.hash,name:r.name,size:1000,
           type:"image/jpeg",isVideo:false,isHeic:false,date:new Date(r.date),people:r.people,autoPeople:r.autoPeople,
-          peopleSource:r.peopleSource,autoReviewed:r.autoReviewed,faceBoxes:[],faceResults:[],
+          peopleSource:r.peopleSource,autoReviewed:r.autoReviewed,faceBoxes:[],faceResults:[],faceChecked:true,
           fav:false,del:false,keeper:0,notes:"",url:"",status:r.status}));
         document.querySelector('[data-nav="library"]').click(); renderLibrary(true);
       })()`);
@@ -2448,6 +2467,108 @@ async function main() {
     assert(out.boxes===1 && !out.failed, "partial face kept, not failed " + JSON.stringify(out));
     assert(!/timed out/.test(out.status), "no timeout reported " + JSON.stringify(out));
     assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
+    return JSON.stringify(out).slice(0,260);
+  });
+
+
+  await test("persistent face queue: banner, backoff, hidden pause, resume clears, promote gate (seeded)", async () => {
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const out = await chrome.evaluate(`(async () => {
+      setPeople(["Kid","Tot"]); refreshChildren();
+      const desc=Array.from({length:128},(_,i)=>Math.sin(i)*0.08);
+      const refs=loadRefs(); refs.Kid=[{d:desc,thumb:"",src:"enrolled"}]; refs.Tot=[]; saveRefs(refs);
+      state.faceEnabled=true; state.autoTag=true; state.enrolBusy=false; state.faceBusy=false;
+      const svg="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/></svg>');
+      const h1="9".padStart(64,"0");
+      window.__arkpileSharedPreviews=new Map([[h1,svg]]);
+      localStorage.removeItem(FACE_QUEUE_KEY);
+      state.catalog.clear();
+      state.items=[{id:"q1",hash:h1,name:"queued.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+        date:new Date("2026-12-24T03:07:00Z"),people:["Kid"],autoPeople:[],peopleSource:"manual",
+        autoReviewed:true,faceChecked:false,faceResults:[],burstId:"",fav:false,del:false,keeper:0,notes:"",url:svg,status:"staging"}];
+      state.queueIds=["q1"]; state.idx=0; state.faceCache.clear();
+      const eligibleBefore=promoteEligible(state.items[0]);
+      renderPiles();
+      const banner=document.querySelector("#face-queue-banner")?.innerText||"";
+      const realDetect=detectFacesIn, realLoad=loadFaceLib;
+      loadFaceLib=async()=>window.faceapi||{};
+      let detectCalls=0;
+      detectFacesIn=async()=>{detectCalls++;return{faces:[],normBoxes:[],scores:[],qualities:[]};};
+      /* hidden pause: queue persists, detector never runs */
+      Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});
+      await analyseBatch(false);
+      const pausedQueue=faceQueueLoad()[h1]||null;
+      const callsWhileHidden=detectCalls;
+      Object.defineProperty(document,"hidden",{configurable:true,get:()=>false});
+      /* foreground resume: empty result retries with backoff, gate holds */
+      await analyseBatch(false);
+      const afterEmpty=faceQueueLoad()[h1]||null;
+      const eligibleAfterEmpty=promoteEligible(state.items[0]);
+      /* manual force bypasses backoff; found face clears queue + gate */
+      detectFacesIn=async()=>{detectCalls++;return{faces:[desc],
+        normBoxes:[{x:0.2,y:0.2,w:0.2,h:0.25}],scores:[0.95],qualities:[0.9]};};
+      state.faceCache.clear();
+      await analyseBatch(true);
+      const afterFound=faceQueueLoad()[h1]||null;
+      detectFacesIn=realDetect; loadFaceLib=realLoad;
+      return {eligibleBefore,banner,paused:!!pausedQueue,callsWhileHidden,
+        emptyAttempts:afterEmpty&&afterEmpty.attempts,
+        emptyBackoff:!!(afterEmpty&&afterEmpty.nextAt>Date.now()),
+        eligibleAfterEmpty,cleared:!afterFound,
+        faceChecked:state.items[0].faceChecked,
+        eligibleAfter:promoteEligible(state.items[0]),detectCalls};
+    })()`);
+    assert(out.eligibleBefore===false && out.eligibleAfterEmpty===false,
+      "promote gate holds while unchecked " + JSON.stringify(out));
+    assert(/1 not face-checked yet/.test(out.banner) && /stay out of Promote/.test(out.banner),
+      "unchecked banner " + JSON.stringify(out));
+    assert(out.paused && out.callsWhileHidden===0, "hidden pause keeps queue " + JSON.stringify(out));
+    assert(out.emptyAttempts===1 && out.emptyBackoff, "empty retry backoff " + JSON.stringify(out));
+    assert(out.cleared && out.faceChecked && out.eligibleAfter===true,
+      "resume found face, queue cleared, gate opens " + JSON.stringify(out));
+    assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
+    return JSON.stringify(out).slice(0,300);
+  });
+
+  await test("shared video streams in Tag + Viewer, no re-add (seeded)", async () => {
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const out = await chrome.evaluate(`(async () => {
+      setPeople(["Kid","Tot"]); refreshChildren();
+      const h1="7".padStart(64,"0");
+      window.__arkpileStreamUrl=hash=>"/api/items/"+hash+"/bytes?kind=original";
+      const poster="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#2e7d6b"/></svg>');
+      window.__arkpileSharedPreviews=new Map([[h1,poster]]);
+      state.catalog.clear();
+      state.catalog.set(h1,{hash:h1,name:"clip.mp4",size:5000000,type:"video/mp4",
+        date:"2026-12-24T03:07:00Z",people:["Kid"],autoPeople:[],peopleSource:"manual",
+        autoReviewed:true,faceChecked:true,faceBoxes:[],notes:"",status:"staging",duration:11});
+      state.items=[{id:"v1",hash:h1,name:"clip.mp4",size:5000000,type:"video/mp4",isVideo:true,isHeic:false,
+        date:new Date("2026-12-24T03:07:00Z"),people:["Kid"],autoPeople:[],peopleSource:"manual",
+        autoReviewed:true,faceChecked:true,faceResults:[],videoFrames:null,burstId:"",fav:false,del:false,
+        keeper:0,notes:"",url:"",status:"staging",duration:11,keyframeThumb:poster}];
+      state.queueIds=["v1"]; state.idx=0;
+      document.querySelector('[data-nav="sort"]').click(); gotoStep("tag"); renderTag();
+      const tagVideo=document.querySelector("#preview video");
+      const tagSrc=tagVideo?tagVideo.getAttribute("src"):"";
+      const tagText=document.querySelector("#preview")?.innerText||"";
+      openViewer([h1],h1);
+      await new Promise(r=>setTimeout(r,400));
+      const viewerVideo=document.querySelector("#viewer-media video");
+      const viewerSrc=viewerVideo?viewerVideo.getAttribute("src"):"";
+      const viewerText=document.querySelector("#viewer")?.innerText||"";
+      return {tagSrc,viewerSrc,
+        tagReadd:/Clip not stored|Re-add original/.test(tagText),
+        viewerReadd:/Clip not stored|Re-add original/.test(viewerText)};
+    })()`);
+    assert(/\/bytes\?kind=original$/.test(out.tagSrc), "tag stream src " + JSON.stringify(out));
+    assert(/\/bytes\?kind=original$/.test(out.viewerSrc), "viewer stream src " + JSON.stringify(out));
+    assert(!out.tagReadd && !out.viewerReadd, "no re-add panel " + JSON.stringify(out));
+    const errs = chrome.consoleErrors.filter(e => !/favicon|404|bytes/.test(e));
+    assert(!errs.length, "console " + errs.join(";"));
     return JSON.stringify(out).slice(0,260);
   });
 

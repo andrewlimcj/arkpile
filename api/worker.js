@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-30-storage38";
+const APP_VERSION = "2026-12-30-storage39";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -505,6 +505,9 @@ function promoteEligibility(row) {
   const unreviewedAuto = autoPeople.length > 0 && ((e.peopleSource === "auto" && !e.autoReviewed) || e.reviewRequested);
   const uncertain = Array.isArray(e.faceBoxes) && e.faceBoxes.some(f =>
     f && (f.label === "too-close" || f.label === "unmatched")) && !e.faceChecked;
+  /* Completion gate: never-checked faces must not archive on hand
+     tags alone. noPeople is a human decision and settles it. */
+  const uncheckedFaces = !e.faceChecked && !e.noPeople;
   const burstReject = !!(e.burstGroup && e.burstReviewed === true && !e.fav);
   const settled = people.length > 0 || !!e.noPeople;
   const reasons = [];
@@ -515,9 +518,10 @@ function promoteEligibility(row) {
   if (unreviewedAuto) reasons.push("auto-tags not reviewed");
   if (e.reviewRequested && !autoPeople.length) reasons.push("sent back to review");
   if (uncertain) reasons.push("uncertain face to check");
+  else if (uncheckedFaces) reasons.push("faces not checked yet");
   if (e.del || row.delete_marked) reasons.push("delete-marked");
   if (burstReject) reasons.push("burst reject");
-  return { eligible: reasons.length === 0, reasons, unreviewedAuto };
+  return { eligible: reasons.length === 0, reasons, unreviewedAuto, uncheckedFaces };
 }
 function archiveKeyFor(row) {
   const d = new Date(row.captured_at || row.added_at || Date.now());
@@ -1246,13 +1250,26 @@ export default {
           ? (row.archive_key || row.staging_key || row.reject_key)
           : (row.preview_key || `previews/${row.hash}.jpg`);
         if (!key) return err("bytes not in shared pile", 404);
-        const r = await s3SignedFetch(env, "GET", key);
-        if (!r.ok) return err("bytes unavailable", 502);
-        return new Response(r.body, { headers: {
-          "Content-Type": r.headers.get("content-type") || "image/jpeg",
+        /* Range passthrough so shared clips stream/seek in Tag and
+           Viewer from staging/archive — no re-add, no full download. */
+        const range = req.headers.get("range") || "";
+        const r = await s3SignedFetch(env, "GET", key, {},
+          range ? { headers: { range } } : {});
+        if (!r.ok && r.status !== 206) return err("bytes unavailable", 502);
+        const ext = String(row.filename || "").split(".").pop().toLowerCase();
+        const fallbackType = kind === "original"
+          ? ({ mp4: "video/mp4", mov: "video/quicktime", m4v: "video/x-m4v",
+               webm: "video/webm", heic: "image/heic", heif: "image/heif" }[ext] ||
+             row.media_type || "application/octet-stream")
+          : "image/jpeg";
+        return new Response(r.body, { status: r.status, headers: {
+          "Content-Type": r.headers.get("content-type") || fallbackType,
           "Cache-Control": "private, max-age=300",
+          "Accept-Ranges": "bytes",
           ...(r.headers.get("content-length")
             ? { "Content-Length": r.headers.get("content-length") } : {}),
+          ...(r.headers.get("content-range")
+            ? { "Content-Range": r.headers.get("content-range") } : {}),
         } });
       }
       const downloadMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/download$/);
@@ -1295,17 +1312,20 @@ export default {
         if (promoted) manifest = await buildManifest(env, user.name).catch(e => ({ error: String(e.message || e) }));
         return json({ ok: true, promoted, already, skipped: skipped.length,
           unreviewed_auto: skipped.filter(r => (r.reasons || []).includes("auto-tags not reviewed")).length,
+          unchecked_faces: skipped.filter(r => (r.reasons || []).includes("faces not checked yet")).length,
           results, manifest });
       }
       if (path === "/api/promote/preview" && req.method === "GET") {
         await ensureIndexes(env);
         const rows = (await env.DB.prepare(
           "SELECT * FROM items WHERE status IS NULL OR status IN ('staging','unpromoted')").all()).results || [];
-        let eligible = 0, unreviewedAuto = 0;
+        let eligible = 0, unreviewedAuto = 0, uncheckedFaces = 0;
         for (const r of rows) { const e = promoteEligibility(r);
-          if (e.eligible) eligible++; if (e.unreviewedAuto) unreviewedAuto++; }
+          if (e.eligible) eligible++; if (e.unreviewedAuto) unreviewedAuto++;
+          if (e.uncheckedFaces && !r.delete_marked) uncheckedFaces++; }
         const arch = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE status='archived'").first();
         return json({ eligible, unreviewed_auto: unreviewedAuto,
+          unchecked_faces: uncheckedFaces,
           staging: rows.length, promoted: arch ? arch.n : 0 });
       }
       const unpromoteMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/unpromote$/);

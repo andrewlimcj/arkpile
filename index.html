@@ -2927,6 +2927,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
       </nav>
       <div class="fyi-head"><h2>Needs your attention</h2></div>
       <div id="piles-people" class="piles-people" aria-label="Photos per person in this batch"></div>
+      <div id="face-queue-banner"></div>
       <div id="piles-grid-action" class="piles"></div>
       <div class="clear-note" id="sort-clear-note"></div>
       <button class="promote" id="promote-btn" data-goto="export">Promote ready items<small id="promote-sub">Copies only — originals stay put</small></button>
@@ -3722,8 +3723,18 @@ function isManuallyTagged(x){return x&&(x.peopleSource==="manual"||x.peopleSourc
    "unpromoted": hidden from Library/Memories/Search, back in Sort,
    archive original untouched, re-Promote flips status back. */
 function isPromoted(x){return !!x&&x.status==="archived";}
+/* Face-check completion gate: an item whose faces were never checked
+   (upload interrupted, detection failed/empty) must not Promote on
+   hand tags alone — a missed person would archive silently. The
+   persistent detection queue below finishes the check automatically;
+   "Nobody / not family" is a human decision and settles it. */
+function faceUnchecked(x){
+  return !!x&&!isPromoted(x)&&x.status!=="rejected"&&!x.del&&!x.isDupExtra&&
+    !isBurstReject(x)&&!x.faceChecked&&!isNoPeople(x);
+}
 function promoteEligible(x){
   return !!x&&!isPromoted(x)&&x.status!=="rejected"&&peopleSettled(x)&&
+    !faceUnchecked(x)&&
     !x.del&&!x.isDupExtra&&!isBurstReject(x)&&!needsAutoReview(x)&&!needsCheck(x);
 }
 function promotedRows(){return Array.from(state.catalog.values()).filter(isPromoted);}
@@ -4217,6 +4228,8 @@ async function catalogLoadAll(){
   /* Land where the work is: first open goes to Add, unfinished checks
      resume in Piles, an all-clear Library opens as a Library. Never
      yank a screen the user already chose while the catalog loaded. */
+  /* Resume any face checks that didn't finish last session. */
+  setTimeout(()=>maybeAutoAnalyseFaces({announce:true,reason:"boot"}),1200);
   if(!window.__fpsUserNav&&document.body.dataset.screen==="library"){
     const c=pileCounts();
     if(!c.total){$("#tab-sort").click();gotoStep("add");}
@@ -5275,6 +5288,7 @@ function pileCounts(){
     favourites:it.filter(x=>x.fav&&!x.isDupExtra),
     del:it.filter(x=>x.del&&!x.isDupExtra),
     ready:it.filter(promoteEligible),
+    unchecked:it.filter(faceUnchecked),
     promoted:it.filter(isPromoted),
     total:new Set(it.map(x=>x.hash)).size,
     batchCount:state.items.filter(x=>x.file).length,
@@ -5370,6 +5384,20 @@ function renderPiles(){
   $$("#piles-people [data-pile-person]").forEach(b=>b.addEventListener("click",()=>openQueue(b.dataset.pilePerson)));
   $("#piles-grid-action").innerHTML=action.map(pileHTML).join("");
   $("#piles-grid-collections").innerHTML=collections.map(pileHTML).join("");
+  const fq=$("#face-queue-banner");
+  if(fq){
+    const q=faceQueueCounts(c.unchecked);
+    fq.innerHTML=c.unchecked.length
+      ?'<div class="still-sorting-btn" role="status" style="cursor:default"><b>'+c.unchecked.length+
+        ' not face-checked yet</b> — '+(state.faceBusy?"checking now…":
+          q.queued?q.queued+" queued, checking resumes automatically here":
+          q.waitingHuman?q.waitingHuman+" waiting for your check in Tag":"checking resumes automatically")+
+        '. They stay out of Promote until checked.'+
+        (state.faceBusy?"":' <button type="button" class="btn small-btn primary" id="btn-face-queue-now" style="margin-left:8px">Check now</button>')+
+        '</div>':"";
+    const qb=$("#btn-face-queue-now");
+    if(qb)qb.addEventListener("click",()=>analyseBatch(true));
+  }
   $$("#panel-piles [data-pile]").forEach(b=>b.addEventListener("click",()=>{
     const pile=b.dataset.pile;
     if(pile==="ready"){gotoStep("export");return;}
@@ -5860,7 +5888,7 @@ function setAutoTag(on,announce){
   const t=$("#toggle-auto-tag");if(t)t.checked=state.autoTag;
   renderFaceSetup();
   if(announce)toast(state.autoTag?"Auto-tag on — confident faces tag themselves":"Auto-tag off — suggestions need your tap");
-  if(state.autoTag&&state.faceEnabled&&refsReady()&&state.items.some(it=>it.file))analyseBatch(false);
+  if(state.autoTag&&state.faceEnabled&&refsReady())analyseBatch(false,{reclassify:true});
   else if(state.step==="tag")renderTag();
 }
 
@@ -6565,10 +6593,10 @@ function renderTag(direction){
      (below). Anything else replaces it — pause first, never tear
      down a playing decoder. No slide animation on video embedded. */
   const existingVideo=prev.querySelector('video[data-item-id]');
-  const keepVideo=!!(existingVideo&&item.isVideo&&item.url&&
+  const keepVideo=!!(existingVideo&&item.isVideo&&videoPlayableSrc(item)&&
     existingVideo.dataset.itemId===item.id);
   if(existingVideo&&!keepVideo)pauseVideosIn(prev);
-  prev.classList.toggle("video-preview",!!(item.isVideo&&item.url));
+  prev.classList.toggle("video-preview",!!(item.isVideo&&videoPlayableSrc(item)));
   prev.classList.remove("slide-next","slide-prev");
   if(direction&&!(item.isVideo&&isEmbeddedVideoHost()))
     prev.classList.add(direction>0?"slide-next":"slide-prev");
@@ -6583,7 +6611,7 @@ function renderTag(direction){
   const stageSrc=itemDisplaySrc(item)||item.url;
   const stageHTML='<div class="photo-stage"><img src="'+stageSrc+'" alt="'+esc(item.name)+'">'+
     faceBoxesHTML(item,state.selectedFaceIdx,"data-face-box")+'</div>';
-  if(item.isVideo&&!item.url){
+  if(item.isVideo&&!videoPlayableSrc(item)){
     const poster=item.keyframeThumb||previewFor(item.hash);
     prev.innerHTML=(poster?'<div class="photo-stage"><img src="'+poster+'" alt="Poster frame from '+esc(item.name)+'">'+
         faceBoxesHTML(item,state.selectedFaceIdx,"data-face-box")+'</div>'
@@ -6606,7 +6634,7 @@ function renderTag(direction){
         '<p>Tagging and export still work.</p></div>';
     }else if(!existing||existing.dataset.itemId!==item.id){
       const poster=item.keyframeThumb||previewFor(item.hash);
-      prev.innerHTML='<div class="video-wrap"><video data-item-id="'+esc(item.id)+'" src="'+item.url+'"'+
+      prev.innerHTML='<div class="video-wrap"><video data-item-id="'+esc(item.id)+'" src="'+videoPlayableSrc(item)+'"'+
         (poster?' poster="'+poster+'"':"")+
         ' controls controlsList="nofullscreen nodownload noremoteplayback" disablepictureinpicture disableremoteplayback playsinline webkit-playsinline preload="metadata" aria-label="'+esc(item.name)+'"></video></div>';
       const v=prev.querySelector("video");
@@ -6719,7 +6747,12 @@ function renderTag(direction){
       panel='<div class="suggestion"><p class="small"><b>Face auto-tagging is off</b></p>'+
         '<p style="margin-top:10px"><button class="btn small-btn primary" data-video-autotag>Turn on &amp; auto-tag this video</button></p></div>';
     }else if(!item.faceResults){
-      panel=faceCheckingHTML("Queued for frame checking…");
+      const q=faceQueueLoad();
+      panel=q[item.hash]||state.faceBusy
+        ?faceCheckingHTML("Queued for frame checking…")
+        :'<div class="suggestion"><p class="small"><b>Frames not checked yet</b> '+
+          '<span class="muted">— checking resumes automatically.</span></p>'+
+          '<p style="margin-top:10px"><button class="btn small-btn primary" data-recheck-video>Check frames now</button></p></div>';
     }
   }
   if(state.selectedFaceIdx>=0&&faceResultsOf(item)[state.selectedFaceIdx]){
@@ -8126,7 +8159,8 @@ function openVideoForFrames(item){
       }
       if(settled)return;settled=true;cleanup();resolve(video);
     },{once:true});
-    video.src=item.url;
+    video.src=videoPlayableSrc(item);
+    if(!video.src)fail();
   });
 }
 function seekVideo(video,time){
@@ -8844,7 +8878,87 @@ function boundedFaceWork(work,ms,stage){
   return Promise.race([Promise.resolve(work),timeout,cancelled])
     .finally(()=>{if(timer)clearTimeout(timer);});
 }
-async function analyseBatch(manual){
+
+/* ===== Persistent face-detection queue (storage39) =====
+   Root cause of the missed pool photos: detection ran oldest-first
+   during upload, the app was backgrounded before the tail of the
+   queue, and nothing remembered the unfinished items. This queue is
+   the memory: every unchecked photo/video is persisted (localStorage,
+   hashes + attempt state only — no face data), resumes on boot,
+   foreground and reconnect, pauses between items while hidden, and
+   retries failures/empties with backoff instead of silently giving
+   up. Empty results are retried up to 3 attempts (preview + original
+   each time) before being accepted as "checked, no faces", so a
+   genuine no-face photo can still Promote once tagged by hand. */
+const FACE_QUEUE_KEY="arkpile_face_queue_v1";
+const FACE_QUEUE_BACKOFF_MS=[30000,120000,600000,1800000];
+const FACE_EMPTY_MAX_ATTEMPTS=3;
+let faceQueueTimer=null;
+function faceQueueLoad(){
+  try{const q=JSON.parse(localStorage.getItem(FACE_QUEUE_KEY)||"{}");
+    return q&&typeof q==="object"?q:{};}catch(e){return{};}
+}
+function faceQueueSave(q){
+  try{localStorage.setItem(FACE_QUEUE_KEY,JSON.stringify(q));}catch(e){}
+}
+function faceNeedsDetection(x){
+  if(!faceUnchecked(x))return false;
+  if(x.faceCheckFailed)return true;
+  if(x.isVideo)return !(Array.isArray(x.videoFrames)&&x.videoFrames.length)&&
+    !faceResultsOf(x).length;
+  /* boxes already found = detection ran; uncertain ones need a human,
+     not another detector pass */
+  return !faceResultsOf(x).length;
+}
+function enqueueFaceChecks(list,reason){
+  const q=faceQueueLoad();let added=0;
+  (list||[]).forEach(x=>{
+    if(!x||!faceNeedsDetection(x))return;
+    if(!q[x.hash]){q[x.hash]={attempts:0,nextAt:0,queuedAt:Date.now(),reason:reason||""};added++;}
+  });
+  if(added)faceQueueSave(q);
+  return added;
+}
+function faceQueueClear(hash){
+  const q=faceQueueLoad();
+  if(q[hash]){delete q[hash];faceQueueSave(q);}
+}
+function faceQueueRetry(hash,kind){
+  const q=faceQueueLoad();
+  const e=q[hash]||{attempts:0,queuedAt:Date.now()};
+  e.attempts=(e.attempts||0)+1;e.lastKind=kind;e.lastAt=Date.now();
+  e.nextAt=Date.now()+FACE_QUEUE_BACKOFF_MS[Math.min(e.attempts-1,FACE_QUEUE_BACKOFF_MS.length-1)];
+  q[hash]=e;faceQueueSave(q);
+  return e;
+}
+function faceQueueCounts(unchecked){
+  const q=faceQueueLoad();const now=Date.now();
+  let queued=0,due=0,waitingHuman=0;
+  (unchecked||[]).forEach(x=>{
+    if(q[x.hash]){queued++;if((q[x.hash].nextAt||0)<=now)due++;}
+    else if(!faceNeedsDetection(x))waitingHuman++;
+  });
+  return{queued,due,waitingHuman,total:Object.keys(q).length};
+}
+function scheduleFaceQueueTimer(){
+  if(faceQueueTimer){clearTimeout(faceQueueTimer);faceQueueTimer=null;}
+  const q=faceQueueLoad();const now=Date.now();
+  const nextAts=Object.values(q).map(e=>e.nextAt||0).filter(t=>t>now);
+  if(!nextAts.length)return;
+  const wait=Math.min(Math.max(Math.min.apply(null,nextAts)-now,1000),31*60000);
+  faceQueueTimer=setTimeout(()=>{faceQueueTimer=null;maybeAutoAnalyseFaces();},wait);
+}
+/* Shared clip streaming: the original already sits in S3 staging, so
+   Tag/Viewer/frame-checking stream it same-origin (Range) instead of
+   demanding a re-add. Local-only mode has no stream and keeps the
+   honest re-add panel. */
+function videoStreamSrc(x){
+  return x&&window.__arkpileStreamUrl?window.__arkpileStreamUrl(x.hash):"";
+}
+function videoPlayableSrc(x){
+  return (x&&x.url)||videoStreamSrc(x)||"";
+}
+async function analyseBatch(manual,opts){
   if(state.enrolBusy){
     if(manual)faceStatus('<p class="muted">Still checking references — one moment.</p>');
     return;
@@ -8883,18 +8997,30 @@ async function analyseBatch(manual){
     originalSourceFor(it)||window.__arkpileRefreshPreview||window.__arkpileOriginalUrl);
   const needsRerun=it=>!it.faceChecked||it.faceCheckFailed||
     !faceResultsOf(it).length;
-  const photoTargets=state.items.filter(it=>!it.isVideo&&hasFaceSource(it));
+  /* Persistent queue: make sure every unchecked item is remembered,
+     then materialise queued catalog rows so a reopen resumes exactly
+     the unfinished tail — not just whatever is in this tab's batch. */
+  enqueueFaceChecks(pileUniverse(),manual?"manual":"auto");
+  const queueState=faceQueueLoad();
+  const dueHashes=new Set(Object.keys(queueState).filter(h=>
+    manual||(queueState[h].nextAt||0)<=Date.now()));
+  if(dueHashes.size)materializeItems(pileUniverse().filter(x=>dueHashes.has(x.hash)));
+  const reclassify=manual||!!(opts&&opts.reclassify);
+  const photoTargets=state.items.filter(it=>!it.isVideo&&hasFaceSource(it)&&
+    (reclassify||dueHashes.has(it.hash)));
   /* Unchecked / no-box photos first, so a manual rerun reaches them even
      if the batch is long; settled photos reclassify from cache. */
   photoTargets.sort((a,b)=>(needsRerun(b)?1:0)-(needsRerun(a)?1:0));
   const targets=photoTargets
-    .concat(state.items.filter(it=>it.isVideo&&it.file));
+    .concat(state.items.filter(it=>it.isVideo&&(it.file||videoStreamSrc(it))&&
+      (reclassify||dueHashes.has(it.hash))));
+  const detectionHashes=new Set(targets.filter(faceNeedsDetection).map(it=>it.hash));
   const rerunCount=photoTargets.filter(needsRerun).length;
   if(manual)toast(targets.length
     ?"Checking faces again — "+targets.length+" item"+(targets.length===1?"":"s")+
       (rerunCount?" · re-running detection on "+rerunCount+" unchecked":"")+"…"
     :"Nothing to check — no photos with a preview or original on this device",5200);
-  let done=0,found=0,facesFound=0,autoTaggedItems=0,timeouts=0,cancelled=false;
+  let done=0,found=0,facesFound=0,autoTaggedItems=0,timeouts=0,cancelled=false,pausedHidden=false;
   const budget=faceCheckBudget();
   let lastProgressLabel="";
   const elapsedS=()=>Math.max(0,Math.round((Date.now()-state.faceRunStartedAt)/1000));
@@ -8913,6 +9039,14 @@ async function analyseBatch(manual){
   try{
     for(const item of targets){
       if(state.faceCancelRequested){cancelled=true;break;}
+      if(document.hidden){
+        /* Backgrounded mid-queue (the original miss): stop between
+           items, keep the rest queued, resume on foreground. */
+        pausedHidden=true;
+        if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-paused",
+          "done="+done+" of="+targets.length+" queued="+faceQueueCounts(pileCounts().unchecked).queued);
+        break;
+      }
       state.faceCheckingHash=item.hash;
       /* “Check faces again” must actually re-detect unchecked / empty /
          failed photos — a cached empty result (e.g. a tainted preview
@@ -9186,6 +9320,22 @@ async function analyseBatch(manual){
         :applyFaceResults(item,refs);
       if(item.faceCheckFailed&&item.isVideo)saveItem(item);
       if(outcome.autoTagged)autoTaggedItems++;
+      /* Queue bookkeeping: found faces finish the item; failure and
+         empty results retry with backoff; 3 empty attempts (preview +
+         original each) accept "checked, no faces". */
+      if(detectionHashes.has(item.hash)&&!cancelled){
+        if(item.faceCheckFailed)faceQueueRetry(item.hash,"failed");
+        else if(itemFaces>0)faceQueueClear(item.hash);
+        else if(isNoPeople(item))faceQueueClear(item.hash);
+        else{
+          const e=faceQueueRetry(item.hash,"empty");
+          if(e.attempts>=FACE_EMPTY_MAX_ATTEMPTS){
+            item.faceChecked=true;saveItem(item);faceQueueClear(item.hash);
+            if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-empty-accepted",
+              "item="+item.name+" attempts="+e.attempts);
+          }
+        }
+      }
       done++;
       if(cancelled||state.faceCancelRequested){cancelled=true;break;}
       faceStatus(statusLine((state.autoTag?"Auto-tagging faces on-device\u2026 ":"Finding faces on-device\u2026 ")+
@@ -9209,7 +9359,12 @@ async function analyseBatch(manual){
   const suggested=state.items.filter(it=>cleanPeople(it.suggestedPeople).length&&needsPeople(it)).length;
   const missing=missingPeople();
   const videoCount=targets.filter(it=>it.isVideo).length;
-  if(cancelled){
+  const queueAfter=faceQueueCounts(pileCounts().unchecked);
+  scheduleFaceQueueTimer();
+  if(pausedHidden){
+    faceStatus('<p><b>Face check paused</b> · checked '+done+' of '+targets.length+
+      ' · '+queueAfter.queued+' still queued — resumes when you return.</p>');
+  }else if(cancelled){
     faceStatus('<p><b>Face check cancelled</b> · checked '+done+' of '+targets.length+
       ' · '+facesFound+' face'+(facesFound===1?"":"s")+' boxed · '+
       Math.round(runElapsedMs/1000)+'s elapsed. <span class="muted">Tap “Check faces again” to resume.</span></p>');
@@ -9243,15 +9398,26 @@ async function analyseBatch(manual){
     "manual="+!!manual+" targets="+targets.length+" rerun="+rerunCount+
     " done="+done+" faces="+facesFound+" auto="+autoTaggedItems+
     " needCheck="+needCheck+" timeouts="+timeouts+" cancelled="+cancelled+
+    " pausedHidden="+pausedHidden+" queued="+queueAfter.queued+
+    " unchecked="+pileCounts().unchecked.length+
     " elapsedMs="+runElapsedMs);
   updateSteps();renderBatchSummary();renderLibrary();
   if(state.step==="piles")renderPiles();
   if(state.step==="tag")renderTag();
 }
-function maybeAutoAnalyseFaces(){
-  if(state.faceEnabled&&refsReady()&&state.items.some(it=>it.file||
-    (!it.isVideo&&!it.faceChecked&&(previewFor(it.hash)||window.__arkpileRefreshPreview))))
-    analyseBatch(false);
+function maybeAutoAnalyseFaces(opts){
+  if(!state.faceEnabled||!refsReady()||state.faceBusy||state.enrolBusy)return;
+  const added=enqueueFaceChecks(pileUniverse(),(opts&&opts.reason)||"auto");
+  const counts=faceQueueCounts(pileCounts().unchecked);
+  scheduleFaceQueueTimer();
+  if(!counts.due)return;
+  if(opts&&opts.announce&&counts.due)
+    toast("Resuming face check — "+counts.due+" item"+(counts.due===1?"":"s")+
+      " didn't finish checking",5200);
+  if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-resume",
+    "due="+counts.due+" queued="+counts.queued+" added="+added+
+    " reason="+((opts&&opts.reason)||"auto"));
+  analyseBatch(false);
 }
 /* ---- pick-your-face / manual crop for enrolment ----
    Group photos are first-class references: the human taps which face is
@@ -11957,7 +12123,7 @@ function renderViewer(direction){
      copy kept on this device. Neither (added before copies were kept, too
      large to keep, or copies cleared) = poster + an honest re-add panel,
      never a silent black box. */
-  const playableSrc=isVideo?((batch&&batch.url)||state.videos.get(row.hash)||(window.__arkpileSharedOriginals&&window.__arkpileSharedOriginals.get(row.hash))||null):null;
+  const playableSrc=isVideo?((batch&&batch.url)||state.videos.get(row.hash)||videoStreamSrc(row)||(window.__arkpileSharedOriginals&&window.__arkpileSharedOriginals.get(row.hash))||null):null;
   if(isVideo&&!playableSrc&&state.storedVideos.has(row.hash)&&state._hydratingVideo!==row.hash){
     state._hydratingVideo=row.hash;
     hydrateVideo(row.hash).then(u=>{state._hydratingVideo="";if(u&&viewerRow()&&viewerRow().hash===row.hash)renderViewer();});
@@ -12503,7 +12669,9 @@ function renderReadyPile(c){
 function renderExport(){
   const c=pileCounts();const sel=exportSelection();renderReadyPile(c);
   const stats=[[sel.length,"copies to export"],[c.ready.length,"ready to promote (reviewed)"],
-    [c.autoreview.length,"auto-tags NOT reviewed (excluded)"],[c.promoted.length,"promoted ✓"],
+    [c.autoreview.length,"auto-tags NOT reviewed (excluded)"],
+    [c.unchecked.length,"not face-checked yet (excluded — checking resumes automatically)"],
+    [c.promoted.length,"promoted ✓"],
     [c.needs.length,"need people / check"],[c.del.length,"delete-marked (left out)"],
     [state.items.filter(x=>x.isDupExtra).length,"extra duplicate"+(state.items.filter(x=>x.isDupExtra).length===1?"":"s")+" (left out)"],
     [c.burstRejects.length,"burst reject"+(c.burstRejects.length===1?"":"s")+" (left out)"],
@@ -13351,6 +13519,11 @@ function doUndo(){
   if(state.step==="piles")renderPiles();
   toast("Undone"+learnedNote);
 }
+document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden)maybeAutoAnalyseFaces({reason:"foreground"});
+});
+window.addEventListener("online",()=>maybeAutoAnalyseFaces({reason:"online"}));
+window.addEventListener("arkpile:shared-pulled",()=>maybeAutoAnalyseFaces({reason:"shared-pull"}));
 document.addEventListener("DOMContentLoaded",init);
 </script>
 
