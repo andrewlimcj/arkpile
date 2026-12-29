@@ -2732,6 +2732,10 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 #viewer .viewer-bottom{padding-bottom:118px}
 #viewer .viewer-extra{padding-bottom:118px}
 @media(min-width:1024px){#viewer .action-row{width:min(640px,calc(100vw - 32px))}}
+/* Viewer Unpromote (storage14): full-width quiet button under people */
+#viewer .viewer-unpromote{display:block;width:100%;margin:14px 0 2px;padding:13px 16px;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:14px;font-weight:700;cursor:pointer}
+#viewer .viewer-unpromote.armed{border-color:var(--terra);color:var(--terra);background:var(--terra-soft)}
+#viewer .viewer-unpromote:disabled{opacity:.55}
 
 </style>
 
@@ -3647,7 +3651,10 @@ function isManuallyTagged(x){return x&&(x.peopleSource==="manual"||x.peopleSourc
    Library / Memories / Search show Promoted only — empty until
    Promote. Promote eligibility = reviewed/settled only: unreviewed
    auto-tags may be incorrect and never promote. */
-function isPromoted(x){return !!x&&(x.status==="archived"||!!x.promotedAt);}
+/* Unpromote keeps archiveKey/promotedAt but status flips to
+   "unpromoted": hidden from Library/Memories/Search, back in Sort,
+   archive original untouched, re-Promote flips status back. */
+function isPromoted(x){return !!x&&x.status==="archived";}
 function promoteEligible(x){
   return !!x&&!isPromoted(x)&&x.status!=="rejected"&&peopleSettled(x)&&
     !x.del&&!x.isDupExtra&&!isBurstReject(x)&&!needsAutoReview(x)&&!needsCheck(x);
@@ -4743,7 +4750,7 @@ function sanitizeCatalogEntry(r){
     posterTime:(r.posterTime!=null&&isFinite(Number(r.posterTime)))?Number(r.posterTime):null,
     aspect:(Number(r.aspect)>0&&isFinite(Number(r.aspect)))?Math.min(4,Math.max(0.25,Number(r.aspect))):null,
     updated:String(r.updated||""),
-    status:["staging","archived","rejected"].includes(r.status)?r.status:"staging",
+    status:["staging","archived","rejected","unpromoted"].includes(r.status)?r.status:"staging",
     archiveKey:String(r.archive_key||r.archiveKey||""),
     promotedAt:String(r.promoted_at||r.promotedAt||""),
     rejectKey:String(r.reject_key||r.rejectKey||""),
@@ -13901,6 +13908,42 @@ function afterViewer(){
       finally{dlBtn.disabled=false;}
     });
     actions.insertBefore(dlBtn,infoBtn);
+    const vrow=viewerRow();
+    if(vrow&&isPromoted(vrow)){
+      const unBtn=document.createElement("button");unBtn.type="button";
+      unBtn.id="viewer-unpromote";unBtn.className="viewer-unpromote";
+      unBtn.textContent="\u21a9 Unpromote \u2014 back to Sort \u00b7 archive kept";
+      unBtn.setAttribute("aria-label","Unpromote: hide from Library, back to Sort, archive original kept");
+      let armTimer=null;
+      unBtn.addEventListener("click",async()=>{
+        const r=viewerRow();if(!r)return;
+        if(!unBtn.dataset.armed){
+          unBtn.dataset.armed="1";unBtn.classList.add("armed");
+          unBtn.textContent="Tap again to unpromote \u2014 hides from Library, archive kept";
+          armTimer=setTimeout(()=>{delete unBtn.dataset.armed;unBtn.classList.remove("armed");
+            unBtn.textContent="\u21a9 Unpromote \u2014 back to Sort \u00b7 archive kept";},4000);
+          return;
+        }
+        clearTimeout(armTimer);unBtn.disabled=true;unBtn.textContent="Unpromoting\u2026";
+        try{
+          if(window.__arkpileUnpromote)await window.__arkpileUnpromote(r.hash);
+          else{
+            r.status="unpromoted";catalogPut(r);
+            state.items.filter(x=>x.hash===r.hash).forEach(x=>{x.status="unpromoted";});
+            renderLibrary(true);if(typeof renderMemoriesShelf==="function")renderMemoriesShelf();
+            if(typeof renderSearchResults==="function")renderSearchResults();
+            renderPiles();updateSteps();
+          }
+          closeViewer();showScreen("sort");gotoStep("piles");
+          toast("Unpromoted \u2014 back in Sort, archive original kept");
+        }catch(e){
+          unBtn.disabled=false;delete unBtn.dataset.armed;unBtn.classList.remove("armed");
+          unBtn.textContent="\u21a9 Unpromote \u2014 back to Sort \u00b7 archive kept";
+          toast("Unpromote failed \u2014 "+(e&&e.message||e));
+        }
+      });
+      bottom.appendChild(unBtn);
+    }
     bottom.appendChild(actions);
     const mediaImg=card.querySelector("#viewer-media img");
     if(mediaImg&&!mediaImg.dataset.chromeBound){mediaImg.dataset.chromeBound="1";

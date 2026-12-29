@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-29-storage13";
+const APP_VERSION = "2026-12-29-storage14";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -504,7 +504,7 @@ function promoteEligibility(row) {
   const reasons = [];
   if (row.status === "archived" && row.archive_key) reasons.push("already promoted");
   if (row.status === "rejected") reasons.push("in rejects");
-  if (!row.staging_key && !(row.status === "archived" && row.archive_key)) reasons.push("no staging original");
+  if (!row.staging_key && !row.archive_key) reasons.push("no staging original");
   if (!settled) reasons.push("needs people");
   if (unreviewedAuto) reasons.push("auto-tags not reviewed");
   if (uncertain) reasons.push("uncertain face to check");
@@ -529,6 +529,10 @@ async function promoteOne(env, user, row) {
   if (!elig.eligible) return { hash: row.hash, ok: false, reasons: elig.reasons };
   const dst = row.archive_key || archiveKeyFor(row);
   const existingHead = await s3Head(env, dst);
+  /* Re-promote after Unpromote: archive original already in Glacier,
+     flip status back only — no copy, no delete, idempotent. */
+  if (!existingHead.ok && !row.staging_key)
+    throw new Error("archive original missing — cannot re-promote");
   if (!existingHead.ok) await s3Copy(env, row.staging_key, dst, "GLACIER_IR");
   const head = await s3Head(env, dst);
   if (!head.ok) throw new Error("archive verify failed " + head.status);
@@ -541,6 +545,24 @@ async function promoteOne(env, user, row) {
   if (row.staging_key) await s3Delete(env, row.staging_key).catch(() => {});
   await event(env, row.hash, user ? user.name : "system", "promoted", { archive_key: dst });
   return { hash: row.hash, ok: true, already: false, archive_key: dst, storage_class: storageClass };
+}
+/* Unpromote: hide from Library/Memories/Search, back to Sort.
+   Archive original is kept untouched (Worker has no archive delete);
+   re-Promote flips status back with no copy. */
+async function unpromoteOne(env, user, row) {
+  if (row.status === "unpromoted" && row.archive_key)
+    return { hash: row.hash, ok: true, already: true, archive_key: row.archive_key,
+      item: await itemPayload(env, row) };
+  if (row.status !== "archived" || !row.archive_key)
+    return { hash: row.hash, ok: false, reasons: ["not promoted"] };
+  const now = nowISO();
+  await env.DB.prepare(`UPDATE items SET status='unpromoted',version=version+1,
+      updated_by=?,updated_at=? WHERE hash=?`)
+    .bind(user.name, now, row.hash).run();
+  await event(env, row.hash, user.name, "unpromoted", { archive_key: row.archive_key });
+  const fresh = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(row.hash).first();
+  return { hash: row.hash, ok: true, already: false, archive_key: row.archive_key,
+    item: await itemPayload(env, fresh) };
 }
 async function buildManifest(env, actor) {
   await ensureIndexes(env);
@@ -574,7 +596,7 @@ async function buildManifest(env, actor) {
 async function moveToRejects(env, user, row) {
   if (row.status === "rejected" && row.reject_key)
     return { hash: row.hash, ok: true, already: true, reject_key: row.reject_key, rejected_at: row.rejected_at };
-  if (row.status === "archived") return { hash: row.hash, ok: false, reasons: ["already promoted — archive is never deleted"] };
+  if (row.status === "archived" || (row.status === "unpromoted" && row.archive_key)) return { hash: row.hash, ok: false, reasons: ["already promoted — archive is never deleted"] };
   if (!row.staging_key) return { hash: row.hash, ok: false, reasons: ["no staging original"] };
   const name = String(row.filename || (row.hash + ".jpg")).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
   const dst = `rejects/${row.hash}/${name}`;
@@ -1173,7 +1195,7 @@ export default {
           rows = (await env.DB.prepare(`SELECT * FROM items WHERE hash IN (${ph})`).bind(...wanted).all()).results || [];
         } else {
           rows = (await env.DB.prepare(
-            "SELECT * FROM items WHERE status IS NULL OR status='staging' ORDER BY captured_at LIMIT 500").all()).results || [];
+            "SELECT * FROM items WHERE status IS NULL OR status IN ('staging','unpromoted') ORDER BY captured_at LIMIT 500").all()).results || [];
         }
         const results = [];
         for (const row of rows) {
@@ -1192,13 +1214,24 @@ export default {
       if (path === "/api/promote/preview" && req.method === "GET") {
         await ensureIndexes(env);
         const rows = (await env.DB.prepare(
-          "SELECT * FROM items WHERE status IS NULL OR status='staging'").all()).results || [];
+          "SELECT * FROM items WHERE status IS NULL OR status IN ('staging','unpromoted')").all()).results || [];
         let eligible = 0, unreviewedAuto = 0;
         for (const r of rows) { const e = promoteEligibility(r);
           if (e.eligible) eligible++; if (e.unreviewedAuto) unreviewedAuto++; }
         const arch = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE status='archived'").first();
         return json({ eligible, unreviewed_auto: unreviewedAuto,
           staging: rows.length, promoted: arch ? arch.n : 0 });
+      }
+      const unpromoteMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/unpromote$/);
+      if (unpromoteMatch && req.method === "POST") {
+        await ensureIndexes(env);
+        const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(unpromoteMatch[1]).first();
+        if (!row) return err("item not found", 404);
+        const out = await unpromoteOne(env, user, row);
+        if (!out.ok) return json(out, 409);
+        if (!out.already) out.manifest = await buildManifest(env, user.name)
+          .catch(e => ({ error: String(e.message || e) }));
+        return json(out);
       }
       if (path === "/api/manifest" && req.method === "POST") {
         return json(await buildManifest(env, user.name));

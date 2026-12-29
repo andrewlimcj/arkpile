@@ -536,6 +536,38 @@ async function main() {
     assert(dlBytes.equals(media.jpg), "download bytes differ");
     return "auto excluded, h1 Glacier IR " + res.archive_key + ", idempotent, restore bytes exact";
   });
+  await test("unpromote: hides, archive kept, re-promote idempotent", async () => {
+    // h1 is promoted (archived, Glacier) from the previous test.
+    const un = await api(`/api/items/${h1}/unpromote`, { method: "POST", body: "{}" });
+    assert(un.body.ok && !un.body.already && un.body.item.status === "unpromoted" &&
+      un.body.archive_key, "unpromote " + JSON.stringify(un.body).slice(0, 250));
+    const un2 = await api(`/api/items/${h1}/unpromote`, { method: "POST", body: "{}" });
+    assert(un2.body.ok && un2.body.already, "unpromote not idempotent " + JSON.stringify(un2.body).slice(0, 200));
+    const b = await api("/api/bootstrap");
+    const item = b.body.items.find(i => i.hash === h1);
+    assert(item.status === "unpromoted" && item.archive_key === un.body.archive_key,
+      "bootstrap unpromoted state " + JSON.stringify(item).slice(0, 250));
+    // Archive original untouched: download still serves archive bytes.
+    const dl = (await api(`/api/items/${h1}/download`)).body;
+    assert(dl.storage === "archive", "download after unpromote " + JSON.stringify(dl).slice(0, 200));
+    const dlBytes = Buffer.from(await (await fetch(dl.url)).arrayBuffer());
+    assert(dlBytes.equals(media.jpg), "archive bytes changed by unpromote");
+    // Rejects must refuse an unpromoted-but-archived item.
+    const rej = await api("/api/rejects/move", { method: "POST",
+      body: JSON.stringify({ hashes: [h1] }) });
+    assert(rej.body.moved === 0, "unpromoted moved to rejects " + JSON.stringify(rej.body).slice(0, 200));
+    // Re-promote: flips back, same archive key, no second copy.
+    const re = await api("/api/promote", { method: "POST",
+      body: JSON.stringify({ hashes: [h1] }) });
+    assert(re.body.promoted === 1 && re.body.results[0].archive_key === un.body.archive_key &&
+      re.body.results[0].storage_class === "GLACIER_IR",
+      "re-promote " + JSON.stringify(re.body).slice(0, 300));
+    const again = await api("/api/promote", { method: "POST",
+      body: JSON.stringify({ hashes: [h1] }) });
+    assert(again.body.already === 1 && again.body.promoted === 0,
+      "re-promote not idempotent " + JSON.stringify(again.body).slice(0, 200));
+    return "unpromoted (archive kept, bytes exact), rejects refused, re-promoted same key";
+  });
   await test("rejects 90d move + rescue", async () => {
     await seedItem(h6, "e2e-reject.jpg", { people: ["E2EPerson"], peopleSource: "manual", del: true });
     const mv = await api("/api/rejects/move", { method: "POST",
@@ -1399,6 +1431,66 @@ async function main() {
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "1 promoted/99 sorting banner top="+m.banner.top+" tile left="+m.tile.left+
         " spot w="+m.spot.w+" screenshot tests/screenshots/storage-library-1.png";
+    });
+    await test("viewer unpromote: button, confirm, back to Sort (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-15",Tot:"2026-02-02"}; refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        for(let i=0;i<2;i++){const h=String(1200+i).padStart(64,"0");const hue=(i*160)%360;
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/></svg>'));
+          state.catalog.set(h,{hash:h,name:"unp"+i+".jpg",size:200000,type:"image/jpeg",
+            date:"2026-12-20T00:00:00Z",people:["Kid"],autoPeople:[],peopleSource:"manual",
+            autoReviewed:true,faceBoxes:[],notes:"",status:"archived",
+            archiveKey:"archive/2026/2026-12/unp"+i+".jpg",promotedAt:"2026-12-29T00:00:00Z"});}
+        state.items=[...state.catalog.values()].map((r,i)=>({id:"u"+i,hash:r.hash,name:r.name,size:1000,
+          type:"image/jpeg",isVideo:false,isHeic:false,date:new Date(r.date),people:r.people,autoPeople:[],
+          peopleSource:"manual",autoReviewed:true,faceBoxes:[],faceResults:[],fav:false,del:false,
+          keeper:0,notes:"",url:"",status:r.status}));
+        try{catalogPut=()=>{};}catch(e){}
+        document.querySelector('[data-nav="library"]').click(); renderLibrary(true);
+      })()`);
+      await new Promise(r=>setTimeout(r,700));
+      const before = await chrome.evaluate(`document.querySelectorAll('#lib-list .tile').length`);
+      assert(before===2, "seeded library tiles "+before);
+      await chrome.evaluate(`openViewer([...state.catalog.keys()],[...state.catalog.keys()][0]);
+        document.querySelector('#viewer-unpromote')?.scrollIntoView({block:"center"});`);
+      await new Promise(r=>setTimeout(r,700)); await shot("storage-unpromote.png");
+      const btn = await chrome.evaluate(`(() => { const b=document.querySelector('#viewer-unpromote');
+        if(!b) return {ok:false};
+        const r=b.getBoundingClientRect();
+        return {ok:true,text:b.textContent,w:Math.round(r.width),h:Math.round(r.height),
+          top:Math.round(r.top),bottom:Math.round(r.bottom),vh:innerHeight}; })()`);
+      assert(btn.ok && /Unpromote/.test(btn.text) && /archive kept/.test(btn.text) &&
+        btn.h>=44 && btn.top>=0 && btn.bottom<=btn.vh,
+        "unpromote button "+JSON.stringify(btn));
+      await chrome.evaluate(`document.querySelector('#viewer-unpromote').click()`);
+      await new Promise(r=>setTimeout(r,300));
+      const armed = await chrome.evaluate(`document.querySelector('#viewer-unpromote')?.textContent||""`);
+      assert(/Tap again to unpromote/.test(armed), "confirm arm "+armed);
+      await chrome.evaluate(`document.querySelector('#viewer-unpromote').click()`);
+      await new Promise(r=>setTimeout(r,700));
+      const after = await chrome.evaluate(`(() => { const r=[...state.catalog.values()][0];
+        return {status:r.status,archiveKey:r.archiveKey,screen:document.body.dataset.screen,
+          viewerHidden:document.querySelector('#viewer').classList.contains('hidden'),
+          promoted:promotedRows().length,sorting:stillSortingCount()}; })()`);
+      assert(after.status==="unpromoted" && /archive\//.test(after.archiveKey) &&
+        after.screen==="sort" && after.viewerHidden && after.promoted===1 && after.sorting===1,
+        "after unpromote "+JSON.stringify(after));
+      await chrome.evaluate(`document.querySelector('[data-nav="library"]').click(); renderLibrary(true);`);
+      await new Promise(r=>setTimeout(r,500));
+      const libAfter = await chrome.evaluate(`({tiles:document.querySelectorAll('#lib-list .tile').length,
+        sorting:document.querySelector('#still-sorting')?.innerText||""})`);
+      assert(libAfter.tiles===1 && /Still sorting \(1\)/.test(libAfter.sorting),
+        "library after unpromote "+JSON.stringify(libAfter));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "viewer Unpromote confirm -> Sort, Library 2->1 tiles, archiveKey kept, screenshot storage-unpromote.png";
     });
   } catch (e) {
     record("browser suite launch", false, e.message);

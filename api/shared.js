@@ -369,6 +369,21 @@
     document.body.appendChild(a); a.click(); a.remove();
     return out;
   };
+  /* Viewer Unpromote: server flips status to unpromoted (archive
+     original kept); merge the returned item and re-render every
+     promoted-only surface so it leaves Library/Memories/Search. */
+  window.__arkpileUnpromote = async hash => {
+    const out = await api("/api/items/" + hash + "/unpromote", { method: "POST", body: "{}" });
+    if (out.item) mergeItems([out.item]);
+    try {
+      if (typeof renderLibrary === "function") renderLibrary(true);
+      if (typeof renderMemoriesShelf === "function") renderMemoriesShelf();
+      if (typeof renderSearchResults === "function") renderSearchResults();
+      if (typeof renderPiles === "function") renderPiles();
+      if (typeof updateSteps === "function") updateSteps();
+    } catch (e) {}
+    return out;
+  };
   /* Client diagnostic beacon: upload stage reached, visible server-side
      in upload_log (kind=diag) so a hang is diagnosable without the phone.
      Fire-and-forget, throttled, never blocks or throws. */
