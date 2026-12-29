@@ -1331,6 +1331,51 @@ async function main() {
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "Library/Search 10 promoted, Still sorting (20), ready10/auto-excluded10/promoted10, screenshots storage-*.png";
     });
+    await test("library 1 promoted alignment: banner/tile/Little moments (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-09",Tot:"2026-01-26"}; refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        for(let i=0;i<100;i++){const h=String(900+i).padStart(64,"0");const hue=(i*47)%360;
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/></svg>'));
+          state.catalog.set(h,{hash:h,name:"one"+i+".jpg",size:200000,type:"image/jpeg",
+            date:"2026-12-20T00:00:00Z",people:["Kid"],autoPeople:[],peopleSource:"manual",
+            autoReviewed:true,faceBoxes:[],notes:"",status:i===0?"archived":"staging"});}
+        state.items=[...state.catalog.values()].map((r,i)=>({id:"o"+i,hash:r.hash,name:r.name,size:1000,
+          type:"image/jpeg",isVideo:false,isHeic:false,date:new Date(r.date),people:r.people,autoPeople:[],
+          peopleSource:"manual",autoReviewed:true,faceBoxes:[],faceResults:[],fav:false,del:false,
+          keeper:0,notes:"",url:"",status:r.status}));
+        window.scrollTo(0,0);
+        document.querySelector('[data-nav="library"]').click(); renderLibrary(true);
+        if(typeof afterLibrary==="function") afterLibrary();
+        window.scrollTo(0,0);
+      })()`);
+      await new Promise(r=>setTimeout(r,900)); await shot("storage-library-1.png");
+      const m = await chrome.evaluate(`(() => { const R=s=>{const e=document.querySelector(s);if(!e)return null;
+          const r=e.getBoundingClientRect();return {left:Math.round(r.left),right:Math.round(r.right),
+          top:Math.round(r.top),bottom:Math.round(r.bottom),w:Math.round(r.width),h:Math.round(r.height)};};
+        return {vw:innerWidth,scrollY:Math.round(scrollY),topbar:R('#view-library .topbar'),
+          banner:R('#btn-still-sorting'),bannerText:document.querySelector('#btn-still-sorting')?.innerText||"",
+          head:R('#lib-list .month-heading'),tile:R('#lib-list .tile'),
+          spots:document.querySelectorAll('#spotlight .spot').length,spot:R('#spotlight .spot'),
+          spotHead:R('#spotlight .section-head')}; })()`);
+      assert(/Still sorting \(99\)/.test(m.bannerText), "banner text "+JSON.stringify(m));
+      assert(m.banner && m.topbar && m.banner.top>=m.topbar.bottom-1 && m.banner.left===16 && m.banner.right===m.vw-16,
+        "banner clipped/misaligned "+JSON.stringify(m));
+      assert(m.tile && m.tile.left===16 && m.head && m.head.left===0,
+        "Dec tile not on 16px gutter "+JSON.stringify(m));
+      assert(m.spots===1 && m.spot && m.spot.left===16 && m.spot.w===m.vw-32,
+        "Little moments single card width "+JSON.stringify(m));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "1 promoted/99 sorting banner top="+m.banner.top+" tile left="+m.tile.left+
+        " spot w="+m.spot.w+" screenshot tests/screenshots/storage-library-1.png";
+    });
   } catch (e) {
     record("browser suite launch", false, e.message);
   } finally {
