@@ -5856,20 +5856,60 @@ function originalSourceFor(item){
   const preview=previewFor(item.hash);
   return item.url&&item.url!==preview?item.url:null;
 }
+function withLearnTimeout(promise,ms){
+  return Promise.race([Promise.resolve(promise).catch(()=>null),
+    new Promise(res=>setTimeout(()=>res(null),ms))]);
+}
 async function learnDescriptorForBox(item,face,onStage){
-  if(item.isVideo)return descriptorForVideoBox(item,face.box,face.frameTime);
+  if(item.isVideo)return withLearnTimeout(descriptorForVideoBox(item,face.box,face.frameTime),8000);
   const preview=item.file||previewFor(item.hash)||item.url;
-  let found=null;
-  if(preview){if(onStage)onStage("preview");
-    try{found=await descriptorForNormBox(preview,face.box);}catch(e){found=null;}}
-  if(found)return Object.assign(found,{fromOriginal:false});
   const original=originalSourceFor(item);
+  /* Tiny face (<9% of frame ≈ <72px in an 800px preview): the preview
+     read almost always fails slowly — skip it, go straight to original. */
+  const box=face.box||{};
+  const tiny=Math.min(box.w||1,box.h||1)<0.09;
+  let found=null;
+  if(preview&&!(tiny&&original&&original!==preview)){
+    if(onStage)onStage("preview");
+    found=await withLearnTimeout(descriptorForNormBox(preview,face.box),2500);
+  }
+  if(found)return Object.assign(found,{fromOriginal:false});
   if(original&&original!==preview){
-    if(onStage)onStage("original");
-    try{found=await descriptorForNormBox(original,face.box,2400);}catch(e){found=null;}
+    if(onStage)onStage(tiny?"original-direct":"original");
+    found=await withLearnTimeout(descriptorForNormBox(original,face.box,2400),15000);
     if(found)return Object.assign(found,{fromOriginal:true,source:original});
   }
   return null;
+}
+/* Background learning: the tag is already saved and the sheet closed;
+   this reads the face and learns without blocking tagging. Progress and
+   result arrive as toasts. Undo (or re-tagging the face) cancels it. */
+async function learnFaceInBackground(opts){
+  const{learnItem,face,choice,undoEntry,meta,onDone,stillValid}=opts;
+  if(undoEntry)undoEntry.learnPending=true;
+  toast("🧠 Learning "+choice+"'s face in the background — tag already saved ✓",4200);
+  let found=null;
+  try{found=await learnDescriptorForBox(learnItem,face,stage=>{
+    if(stage==="original"||stage==="original-direct")
+      toast("🧠 "+(stage==="original-direct"?"Small face — reading the original photo":"Preview too small — trying the original")+" to learn "+choice+"…",4200);
+  });}catch(e){found=null;}
+  if(undoEntry)undoEntry.learnPending=false;
+  if((undoEntry&&undoEntry.learnCancelled)||(stillValid&&!stillValid())){
+    toast("Learning cancelled — tag change undone, nothing learned");return null;}
+  if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;
+    face.quality=found.quality;if(found.source)face._learnSource=found.source;}
+  let summary={learned:false,reason:"no-clear-face",count:0};
+  try{summary=applyFaceLearning(face,choice,true,
+    Object.assign({},meta,{box:face.box,score:face.score,
+      source:face._learnSource||meta.source}),undoEntry);}catch(e){}
+  const recheck=summary.learned?recheckBatchAfterLearning():null;
+  if(onDone)try{onDone(summary,recheck);}catch(e){}
+  toast(summary.learned
+    ?"🧠 Remembered this face as "+choice+" ("+summary.count+" references now) — Undo removes it"+
+      (recheck&&recheck.newly?" · "+recheck.newly+" more face(s) auto-tagged":"")
+    :"Tag saved ✓ · Not learned: "+learnReasonText(summary.reason,choice),
+    summary.learned?5600:4200);
+  return summary;
 }
 /* Human-confirmed auto-tags teach the model — quality-gated, so only
    clear faces become references. Unconfirmed auto-tags NEVER learn.
@@ -5912,16 +5952,7 @@ async function correctFace(item,idx,choice){
   captureTagNotes(item);
   const rememberEl=$("#tag-remember-face");
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||!!(rememberEl&&rememberEl.checked));
-  if(wantLearn&&!face.desc){
-    /* No stored descriptor for this box — read the face from the photo
-       first so it can be learned from. Tagging still happens either way. */
-    const found=await readFaceForLearning($("#face-picker-panel"),choice,()=>
-      learnDescriptorForBox(item,face,stage=>{
-        const el=document.querySelector("[data-learn-text]");
-        if(el&&stage==="original")el.textContent="Preview was too small to read — trying the original photo…";
-      }),20000);
-    if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;face.quality=found.quality;if(found.source)face._learnSource=found.source;}
-  }
+  const learnInBg=wantLearn&&!face.desc;
   const undoEntry=pushUndo(item);
   const old=face.label;
   let people=peopleOf(item);
@@ -5939,7 +5970,7 @@ async function correctFace(item,idx,choice){
       people=people.filter(person=>person!==old);
   }
   let summary={learned:false,reason:"",count:0};
-  try{summary=applyFaceLearning(face,choice,wantLearn,
+  if(!learnInBg)try{summary=applyFaceLearning(face,choice,wantLearn,
     {name:item.name+" (tagged by you)",box:face.box,score:face.score,
      source:item.isVideo?(face.frameThumb||item.keyframeThumb||""):(face._learnSource||item.file||previewFor(item.hash)||item.url)},undoEntry);
   }catch(e){/* learning is best-effort; the tag below still saves */}
@@ -5957,7 +5988,13 @@ async function correctFace(item,idx,choice){
   updateSteps();renderLibrary();renderTag();
   toast((PEOPLE.includes(choice)?"✓ That face is "+choice+" — tagged "+(peopleOf(item).join(" + ")||"nobody yet")
     :choice==="not-family"?"Marked not family — box kept":"Name removed — box stays as Unknown (use “Not a face — remove box” to remove the box itself)")+
-    learnToastSuffix(summary,choice,recheck),summary.learned||(recheck&&recheck.newly)?5600:3400);
+    (learnInBg?" · 🧠 learning in background…":learnToastSuffix(summary,choice,recheck)),
+    summary.learned||(recheck&&recheck.newly)?5600:3400);
+  if(learnInBg)learnFaceInBackground({learnItem:item,face,choice,undoEntry,
+    meta:{name:item.name+" (tagged by you)",
+      source:item.isVideo?(face.frameThumb||item.keyframeThumb||""):(item.file||previewFor(item.hash)||item.url)},
+    stillValid:()=>face.label===choice,
+    onDone:()=>{item.faceResults=results;saveItem(item);updateSteps();renderLibrary();}});
 }
 /* "Not a face — remove box": dismiss one box, or every unknown box in the
    photo/video. The geometry is remembered (persisted) so re-checking faces
@@ -11249,15 +11286,7 @@ async function correctViewerFace(row,batch,idx,choice){
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||!!(rememberEl&&rememberEl.checked));
   const source=batch&&batch.isVideo?(face.frameThumb||batch.keyframeThumb||"")
     :batch?(batch.file||previewFor(row.hash)||batch.url):previewFor(row.hash);
-  if(wantLearn&&!face.desc&&(source||(batch&&batch.isVideo))){
-    const learnItem=batch||{hash:row.hash,name:row.name,url:previewFor(row.hash)};
-    const found=await readFaceForLearning($("#face-picker-panel"),choice,()=>
-      learnDescriptorForBox(learnItem,face,stage=>{
-        const el=document.querySelector("[data-learn-text]");
-        if(el&&stage==="original")el.textContent="Preview was too small to read — trying the original photo…";
-      }),20000);
-    if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;face.quality=found.quality;if(found.source)face._learnSource=found.source;}
-  }
+  const learnInBg=wantLearn&&!face.desc&&(source||(batch&&batch.isVideo));
   const undoEntry=pushViewerUndo(row);
   const old=face.label;
   let people=peopleOf(row);
@@ -11273,7 +11302,7 @@ async function correctViewerFace(row,batch,idx,choice){
       people=people.filter(person=>person!==old);
   }
   let summary={learned:false,reason:"",count:0};
-  try{summary=applyFaceLearning(face,choice,wantLearn,
+  if(!learnInBg)try{summary=applyFaceLearning(face,choice,wantLearn,
     {name:row.name+" (tagged by you)",box:face.box,score:face.score,source},undoEntry);
   }catch(e){/* learning is best-effort; the tag below still saves */}
   row.people=people;
@@ -11302,8 +11331,25 @@ async function correctViewerFace(row,batch,idx,choice){
   renderViewer();renderLibrary();
   toast((PEOPLE.includes(choice)?"✓ That face is "+choice+" — tagged "+(peopleOf(row).join(" + ")||"nobody yet")
     :choice==="not-family"?"Marked not family — box kept":"Name removed — box stays as Unknown (use “Not a face — remove box” to remove the box itself)")+
-    learnToastSuffix(summary,choice,recheck),
+    (learnInBg?" · 🧠 learning in background…":learnToastSuffix(summary,choice,recheck)),
     summary.learned||(recheck&&recheck.newly)?5600:3400);
+  if(learnInBg)learnFaceInBackground({
+    learnItem:batch||{hash:row.hash,name:row.name,url:previewFor(row.hash)},
+    face,choice,undoEntry,
+    meta:{name:row.name+" (tagged by you)",source},
+    stillValid:()=>peopleOf(row).includes(choice),
+    onDone:()=>{
+      if(batch&&batch.isVideo&&batch.videoFrames&&batch.videoFrames.length){
+        const frame=batch.videoFrames[batch.selectedFrameIdx||0];
+        if(frame)frame.faces=results;
+        batch.faceResults=results;row.faceBoxes=faceBoxesForSave(batch);
+      }else row.faceBoxes=faceBoxesForSave({faceResults:results});
+      if(batch&&face.desc){
+        const bf=faceResultsOf(batch).find(f=>boxOverlapCoeff(f.box,face.box)>0.55);
+        if(bf){bf.desc=face.desc;bf.score=face.score||bf.score;
+          bf.learnedId=face.learnedId;bf.learnedPerson=face.learnedPerson;}
+      }
+      row.updated=new Date().toISOString();saveViewerRow(row);renderLibrary();}});
 }
 async function addMissedFaceToViewer(row,batch,drawnBox,choice,rememberTicked){
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||rememberTicked);
@@ -11653,6 +11699,7 @@ function renderViewer(direction){
   const viewerUndoBtn=$("#viewer-undo");
   if(viewerUndoBtn)viewerUndoBtn.addEventListener("click",()=>{
     const u=state.viewerUndo.pop();
+    if(u)u.learnCancelled=true;
     if(!u||u.hash!==row.hash)return;
     Object.assign(row,{people:u.people,noPeople:!!u.noPeople,legacyFamily:u.legacyFamily,autoPeople:u.autoPeople,
       peopleSource:u.peopleSource,faceChecked:u.faceChecked,faceBoxes:u.faceBoxes,
@@ -12735,6 +12782,7 @@ function init(){
 }
 function doUndo(){
   const u=state.undoStack.pop();
+  if(u)u.learnCancelled=true;
   $("#btn-undo").disabled=!state.undoStack.length;
   if(!u)return;
   const it=state.items.find(x=>x.id===u.id);if(!it)return;

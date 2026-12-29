@@ -1794,14 +1794,63 @@ async function main() {
           learnedId:item.faceResults[0].learnedId||""};
       })()`);
       assert(out.before===0,"unconfirmed auto-tag learned "+JSON.stringify(out));
-      assert(out.found&&out.fromOriginal&&out.calls.length===2&&out.calls[1].maxDim===2400&&
-        out.stages.join(",")==="preview,original","original fallback "+JSON.stringify(out));
+      assert(out.found&&out.fromOriginal&&out.calls.length===1&&out.calls[0].maxDim===2400&&
+        out.stages.join(",")==="original-direct","tiny face skips preview, direct original "+JSON.stringify(out));
       assert(out.learned===1&&out.skipped===1&&out.kidRefs===1&&out.totRefs===0&&out.learnedId,
         "quality gate "+JSON.stringify(out));
       assert(out.progress.length===2,"progress feedback "+JSON.stringify(out));
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
-      return "preview->original fallback, confirmed clear face learned, low-quality/manual skipped, progress shown";
+      return "tiny face direct-original (preview skipped), confirmed clear face learned, low-quality/manual skipped, progress shown";
+    });
+
+    await test("tag instant, learning in background + tiny face skips preview (seeded)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const out = await chrome.evaluate(`(async () => {
+        setPeople(["Kid","Tot"]); refreshChildren(); state.learnFromTags=true;
+        const refs=loadRefs(); refs.Kid=[]; refs.Tot=[]; saveRefs(refs);
+        const hash="e".repeat(64);
+        window.__arkpileSharedPreviews=new Map([[hash,"data:image/svg+xml,preview"]]);
+        window.__arkpileSharedOriginals=new Map([[hash,"https://example.invalid/original.jpg"]]);
+        const item={id:"seed-bg",hash,name:"seed-bg.jpg",url:"data:image/svg+xml,preview",
+          date:new Date(),people:[],autoPeople:[],peopleSource:"auto",faceChecked:false,
+          faceResults:[{desc:null,box:{x:.4,y:.3,w:.05,h:.06},label:"too-close",
+            between:["Kid","Tot"],manual:false,score:.8,learnedId:"",learnedPerson:""}]};
+        state.items=[item]; state.queueIds=[item.id]; state.idx=0; state.selectedFaceIdx=0;
+        const calls=[];
+        const realDesc=descriptorForNormBox;
+        descriptorForNormBox=async(source,box,maxDim)=>{calls.push(String(source));
+          await new Promise(r=>setTimeout(r,600));
+          return String(source).includes("original")
+            ?{desc:Array.from({length:128},(_,i)=>Math.sin(i+5)*0.08),score:.85,quality:.8,
+              normBox:box,canvas:null}:null;};
+        const t0=performance.now();
+        try{await correctFace(item,0,"Tot");}
+        finally{/* keep stub until background learning settles */}
+        const tagMs=Math.round(performance.now()-t0);
+        const taggedNow=item.people.includes("Tot")&&item.faceResults[0].label==="Tot";
+        const sheetClosed=state.selectedFaceIdx===-1;
+        const refsAtTag=loadRefs().Tot.length;
+        const toastAtTag=document.querySelector("#toast").textContent;
+        await new Promise(r=>setTimeout(r,1400));
+        descriptorForNormBox=realDesc;
+        return {tagMs,taggedNow,sheetClosed,refsAtTag,calls,
+          refsAfter:loadRefs().Tot.length,
+          learnedId:item.faceResults[0].learnedId||"",
+          toastAtTag,toastAfter:document.querySelector("#toast").textContent};
+      })()`);
+      assert(out.tagMs<400,"tag blocked on learning: "+JSON.stringify(out));
+      assert(out.taggedNow&&out.sheetClosed,"tag/sheet not instant "+JSON.stringify(out));
+      assert(out.refsAtTag===0&&out.refsAfter===1&&out.learnedId,
+        "background learning did not land "+JSON.stringify(out));
+      assert(out.calls.length===1&&out.calls[0].includes("original"),
+        "tiny face should read original only "+JSON.stringify(out));
+      assert(/learning in background|Small face/.test(out.toastAtTag),"progress toast "+JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "tag "+out.tagMs+"ms instant, sheet closed, tiny face original-only, learned in background";
     });
 
     await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {
