@@ -535,7 +535,17 @@ async function main() {
     assert(dl.storage === "archive" && /response-content-disposition=attachment/.test(decodeURIComponent(dl.url)), "download url " + JSON.stringify(dl).slice(0,200));
     const dlBytes = Buffer.from(await (await fetch(dl.url)).arrayBuffer());
     assert(dlBytes.equals(media.jpg), "download bytes differ");
-    return "auto excluded, h1 Glacier IR " + res.archive_key + ", idempotent, restore bytes exact";
+    // Same-origin bytes for face detection (origin-clean canvas, no taint).
+    const by = await fetch(`${BASE}/api/items/${h1}/bytes?kind=original`,
+      { headers: { Cookie: cookie } });
+    assert(by.ok, "bytes original " + by.status);
+    assert(Buffer.from(await by.arrayBuffer()).equals(media.jpg), "bytes original differ");
+    const bp = await fetch(`${BASE}/api/items/${h1}/bytes?kind=preview`,
+      { headers: { Cookie: cookie } });
+    assert(bp.ok && (await bp.arrayBuffer()).byteLength > 0, "bytes preview " + bp.status);
+    const b401 = await fetch(`${BASE}/api/items/${h1}/bytes?kind=preview`);
+    assert(b401.status === 401, "bytes unauth " + b401.status);
+    return "auto excluded, h1 Glacier IR " + res.archive_key + ", idempotent, restore+bytes exact";
   });
   await test("unpromote: hides, archive kept, re-promote idempotent", async () => {
     // h1 is promoted (archived, Glacier) from the previous test.
@@ -2338,7 +2348,7 @@ async function main() {
     return JSON.stringify(out).slice(0,260);
   });
 
-  await test("fast primary SSD-only boxes, partial rescue, tiles skipped (seeded)", async () => {
+  await test("tiny-first primary boxes, partial rescue, SSD extras bounded, toast contrast (seeded)", async () => {
     await chrome.navigate(LOCAL + "/pages");
     await chrome.waitFor("!!window.__arkpileUiReady", 30000);
     chrome.consoleErrors.length = 0;
@@ -2361,13 +2371,19 @@ async function main() {
         SsdMobilenetv1Options:function(o){this.o=o;},
         TinyFaceDetectorOptions:function(o){this.o=o;},
         detectAllFaces:(c,opts)=>{
-          if(opts instanceof window.faceapi.TinyFaceDetectorOptions){tinyCalls++;return Promise.resolve([]);}
+          const refine=()=>{const r=[mkRefine(0.9)];
+            r.withFaceLandmarks=()=>r; r.withFaceDescriptors=()=>Promise.resolve(r);return r;};
+          if(opts instanceof window.faceapi.TinyFaceDetectorOptions){
+            tinyCalls++;
+            /* tiny primary on the full canvas: 3 faces, fast */
+            if(c.width===602&&c.height===800)
+              return Promise.resolve([mkPlain(112,556,0.89),mkPlain(317,481,0.82),mkPlain(571,621,0.58)]);
+            return refine(); /* crop refine, tiny first */
+          }
           ssdCalls++;
           if(c.width===482&&c.height===640)
             return Promise.resolve([mkPlain(90,445,0.94),mkPlain(254,385,0.93),mkPlain(457,497,0.73)]);
-          const r=[mkRefine(0.9)];
-          r.withFaceLandmarks=()=>r; r.withFaceDescriptors=()=>Promise.resolve(r);
-          return r;
+          return refine();
         }};
       tinyDetectorReady=true;
       /* past deadline: primary boxes kept, enrichment+tiles skipped */
@@ -2377,14 +2393,19 @@ async function main() {
       /* with time: enrichment adds descriptors */
       const res2=await detectFacesInCanvas(canvas,{mode:"thorough",deadlineAt:Date.now()+60000});
       window.faceapi=realFaceapi; tinyDetectorReady=realTiny;
+      const toastEl=document.querySelector("#toast");
+      const cs=getComputedStyle(toastEl);
       return {faces:res.faces.length,scores:res.scores,partial:res.partial,tinyCalls,
         norm:res.normBoxes.length,partialCalls,partialFaces,tinyAfterPrimary,
-        enriched:res2.faces.filter(Boolean).length,ssdCalls};
+        enriched:res2.faces.filter(Boolean).length,ssdCalls,
+        toastBg:cs.backgroundColor,toastColor:cs.color};
     })()`);
     assert(out.faces===3 && out.norm===3, "primary boxes kept " + JSON.stringify(out));
-    assert(out.partial===true && out.tinyAfterPrimary===0, "deadline partial, tiles skipped " + JSON.stringify(out));
+    assert(out.partial===true && out.tinyAfterPrimary===1, "tiny primary kept past deadline, extras skipped " + JSON.stringify(out));
     assert(out.partialCalls>=1 && out.partialFaces===3, "onPartial reported boxes " + JSON.stringify(out));
     assert(out.enriched===3, "enrichment descriptors " + JSON.stringify(out));
+    assert(out.toastBg==="rgb(44, 42, 36)" && out.toastColor==="rgb(255, 248, 236)",
+      "toast contrast both themes " + JSON.stringify(out));
     assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
     return JSON.stringify(out).slice(0,260);
   });

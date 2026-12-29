@@ -380,6 +380,17 @@
     }
     return out.url || null;
   };
+  /* Same-origin item bytes (preview/original) as a Blob, for face
+     detection on an origin-clean canvas — no CORS, no taint. */
+  window.__arkpileItemBytes = async (hash, kind) => {
+    const r = await fetch("/api/items/" + hash + "/bytes?kind=" +
+      encodeURIComponent(kind || "preview"),
+      { credentials: "same-origin",
+        signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout)
+          ? AbortSignal.timeout(15000) : undefined });
+    if (!r.ok) throw new Error("bytes HTTP " + r.status);
+    return r.blob();
+  };
   window.__arkpileDownloadOriginal = async hash => {
     const out = await api("/api/items/" + hash + "/download");
     const a = document.createElement("a");

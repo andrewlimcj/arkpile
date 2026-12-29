@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-30-storage37";
+const APP_VERSION = "2026-12-30-storage38";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -1004,7 +1004,7 @@ export default {
         // hang before any upload attempt is visible in upload_log.
         const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
         await logUpload(env, req, "", 0,
-          stage + ": " + String(body.detail || "").slice(0, 100) +
+          stage + ": " + String(body.detail || "").slice(0, 260) +
           " hidden=" + !!body.hidden + " vis=" + String(body.vis || "").slice(0, 12),
           "diag:" + user.name);
         return json({ ok: true });
@@ -1230,6 +1230,30 @@ export default {
           .bind(key, user.name, nowISO(), previewMatch[1]).run();
         if (!r.meta || !r.meta.changes) return err("item not found", 404);
         return json({ ok: true });
+      }
+      /* Same-origin preview/original bytes for face detection: a
+         presigned cross-origin preview can taint the detection canvas
+         (texSubImage2D) when the CORS fetch fails, and the detector
+         then reads nothing. Streaming through the Worker (session
+         auth, keys from the catalog row only) is always origin-clean.
+         Preview is small; original only on explicit kind=original. */
+      const bytesMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/bytes$/);
+      if (bytesMatch && req.method === "GET") {
+        const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(bytesMatch[1]).first();
+        if (!row) return err("item not found", 404);
+        const kind = u.searchParams.get("kind") || "preview";
+        const key = kind === "original"
+          ? (row.archive_key || row.staging_key || row.reject_key)
+          : (row.preview_key || `previews/${row.hash}.jpg`);
+        if (!key) return err("bytes not in shared pile", 404);
+        const r = await s3SignedFetch(env, "GET", key);
+        if (!r.ok) return err("bytes unavailable", 502);
+        return new Response(r.body, { headers: {
+          "Content-Type": r.headers.get("content-type") || "image/jpeg",
+          "Cache-Control": "private, max-age=300",
+          ...(r.headers.get("content-length")
+            ? { "Content-Length": r.headers.get("content-length") } : {}),
+        } });
       }
       const downloadMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/download$/);
       if (downloadMatch && req.method === "GET") {
