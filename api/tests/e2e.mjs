@@ -1285,7 +1285,7 @@ async function main() {
       assert(counts.ready===10 && counts.auto===10 && counts.promoted===10,
         "eligibility counts "+JSON.stringify(counts));
       await chrome.evaluate(`state.catalog.forEach(r=>{r.status="staging";});
-        document.querySelector('[data-nav="memories"]').click(); renderAgeRow(promotedRows());`);
+        document.querySelector('[data-nav="memories"]').click(); renderLibrary(true);`);
       await new Promise(r=>setTimeout(r,600)); await shot("storage-memories-empty.png");
       const ageEmpty = await chrome.evaluate(`(() => { const el=document.querySelector('#age-cards .age-line');
         return {text:el?.innerText||"",w:Math.round(el?.getBoundingClientRect().width||0),
