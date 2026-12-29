@@ -1654,6 +1654,70 @@ async function main() {
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "tile->Needs, viewer->Review auto-tags, Ready 2->0 excluded Promote, screenshot storage-send-review.png";
     });
+
+    await test("tag picker sheet unified + labels clear X + learning timeout (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot","Parent"]); state.learnFromTags=false;
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        const h="9".padStart(64,"0");
+        window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#7fb3d5"/></svg>'));
+        state.catalog.set(h,{hash:h,name:"pool.jpg",size:1000,type:"image/jpeg",date:"2026-12-24T00:00:00Z",people:["Parent"],autoPeople:["Parent"],faceBoxes:[],notes:"",status:"staging"});
+        state.items=[{id:"p1",hash:h,name:"pool.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+          date:new Date("2026-12-24T00:00:00Z"),people:["Parent"],autoPeople:["Parent"],faceBoxes:[],
+          faceResults:[
+            {box:{x:.40,y:.42,w:.13,h:.17},label:"too-close",between:["Kid","Tot"]},
+            {box:{x:.56,y:.42,w:.13,h:.17},label:"too-close",between:["Kid","Tot"]},
+            {box:{x:.10,y:.10,w:.16,h:.20},label:"Parent",between:[]}],
+          burstId:"",fav:false,del:false,keeper:0,notes:"",url:"",faceChecked:false}];
+        state.queueIds=["p1"];state.idx=0;state.queueLabel="Faces";state.selectedFaceIdx=-1;renderWhoGrid();gotoStep("tag");
+      })()`);
+      await new Promise(r=>setTimeout(r,900));
+      await chrome.evaluate(`window.scrollTo(0,120)`);
+      await new Promise(r=>setTimeout(r,300));
+      const before = await chrome.evaluate(`window.scrollY`);
+      await chrome.evaluate(`document.querySelector('#preview [data-face-box="0"]').click()`);
+      await new Promise(r=>setTimeout(r,700)); await shot("tag-picker-sheet.png");
+      const out = await chrome.evaluate(`(() => {
+        const panel=document.querySelector('#face-picker-panel'); const r=panel.getBoundingClientRect();
+        const labels=[...document.querySelectorAll('#preview .face-tag-label')].map(e=>e.getBoundingClientRect());
+        const xs=[...document.querySelectorAll('#preview .face-box-remove')].map(e=>e.getBoundingClientRect());
+        const overlap=(a,b)=>a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom;
+        return {title:panel.innerText.slice(0,80),pos:getComputedStyle(panel).position,
+          top:Math.round(r.top),bottom:Math.round(r.bottom),vh:innerHeight,scrollY:window.scrollY,
+          whoDisplay:getComputedStyle(document.querySelector('#who-grid')).display,
+          labelXOverlap:labels.some(l=>xs.some(x=>overlap(l,x))),
+          labelOverlap:labels.some((l,i)=>labels.some((m,j)=>j>i&&overlap(l,m)))};
+      })()`);
+      assert(/Who's in this one\?/.test(out.title)&&/Selected face/.test(out.title),"unified title "+JSON.stringify(out));
+      assert(out.pos==="fixed"&&out.top>=0&&out.bottom<=out.vh,"sheet not in viewport "+JSON.stringify(out));
+      assert(out.whoDisplay==="none","duplicate chips visible "+JSON.stringify(out));
+      assert(Math.abs(out.scrollY-before)<40,"scroll jumped "+before+"->"+out.scrollY);
+      assert(!out.labelXOverlap&&!out.labelOverlap,"labels overlap "+JSON.stringify(out));
+      const learn = await chrome.evaluate(`(async () => {
+        const panel=document.querySelector('#face-picker-panel');
+        const t0=Date.now(); const v=await readFaceForLearning(panel,"Tot",()=>new Promise(()=>{}),300);
+        return {v,ms:Date.now()-t0,status:panel.querySelector('[data-learn-text]')?.textContent||""};
+      })()`);
+      assert(learn.v===null&&learn.ms<3000&&/Reading that face/.test(learn.status),"learning timeout "+JSON.stringify(learn));
+      await chrome.evaluate(`document.querySelector('#face-picker-panel [data-face-choice="Tot"]').click()`);
+      await new Promise(r=>setTimeout(r,700));
+      const sync = await chrome.evaluate(`({panel:!!document.querySelector('#face-picker-panel'),
+        whoDisplay:getComputedStyle(document.querySelector('#who-grid')).display,
+        tot:[...document.querySelectorAll('#who-grid .who')].find(b=>b.dataset.who==="Tot")?.getAttribute('aria-pressed'),
+        labels:[...document.querySelectorAll('#preview .face-tag-label')].map(e=>e.textContent)})`);
+      assert(!sync.panel&&sync.whoDisplay!=="none"&&sync.tot==="true"&&sync.labels.includes("Tot"),
+        "chips/labels not synced "+JSON.stringify(sync));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "sheet fixed in viewport, duplicate chips hidden, labels clear X, learning timeout, chips synced";
+    });
+
     await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);

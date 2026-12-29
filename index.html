@@ -2753,6 +2753,22 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 #viewer .viewer-unpromote.armed{border-color:var(--terra);color:var(--terra);background:var(--terra-soft)}
 #viewer .viewer-unpromote:disabled{opacity:.55}
 
+
+/* storage21: one tagging model — face picker is a bottom sheet titled
+   "Who's in this one?"; duplicate in-page chips hide while picking. */
+#suggestion-box .face-picker-panel,.viewer-extra .face-picker-panel{position:fixed;left:12px;right:12px;margin-left:auto;margin-right:auto;
+  bottom:calc(92px + env(safe-area-inset-bottom,0px));width:auto;max-width:430px;
+  max-height:58dvh;overflow-y:auto;z-index:85;margin:0;border-radius:20px;
+  box-shadow:0 18px 50px rgba(30,20,10,.35);animation:ui-rise var(--d-sheet) var(--ease-out) both}
+.viewer-extra .face-picker-panel{bottom:calc(96px + env(safe-area-inset-bottom,0px))}
+.face-picker-panel .picker-people{grid-template-columns:repeat(3,1fr);gap:8px}
+.face-picker-panel .picker-people .btn{min-height:46px;justify-content:center;text-align:center;padding:9px 6px;font-size:14px}
+.face-picker-panel .btn.not-a-face{min-height:46px;font-size:14px}
+#panel-tag.face-picking .tag-question,#panel-tag.face-picking .who-grid,
+#panel-tag.face-picking .tag-actions,#panel-tag.face-picking .tag-nav,
+#panel-tag.face-picking .tag-secondary,#panel-tag.face-picking .nobody-cta{display:none}
+#viewer.face-picking .viewer-people{visibility:hidden}
+.face-learn-status{margin-top:10px}
 </style>
 
 </head>
@@ -3720,6 +3736,9 @@ function faceBoxesHTML(x,selectedIdx,dataAttr){
     return rank(a)-rank(b)||faces[a].box.y-faces[b].box.y;
   });
   placed.length=0;
+  /* X remove buttons are obstacles too — labels must stagger clear of them */
+  faces.forEach(f=>{if(f.label==="too-close"||f.label==="unmatched")
+    placed.push({x:f.box.x+f.box.w-0.052,y:f.box.y-0.042,w:0.104,h:0.084});});
   const finalPos=new Array(faces.length);
   order.forEach(i=>{
     /* rerun the same greedy choice in priority order */
@@ -3731,7 +3750,9 @@ function faceBoxesHTML(x,selectedIdx,dataAttr){
     candidates.push({x:clampX(cx-w/2),y:belowY});
     if(b.y<=0.34)candidates.push({x:clampX(cx-w/2),y:belowY+h+0.012});
     if(b.y>0.34)candidates.push({x:clampX(b.x),y:aboveY},{x:clampX(b.x+b.w-w),y:aboveY});
-    candidates.push({x:clampX(b.x),y:belowY},{x:clampX(b.x+b.w-w),y:belowY});
+    candidates.push({x:clampX(b.x),y:belowY},{x:clampX(b.x+b.w-w),y:belowY},
+      {x:clampX(cx-w/2-0.16),y:belowY},{x:clampX(cx-w/2+0.16),y:belowY},
+      {x:clampX(cx-w/2-0.16),y:aboveY},{x:clampX(cx-w/2+0.16),y:aboveY});
     for(let k=1;k<=3;k++){
       if(b.y>0.34)candidates.push({x:clampX(cx-w/2),y:aboveY-k*(h+0.006)});
       candidates.push({x:clampX(cx-w/2),y:belowY+k*(h+0.006)});
@@ -5708,9 +5729,7 @@ function bindTagFaceBoxes(item){
     if(b.dataset.bound)return;b.dataset.bound="1";
     b.addEventListener("click",()=>{
       state.selectedFaceIdx=+b.dataset.faceBox;
-      renderTag();
-      const panel=$("#face-picker-panel");
-      if(panel)panel.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"nearest"});
+      renderTag(); /* picker is a fixed sheet — no scroll jump */
     });
   });
   /* the ✕ on an unknown/too-close box: one tap, box gone for good */
@@ -5793,6 +5812,28 @@ function learnToastSuffix(summary,choice,recheck){
       " auto-tagged in "+recheck.photos+" item"+(recheck.photos===1?"":"s");
   return msg;
 }
+
+/* Learning read with progress + hard timeout: tagging must never hang
+   behind descriptor extraction (Andrew video: spinner >10s). Tag applies
+   either way; learning is best-effort within 10s. */
+async function readFaceForLearning(panel,choice,work,timeoutMs){
+  let status=null,timer=null;const t0=Date.now();
+  if(panel){
+    panel.querySelectorAll("button").forEach(b=>{b.disabled=true;});
+    panel.insertAdjacentHTML("beforeend",
+      '<p class="small status-line face-learn-status" role="status" aria-live="polite">'+spinnerHTML+
+      '<span data-learn-text>Reading that face so it can be remembered as '+esc(choice)+'…</span></p>');
+    status=panel.querySelector("[data-learn-text]");
+    timer=setInterval(()=>{if(!status)return;const sec=Math.round((Date.now()-t0)/1000);
+      status.textContent=sec>=5
+        ?"Still reading ("+sec+"s) — tag will save even if learning times out…"
+        :"Reading that face so it can be remembered as "+choice+"… "+sec+"s";},1000);
+  }
+  try{
+    return await Promise.race([work(),new Promise(res=>setTimeout(()=>res(null),timeoutMs||10000))]);
+  }catch(e){return null;}
+  finally{if(timer)clearInterval(timer);if(panel)panel.querySelectorAll("button").forEach(b=>{b.disabled=false;});}
+}
 async function correctFace(item,idx,choice){
   if(choice==="not-a-face")return dismissFace(item,idx);
   if(choice==="dismiss-all-unknown")return dismissAllUnknownFaces(item);
@@ -5805,19 +5846,10 @@ async function correctFace(item,idx,choice){
   if(wantLearn&&!face.desc){
     /* No stored descriptor for this box — read the face from the photo
        first so it can be learned from. Tagging still happens either way. */
-    const panel=$("#face-picker-panel");
-    if(panel){
-      panel.querySelectorAll("button").forEach(b=>{b.disabled=true;});
-      panel.insertAdjacentHTML("beforeend",
-        '<p class="small status-line" style="margin-top:10px">'+spinnerHTML+
-        '<span>Reading that face so it can be remembered as '+esc(choice)+'…</span></p>');
-    }
-    try{
-      const found=item.isVideo
-        ?await descriptorForVideoBox(item,face.box,face.frameTime)
-        :await descriptorForNormBox(item.file||item.url,face.box);
-      if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;}
-    }catch(e){/* tag by hand still applies; learning reports why not */}
+    const found=await readFaceForLearning($("#face-picker-panel"),choice,()=>item.isVideo
+      ?descriptorForVideoBox(item,face.box,face.frameTime)
+      :descriptorForNormBox(item.file||previewFor(item.hash)||item.url,face.box));
+    if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;}
   }
   const undoEntry=pushUndo(item);
   const old=face.label;
@@ -5956,8 +5988,8 @@ function facePickerHTML(x,idx,rememberId,canRemember,bulkCountOverride){
   }
   const unknownCount=(bulkCountOverride!=null?bulkCountOverride:unknownFacesOf(x).length);
   const isVid=!!(x&&(x.isVideo||isVideoRow(x)));
-  return '<div class="face-picker-panel" id="face-picker-panel" role="group" aria-label="Who is this face?">'+
-    '<p><b>Who is this face?</b> <span class="muted small">Now: '+esc(current)+(face.manual?" (set by you)":"")+'</span></p>'+
+  return '<div class="face-picker-panel" id="face-picker-panel" role="group" aria-label="Who is in this one? Selected face">'+
+    '<p><b>Who\'s in this one?</b> <span class="muted small">Selected face: '+esc(current)+(face.manual?" (set by you)":"")+' — tap a name to assign this face.</span></p>'+
     '<div class="picker-people">'+
       PEOPLE.map(person=>'<button class="btn'+(face.label===person?" primary":"")+'" data-face-choice="'+person+'" aria-pressed="'+String(face.label===person)+'">'+person+'</button>').join("")+
       '<button class="btn" data-face-choice="not-family">Not family</button>'+
@@ -6413,6 +6445,7 @@ function renderTag(direction){
       !item.isVideo||!!(face.frameThumb||item.keyframeThumb));
   }
   box.innerHTML=panel;
+  $("#panel-tag").classList.toggle("face-picking",state.selectedFaceIdx>=0&&!!faceResultsOf(item)[state.selectedFaceIdx]);
   const confirmSug=$("#btn-confirm-suggestion");
   if(confirmSug)confirmSug.addEventListener("click",()=>confirmPeople(item,cleanPeople(peopleOf(item).concat(suggested))));
   const dismissSug=$("#btn-dismiss-suggestion");
@@ -11092,19 +11125,10 @@ async function correctViewerFace(row,batch,idx,choice){
   const source=batch&&batch.isVideo?(face.frameThumb||batch.keyframeThumb||"")
     :batch?(batch.file||previewFor(row.hash)||batch.url):previewFor(row.hash);
   if(wantLearn&&!face.desc&&(source||(batch&&batch.isVideo))){
-    const panel=$("#face-picker-panel");
-    if(panel){
-      panel.querySelectorAll("button").forEach(b=>{b.disabled=true;});
-      panel.insertAdjacentHTML("beforeend",
-        '<p class="small status-line" style="margin-top:10px">'+spinnerHTML+
-        '<span>Reading that face so it can be remembered as '+esc(choice)+'…</span></p>');
-    }
-    try{
-      const found=batch&&batch.isVideo
-        ?await descriptorForVideoBox(batch,face.box,face.frameTime)
-        :await descriptorForNormBox(source,face.box);
-      if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;}
-    }catch(e){/* tag still applies; learning reports why not */}
+    const found=await readFaceForLearning($("#face-picker-panel"),choice,()=>batch&&batch.isVideo
+      ?descriptorForVideoBox(batch,face.box,face.frameTime)
+      :descriptorForNormBox(source,face.box));
+    if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;}
   }
   const undoEntry=pushViewerUndo(row);
   const old=face.label;
@@ -11207,6 +11231,7 @@ async function addMissedFaceToViewer(row,batch,drawnBox,choice,rememberTicked){
 function renderViewer(direction){
   const row=viewerRow();
   const card=$("#viewer-card");
+  $("#viewer").classList.toggle("face-picking",state.viewerFaceIdx>=0);
   if(!row){closeViewer();return;}
   const prevVideo=card.querySelector("video[data-viewer-hash]");
   const prevWrap=prevVideo&&prevVideo.closest?prevVideo.closest(".video-wrap"):null;
@@ -11472,8 +11497,6 @@ function renderViewer(direction){
   }));
   card.querySelectorAll("[data-viewer-face]").forEach(b=>b.addEventListener("click",()=>{
     state.viewerFaceIdx=+b.dataset.viewerFace;renderViewer();
-    const panel=$("#face-picker-panel");
-    if(panel)panel.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"nearest"});
   }));
   card.querySelectorAll("[data-viewer-face-remove]").forEach(b=>b.addEventListener("click",e=>{
     e.preventDefault();e.stopPropagation();
