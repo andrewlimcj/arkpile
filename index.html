@@ -5860,26 +5860,44 @@ function withLearnTimeout(promise,ms){
   return Promise.race([Promise.resolve(promise).catch(()=>null),
     new Promise(res=>setTimeout(()=>res(null),ms))]);
 }
+function learnUsable(found){
+  return !!(found&&found.desc&&found.desc.length&&
+    !(found.score&&found.score<0.32)&&
+    !(found.quality!=null&&found.quality<0.35));
+}
 async function learnDescriptorForBox(item,face,onStage){
   if(item.isVideo)return withLearnTimeout(descriptorForVideoBox(item,face.box,face.frameTime),8000);
   const preview=item.file||previewFor(item.hash)||item.url;
-  const original=originalSourceFor(item);
-  /* Tiny face (<9% of frame ≈ <72px in an 800px preview): the preview
-     read almost always fails slowly — skip it, go straight to original. */
+  let original=originalSourceFor(item);
+  /* Delta boot does not repopulate signed original URLs (only changed
+     rows merge), so original often equals the preview and the fallback
+     was silently skipped (Andrew large face, storage25). Fetch a fresh
+     presigned original on demand instead. */
+  if((!original||original===preview)&&item.hash&&window.__arkpileOriginalUrl){
+    try{original=await withLearnTimeout(window.__arkpileOriginalUrl(item.hash),6000);}catch(e){original=null;}
+  }
   const box=face.box||{};
   const tiny=Math.min(box.w||1,box.h||1)<0.09;
-  let found=null;
+  let found=null,best=null;
+  /* Model load must not eat the preview timeout. */
+  try{await withLearnTimeout(loadFaceLib(),12000);}catch(e){}
   if(preview&&!(tiny&&original&&original!==preview)){
     if(onStage)onStage("preview");
-    found=await withLearnTimeout(descriptorForNormBox(preview,face.box),2500);
+    found=await withLearnTimeout(descriptorForNormBox(preview,face.box),4000);
+    if(found)best=Object.assign(found,{fromOriginal:false});
+    if(learnUsable(found))return best;
   }
-  if(found)return Object.assign(found,{fromOriginal:false});
+  /* ANY preview failure — no face, timeout, or below quality gates —
+     falls back to the original. */
   if(original&&original!==preview){
     if(onStage)onStage(tiny?"original-direct":"original");
-    found=await withLearnTimeout(descriptorForNormBox(original,face.box,2400),15000);
-    if(found)return Object.assign(found,{fromOriginal:true,source:original});
+    found=await withLearnTimeout(descriptorForNormBox(original,face.box,2400),20000);
+    if(found){
+      const cand=Object.assign(found,{fromOriginal:true,source:original});
+      if(learnUsable(cand)||!best)return cand;
+    }
   }
-  return null;
+  return best;
 }
 /* Background learning: the tag is already saved and the sheet closed;
    this reads the face and learns without blocking tagging. Progress and
@@ -5904,6 +5922,10 @@ async function learnFaceInBackground(opts){
       source:face._learnSource||meta.source}),undoEntry);}catch(e){}
   const recheck=summary.learned?recheckBatchAfterLearning():null;
   if(onDone)try{onDone(summary,recheck);}catch(e){}
+  try{if(window.__arkpileBeacon)window.__arkpileBeacon("learn-result",
+    "learned="+summary.learned+" reason="+(summary.reason||"")+
+    " fromOriginal="+!!(found&&found.fromOriginal)+
+    " score="+(face.score||0)+" quality="+(face.quality!=null?face.quality:""));}catch(e){}
   toast(summary.learned
     ?"🧠 Remembered this face as "+choice+" ("+summary.count+" references now) — Undo removes it"+
       (recheck&&recheck.newly?" · "+recheck.newly+" more face(s) auto-tagged":"")
@@ -5952,7 +5974,7 @@ async function correctFace(item,idx,choice){
   captureTagNotes(item);
   const rememberEl=$("#tag-remember-face");
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||!!(rememberEl&&rememberEl.checked));
-  const learnInBg=wantLearn&&!face.desc;
+  const learnInBg=wantLearn&&(!face.desc||(face.score&&face.score<0.32)||(face.quality!=null&&face.quality<0.35));
   const undoEntry=pushUndo(item);
   const old=face.label;
   let people=peopleOf(item);
@@ -7597,7 +7619,7 @@ function cropCanvasRegion(canvas,sx,sy,sw,sh,targetMax){
    gate: a candidate only survives if a face is re-found up close with
    plausible landmarks and a sane descriptor — a shirt that fooled the
    first pass at a low threshold does not get to validate itself here. */
-async function refineFaceCandidate(canvas,candBox){
+async function refineFaceCandidate(canvas,candBox,relaxed){
   const W=canvas.width,H=canvas.height;
   const padX=candBox.w*0.62,padY=candBox.h*0.62;
   const sx=Math.max(0,candBox.x-padX),sy=Math.max(0,candBox.y-padY);
@@ -7605,11 +7627,11 @@ async function refineFaceCandidate(canvas,candBox){
   if(sw<24||sh<24)return null;
   const {crop,scale}=cropCanvasRegion(canvas,sx,sy,sw,sh,384);
   const attempts=[
-    ()=>faceapi.detectAllFaces(crop,new faceapi.SsdMobilenetv1Options({minConfidence:0.24}))
+    ()=>faceapi.detectAllFaces(crop,new faceapi.SsdMobilenetv1Options({minConfidence:relaxed?0.16:0.24}))
       .withFaceLandmarks().withFaceDescriptors(),
   ];
   if(tinyDetectorReady)attempts.push(
-    ()=>faceapi.detectAllFaces(crop,new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:0.3}))
+    ()=>faceapi.detectAllFaces(crop,new faceapi.TinyFaceDetectorOptions({inputSize:416,scoreThreshold:relaxed?0.2:0.3}))
       .withFaceLandmarks().withFaceDescriptors());
   let bestOverall=null;
   for(const attempt of attempts){
@@ -7627,10 +7649,10 @@ async function refineFaceCandidate(canvas,candBox){
       const score=r.detection.score;
       /* implausible landmarks: not a face, however confident the box —
          unless the detector is overwhelmingly sure (extreme pose) */
-      if(quality!=null&&quality<0.28&&score<0.88)continue;
+      if(quality!=null&&quality<(relaxed?0.18:0.28)&&score<0.88)continue;
       /* a weak detection needs decent landmarks to be believed */
-      if(score<0.34&&(quality==null||quality<0.55))continue;
-      if(score<0.45&&quality!=null&&quality<0.4)continue;
+      if(!relaxed&&score<0.34&&(quality==null||quality<0.55))continue;
+      if(score<0.45&&quality!=null&&quality<(relaxed?0.25:0.4))continue;
       const cx=box.x+box.w/2,cy=box.y+box.h/2;
       const ccx=candBox.x+candBox.w/2,ccy=candBox.y+candBox.h/2;
       const centreDist=Math.hypot(cx-ccx,cy-ccy)/Math.max(candBox.w,candBox.h);
@@ -7770,7 +7792,10 @@ async function descriptorForNormBox(source,normBox,maxDim){
   const canvas=await imageToCanvas(source,maxDim||1440);
   const box={x:normBox.x*canvas.width,y:normBox.y*canvas.height,
     w:normBox.w*canvas.width,h:normBox.h*canvas.height};
-  const refined=await refineFaceCandidate(canvas,box);
+  /* Human labelled this box: a face is there by definition, so a
+     relaxed second pass is safe if the strict gate missed it. */
+  const refined=await refineFaceCandidate(canvas,box)||
+    await refineFaceCandidate(canvas,box,true);
   if(!refined)return null;
   return{desc:refined.desc,score:refined.score,quality:refined.quality,canvas,
     normBox:{x:refined.box.x/canvas.width,y:refined.box.y/canvas.height,
@@ -11286,7 +11311,7 @@ async function correctViewerFace(row,batch,idx,choice){
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||!!(rememberEl&&rememberEl.checked));
   const source=batch&&batch.isVideo?(face.frameThumb||batch.keyframeThumb||"")
     :batch?(batch.file||previewFor(row.hash)||batch.url):previewFor(row.hash);
-  const learnInBg=wantLearn&&!face.desc&&(source||(batch&&batch.isVideo));
+  const learnInBg=wantLearn&&(!face.desc||(face.score&&face.score<0.32)||(face.quality!=null&&face.quality<0.35))&&(source||(batch&&batch.isVideo)||window.__arkpileOriginalUrl);
   const undoEntry=pushViewerUndo(row);
   const old=face.label;
   let people=peopleOf(row);

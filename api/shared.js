@@ -365,6 +365,19 @@
   }
   /* Viewer Download original: fresh presigned GET (archive after
      Promote, else staging) with attachment disposition. */
+  /* Fresh presigned original for face learning fallback: delta boot
+     does not repopulate original URLs for unchanged rows. */
+  window.__arkpileOriginalUrl = async hash => {
+    const cached = window.__arkpileSharedOriginals &&
+      window.__arkpileSharedOriginals.get(hash);
+    if (cached) return cached;
+    const out = await api("/api/items/" + hash + "/download");
+    if (out.url) {
+      if (!window.__arkpileSharedOriginals) window.__arkpileSharedOriginals = new Map();
+      window.__arkpileSharedOriginals.set(hash, out.url);
+    }
+    return out.url || null;
+  };
   window.__arkpileDownloadOriginal = async hash => {
     const out = await api("/api/items/" + hash + "/download");
     const a = document.createElement("a");

@@ -1853,6 +1853,49 @@ async function main() {
       return "tag "+out.tagMs+"ms instant, sheet closed, tiny face original-only, learned in background";
     });
 
+    await test("large face preview quality fail -> fresh original fallback (seeded)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const out = await chrome.evaluate(`(async () => {
+        setPeople(["Kid","Tot"]); refreshChildren(); state.learnFromTags=true;
+        const refs=loadRefs(); refs.Kid=[]; refs.Tot=[]; saveRefs(refs);
+        const hash="f".repeat(64);
+        /* delta-boot state: preview known, NO signed original cached */
+        window.__arkpileSharedPreviews=new Map([[hash,"data:image/svg+xml,preview"]]);
+        window.__arkpileSharedOriginals=new Map();
+        let freshCalls=0;
+        window.__arkpileOriginalUrl=async h=>{freshCalls++;
+          return "https://example.invalid/fresh-original.jpg";};
+        const item={id:"seed-large",hash,name:"seed-large.jpg",url:"data:image/svg+xml,preview",
+          date:new Date(),people:[],autoPeople:[],peopleSource:"auto",faceChecked:false,
+          faceResults:[{desc:null,box:{x:.12,y:.15,w:.16,h:.22},label:"Kid",
+            between:[],manual:false,score:.8,learnedId:"",learnedPerson:""}]};
+        state.items=[item]; state.queueIds=[item.id]; state.idx=0; state.selectedFaceIdx=0;
+        const calls=[];
+        const realDesc=descriptorForNormBox;
+        descriptorForNormBox=async(source,box,maxDim)=>{calls.push(String(source));
+          return String(source).includes("original")
+            ?{desc:Array.from({length:128},(_,i)=>Math.sin(i+9)*0.08),score:.9,quality:.85,
+              normBox:box,canvas:null}
+            :{desc:Array.from({length:128},(_,i)=>Math.sin(i+1)*0.08),score:.9,quality:.2,
+              normBox:box,canvas:null};};
+        try{await correctFace(item,0,"Kid");
+          await new Promise(r=>setTimeout(r,900));}
+        finally{descriptorForNormBox=realDesc;}
+        return {calls,freshCalls,refs:loadRefs().Kid.length,
+          learnedId:item.faceResults[0].learnedId||"",
+          toast:document.querySelector("#toast").textContent};
+      })()`);
+      assert(out.freshCalls===1,"fresh original not fetched "+JSON.stringify(out));
+      assert(out.calls.length===2&&out.calls[1].includes("original"),
+        "preview quality fail must fall back to original "+JSON.stringify(out));
+      assert(out.refs===1&&out.learnedId,"large face not learned from original "+JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "large face: preview low-quality -> fresh presigned original -> learned";
+    });
+
     await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);
