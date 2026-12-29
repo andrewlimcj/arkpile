@@ -1288,10 +1288,11 @@ async function main() {
         document.querySelector('[data-nav="memories"]').click(); renderLibrary(true);`);
       await new Promise(r=>setTimeout(r,600)); await shot("storage-memories-empty.png");
       const ageEmpty = await chrome.evaluate(`(() => { const el=document.querySelector('#age-cards .age-line');
-        return {text:el?.innerText||"",w:Math.round(el?.getBoundingClientRect().width||0),
+        const sp=el?.querySelector("span");return {text:el?.innerText||"",w:Math.round(el?.getBoundingClientRect().width||0),
+          spanScroll:sp?sp.scrollWidth:0,spanClient:sp?sp.clientWidth:0,
           wrapW:Math.round(document.querySelector('#age-cards')?.getBoundingClientRect().width||0)}; })()`);
       assert(/promoted photos appear here after Promote/.test(ageEmpty.text) &&
-        !/add a birthdate/.test(ageEmpty.text) && ageEmpty.w>=ageEmpty.wrapW-40,
+        !/add a birthdate/.test(ageEmpty.text) && ageEmpty.w>=ageEmpty.wrapW-40 && ageEmpty.spanScroll<=ageEmpty.spanClient+1,
         "age empty state "+JSON.stringify(ageEmpty));
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
