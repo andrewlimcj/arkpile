@@ -3676,7 +3676,8 @@ function autoPeopleOf(x){return cleanPeople(x&&x.autoPeople).filter(p=>peopleOf(
    peopleSource "auto" means the machine tagged it and nobody has
    confirmed or corrected it since (any human confirm/adjust/correct
    moves it to manual/mixed and sets autoReviewed). Confirming marks it
-   reviewed and learns nothing from the auto-tag itself; correcting a
+   reviewed; clear confirmed faces then teach (quality-gated, background);
+   unconfirmed auto-tags never learn. Correcting a
    face/chip learns per the existing correction rules. */
 function needsAutoReview(x){
   return !!x&&!x.del&&!x.isDupExtra&&!isBurstReject(x)&&
@@ -5791,7 +5792,7 @@ function applyFaceLearning(face,choice,wantLearn,meta,undoEntry){
     return summary;
   }
   if(!wantLearn)return summary;
-  const res=learnFromFace(choice,face.desc,meta);
+  const res=learnFromFace(choice,face.desc,Object.assign({},meta,{quality:face.quality}));
   summary.learned=res.learned;summary.reason=res.reason||"";summary.count=res.count||0;
   if(res.learned){
     face.learnedId=res.id;face.learnedPerson=choice;
@@ -5841,6 +5842,67 @@ async function readFaceForLearning(panel,choice,work,timeoutMs){
     const live=document.querySelector("#face-picker-panel");
     if(live&&live!==panel)live.querySelectorAll("button").forEach(b=>{b.disabled=false;});}
 }
+
+/* Original fallback for learning: preview first (fast); if no clear face
+   can be read there (tiny face in an 800px preview), fetch the original
+   and read the face region at higher resolution. Tagging never waits on
+   this beyond the readFaceForLearning timeout, and descriptors stay
+   on-device. onStage reports progress for the picker status line. */
+function originalSourceFor(item){
+  if(!item)return null;
+  if(item.file)return item.file;
+  const shared=window.__arkpileSharedOriginals&&window.__arkpileSharedOriginals.get(item.hash);
+  if(shared)return shared;
+  const preview=previewFor(item.hash);
+  return item.url&&item.url!==preview?item.url:null;
+}
+async function learnDescriptorForBox(item,face,onStage){
+  if(item.isVideo)return descriptorForVideoBox(item,face.box,face.frameTime);
+  const preview=item.file||previewFor(item.hash)||item.url;
+  let found=null;
+  if(preview){if(onStage)onStage("preview");
+    try{found=await descriptorForNormBox(preview,face.box);}catch(e){found=null;}}
+  if(found)return Object.assign(found,{fromOriginal:false});
+  const original=originalSourceFor(item);
+  if(original&&original!==preview){
+    if(onStage)onStage("original");
+    try{found=await descriptorForNormBox(original,face.box,2400);}catch(e){found=null;}
+    if(found)return Object.assign(found,{fromOriginal:true,source:original});
+  }
+  return null;
+}
+/* Human-confirmed auto-tags teach the model — quality-gated, so only
+   clear faces become references. Unconfirmed auto-tags NEVER learn.
+   Runs in the background after Looks right / Confirm all; progress and
+   result are toasted, and Undo removes anything learned. */
+async function learnConfirmedAutoFaces(item,undoEntry,onProgress){
+  if(!state.learnFromTags||!item)return{learned:0,skipped:0};
+  const faces=faceResultsOf(item).filter(f=>PEOPLE.includes(f.label)&&!f.manual&&!f.learnedId);
+  let learned=0,skipped=0;
+  for(let i=0;i<faces.length;i++){
+    const face=faces[i];
+    if(onProgress)onProgress(i+1,faces.length,face.label);
+    try{
+      if(!face.desc){
+        const found=await learnDescriptorForBox(item,face);
+        if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;face.quality=found.quality;if(found.source)face._learnSource=found.source;}
+      }
+      /* stricter than manual learning: this face was machine-labelled,
+         a human only confirmed it — demand a clear, decent-size face */
+      const box=face.box||{};
+      if(!face.desc||(face.score&&face.score<0.5)||
+         (face.quality!=null&&face.quality<0.45)||
+         Math.min(box.w||0,box.h||0)<0.035){skipped++;continue;}
+      const summary=applyFaceLearning(face,face.label,true,
+        {name:item.name+" (auto-tag confirmed by you)",box:face.box,score:face.score,
+         source:item.isVideo?(face.frameThumb||item.keyframeThumb||"")
+           :(item.file||previewFor(item.hash)||originalSourceFor(item)||item.url)},undoEntry);
+      if(summary.learned)learned++;else skipped++;
+    }catch(e){skipped++;}
+  }
+  if(learned){item.faceResults=faceResultsOf(item);saveItem(item);}
+  return{learned,skipped};
+}
 async function correctFace(item,idx,choice){
   if(choice==="not-a-face")return dismissFace(item,idx);
   if(choice==="dismiss-all-unknown")return dismissAllUnknownFaces(item);
@@ -5853,10 +5915,12 @@ async function correctFace(item,idx,choice){
   if(wantLearn&&!face.desc){
     /* No stored descriptor for this box — read the face from the photo
        first so it can be learned from. Tagging still happens either way. */
-    const found=await readFaceForLearning($("#face-picker-panel"),choice,()=>item.isVideo
-      ?descriptorForVideoBox(item,face.box,face.frameTime)
-      :descriptorForNormBox(item.file||previewFor(item.hash)||item.url,face.box));
-    if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;}
+    const found=await readFaceForLearning($("#face-picker-panel"),choice,()=>
+      learnDescriptorForBox(item,face,stage=>{
+        const el=document.querySelector("[data-learn-text]");
+        if(el&&stage==="original")el.textContent="Preview was too small to read — trying the original photo…";
+      }),20000);
+    if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;face.quality=found.quality;if(found.source)face._learnSource=found.source;}
   }
   const undoEntry=pushUndo(item);
   const old=face.label;
@@ -5877,7 +5941,7 @@ async function correctFace(item,idx,choice){
   let summary={learned:false,reason:"",count:0};
   try{summary=applyFaceLearning(face,choice,wantLearn,
     {name:item.name+" (tagged by you)",box:face.box,score:face.score,
-     source:item.isVideo?(face.frameThumb||item.keyframeThumb||""):(item.file||previewFor(item.hash)||item.url)},undoEntry);
+     source:item.isVideo?(face.frameThumb||item.keyframeThumb||""):(face._learnSource||item.file||previewFor(item.hash)||item.url)},undoEntry);
   }catch(e){/* learning is best-effort; the tag below still saves */}
   item.faceResults=results;
   if(item.isVideo)refreshVideoAfterManual(item,item.selectedFrameIdx||0);
@@ -6536,9 +6600,20 @@ function renderTag(direction){
   if(batchBtn){const autoLeft=state.queueIds.map(id=>state.items.find(x=>x.id===id)).filter(x=>x&&autoPeopleOf(x).length&&(!x.autoReviewed||x.reviewRequested)).length;
     batchBtn.textContent=autoLeft?("Confirm all auto-tags ("+autoLeft+")"):"Auto-tags confirmed ✓";
     batchBtn.disabled=!autoLeft;
-    batchBtn.onclick=()=>{let n=0;state.queueIds.forEach(id=>{const x=state.items.find(y=>y.id===id);
-      if(x&&autoPeopleOf(x).length&&(!x.autoReviewed||x.reviewRequested)){x.people=cleanPeople(peopleOf(x).concat(autoPeopleOf(x)));x.peopleSource="manual";x.faceChecked=true;x.autoReviewed=true;x.reviewRequested=false;x._selection=x.people.slice();saveItem(x);n++;}});
-      updateSteps();renderLibrary();renderTag();toast(n+" auto-tag"+(n===1?"":"s")+" confirmed ✓");};}
+    batchBtn.onclick=async()=>{let n=0;const confirmed=[];
+      state.queueIds.forEach(id=>{const x=state.items.find(y=>y.id===id);
+      if(x&&autoPeopleOf(x).length&&(!x.autoReviewed||x.reviewRequested)){x.people=cleanPeople(peopleOf(x).concat(autoPeopleOf(x)));x.peopleSource="manual";x.faceChecked=true;x.autoReviewed=true;x.reviewRequested=false;x._selection=x.people.slice();saveItem(x);n++;confirmed.push(x);}});
+      updateSteps();renderLibrary();renderTag();
+      toast(n+" auto-tag"+(n===1?"":"s")+" confirmed ✓"+(confirmed.length?" · 🧠 learning from clear faces…":""),5200);
+      let learned=0;
+      for(let i=0;i<confirmed.length;i++){
+        const r=await learnConfirmedAutoFaces(confirmed[i],null,(fi,fn,who)=>
+          toast("🧠 Learning "+(i+1)+"/"+confirmed.length+" — confirmed "+who+" face…",4000)).catch(()=>({learned:0}));
+        learned+=r.learned||0;}
+      if(learned){const recheck=recheckBatchAfterLearning();
+        toast("🧠 Learned "+learned+" confirmed face"+(learned===1?"":"s")+
+          " — auto-tagging keeps improving"+(recheck&&recheck.newly
+            ?" · "+recheck.newly+" more face(s) auto-tagged":""),5600);}};}
   const keepBtn=$("#btn-tag-keep"); if(keepBtn)keepBtn.onclick=()=>{const sel=cleanPeople(item._selection&&item._selection.length?item._selection:peopleOf(item).concat(autoPeopleOf(item)));
     if(sel.length)confirmPeople(item,sel);else toast("Tap who's in this photo first — or Reject");};
   const rejBtn=$("#btn-tag-reject"); if(rejBtn)rejBtn.onclick=()=>{if(state.tagLock)return;captureTagNotes(item);pushUndo(item);item.del=true;saveItem(item);
@@ -6691,6 +6766,16 @@ function confirmPeople(item,people){
     else{state.idx=state.queueIds.length;renderTag(1);toast("Pile done — nicely sorted 🌿");}
   };
   if(reducedMotion())finish();else setTimeout(finish,240);
+  /* Looks right = human confirmation, so clear auto faces may teach
+     (quality-gated, background, Undo removes). Unconfirmed never learn. */
+  const undoEntry=state.undoStack[state.undoStack.length-1];
+  learnConfirmedAutoFaces(item,undoEntry,(i,n,who)=>
+    toast("🧠 Learning from confirmed "+who+" face ("+i+"/"+n+")…",4000))
+    .then(r=>{if(r.learned){const recheck=recheckBatchAfterLearning();
+      toast("🧠 Learned "+r.learned+" confirmed face"+(r.learned===1?"":"s")+
+        " — auto-tagging keeps improving"+(recheck&&recheck.newly
+          ?" · "+recheck.newly+" more face(s) auto-tagged":"")+" · Undo removes it",5600);}})
+    .catch(()=>{});
 }
 function confirmNoPeople(item){
   if(state.tagLock)return;
@@ -7643,14 +7728,14 @@ async function detectFacesIn(source,onStage){
 }
 /* Descriptor for a specific box (missed-face drawing, Library corrections
    where no descriptor was stored): crop around the box and re-detect. */
-async function descriptorForNormBox(source,normBox){
+async function descriptorForNormBox(source,normBox,maxDim){
   await loadFaceLib();
-  const canvas=await imageToCanvas(source,1440);
+  const canvas=await imageToCanvas(source,maxDim||1440);
   const box={x:normBox.x*canvas.width,y:normBox.y*canvas.height,
     w:normBox.w*canvas.width,h:normBox.h*canvas.height};
   const refined=await refineFaceCandidate(canvas,box);
   if(!refined)return null;
-  return{desc:refined.desc,score:refined.score,canvas,
+  return{desc:refined.desc,score:refined.score,quality:refined.quality,canvas,
     normBox:{x:refined.box.x/canvas.width,y:refined.box.y/canvas.height,
       w:refined.box.w/canvas.width,h:refined.box.h/canvas.height},
     pxBox:refined.box};
@@ -8019,6 +8104,7 @@ function learnFromFace(person,desc,meta){
   if(box.w&&box.h&&(Math.min(box.w,box.h)<0.024||box.w*box.h<0.0013))
     return{learned:false,reason:"too-small"};
   if(meta.score&&meta.score<0.32)return{learned:false,reason:"not-clear-enough"};
+  if(meta.quality!=null&&meta.quality<0.35)return{learned:false,reason:"not-clear-enough"};
   const refs=loadRefs();
   /* contamination guard: a face far from the chosen person but almost
      identical to someone else's reference was probably a mis-tap */
@@ -11164,10 +11250,13 @@ async function correctViewerFace(row,batch,idx,choice){
   const source=batch&&batch.isVideo?(face.frameThumb||batch.keyframeThumb||"")
     :batch?(batch.file||previewFor(row.hash)||batch.url):previewFor(row.hash);
   if(wantLearn&&!face.desc&&(source||(batch&&batch.isVideo))){
-    const found=await readFaceForLearning($("#face-picker-panel"),choice,()=>batch&&batch.isVideo
-      ?descriptorForVideoBox(batch,face.box,face.frameTime)
-      :descriptorForNormBox(source,face.box));
-    if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;}
+    const learnItem=batch||{hash:row.hash,name:row.name,url:previewFor(row.hash)};
+    const found=await readFaceForLearning($("#face-picker-panel"),choice,()=>
+      learnDescriptorForBox(learnItem,face,stage=>{
+        const el=document.querySelector("[data-learn-text]");
+        if(el&&stage==="original")el.textContent="Preview was too small to read — trying the original photo…";
+      }),20000);
+    if(found){face.desc=found.desc;face.box=found.normBox;face.score=found.score;face.quality=found.quality;if(found.source)face._learnSource=found.source;}
   }
   const undoEntry=pushViewerUndo(row);
   const old=face.label;

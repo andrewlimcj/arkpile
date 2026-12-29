@@ -1755,6 +1755,55 @@ async function main() {
       return "cross-origin preview fetched to untainted canvas; learning rejection soft, buttons re-enabled";
     });
 
+    await test("learning keeps improving: original fallback + confirmed auto-tag quality gate (seeded)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const out = await chrome.evaluate(`(async () => {
+        setPeople(["Kid","Tot"]); refreshChildren(); state.learnFromTags=true;
+        const refs=loadRefs(); refs.Kid=[]; refs.Tot=[]; saveRefs(refs);
+        const hash="f".repeat(64);
+        window.__arkpileSharedPreviews=new Map([[hash,"data:image/svg+xml,preview"]]);
+        window.__arkpileSharedOriginals=new Map([[hash,"https://example.invalid/original.jpg"]]);
+        const item={hash,name:"seed.jpg",url:"data:image/svg+xml,preview",people:["Kid","Tot"],
+          autoPeople:["Kid","Tot"],peopleSource:"auto",faceResults:[
+            {desc:Array.from({length:128},(_,i)=>Math.sin(i)*0.08),box:{x:.1,y:.1,w:.2,h:.25},
+             label:"Kid",between:[],manual:false,score:.9,quality:.9,learnedId:"",learnedPerson:""},
+            {desc:Array.from({length:128},(_,i)=>Math.cos(i)*0.08),box:{x:.5,y:.1,w:.2,h:.25},
+             label:"Tot",between:[],manual:false,score:.9,quality:.2,learnedId:"",learnedPerson:""},
+            {desc:Array.from({length:128},(_,i)=>Math.sin(i+9)*0.08),box:{x:.8,y:.1,w:.15,h:.2},
+             label:"Tot",between:[],manual:true,score:.9,quality:.9,learnedId:"",learnedPerson:""}]};
+        /* unconfirmed auto-tag alone learns nothing */
+        const before=loadRefs().Kid.length+loadRefs().Tot.length;
+        /* preview read fails (tiny face) -> original fallback succeeds */
+        const calls=[],stages=[];
+        const realDesc=descriptorForNormBox;
+        descriptorForNormBox=async(source,box,maxDim)=>{calls.push({source:String(source).slice(0,30),maxDim:maxDim||1440});
+          return String(source).includes("original")
+            ?{desc:Array.from({length:128},(_,i)=>Math.sin(i+3)*0.08),score:.85,quality:.8,
+              normBox:box,canvas:null}:null;};
+        let found=null;
+        try{found=await learnDescriptorForBox(item,{box:{x:.1,y:.1,w:.05,h:.06}},st=>stages.push(st));}
+        finally{descriptorForNormBox=realDesc;}
+        /* human confirmation: clear Kid learns, low-quality Tot + manual skipped */
+        const progress=[];
+        const r=await learnConfirmedAutoFaces(item,null,(i,n,who)=>progress.push(i+"/"+n+" "+who));
+        return {before,found:!!found,fromOriginal:!!(found&&found.fromOriginal),calls,stages,
+          learned:r.learned,skipped:r.skipped,progress,
+          kidRefs:loadRefs().Kid.length,totRefs:loadRefs().Tot.length,
+          learnedId:item.faceResults[0].learnedId||""};
+      })()`);
+      assert(out.before===0,"unconfirmed auto-tag learned "+JSON.stringify(out));
+      assert(out.found&&out.fromOriginal&&out.calls.length===2&&out.calls[1].maxDim===2400&&
+        out.stages.join(",")==="preview,original","original fallback "+JSON.stringify(out));
+      assert(out.learned===1&&out.skipped===1&&out.kidRefs===1&&out.totRefs===0&&out.learnedId,
+        "quality gate "+JSON.stringify(out));
+      assert(out.progress.length===2,"progress feedback "+JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "preview->original fallback, confirmed clear face learned, low-quality/manual skipped, progress shown";
+    });
+
     await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);
