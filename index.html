@@ -5982,21 +5982,21 @@ function facePickerHTML(x,idx,rememberId,canRemember,bulkCountOverride){
     learnHTML='<div class="learn-note small">🧠 <b>Learning on</b> <span class="muted">— remembered on this device. Undo removes it.</span></div>';
   }else if(canRemember){
     learnHTML='<label class="remember-row"><input type="checkbox" id="'+rememberId+'" aria-label="Also remember this face as a reference">'+
-    '<span><b>Also remember this face</b> <span class="muted">(on this device)</span></span></label>';
+    '<span><b>Remember this face for next time</b> <span class="muted">(on this device)</span></span></label>';
   }else{
     learnHTML="";
   }
   const unknownCount=(bulkCountOverride!=null?bulkCountOverride:unknownFacesOf(x).length);
   const isVid=!!(x&&(x.isVideo||isVideoRow(x)));
   return '<div class="face-picker-panel" id="face-picker-panel" role="group" aria-label="Who is in this one? Selected face">'+
-    '<p><b>Who\'s in this one?</b> <span class="muted small">Selected face: '+esc(current)+(face.manual?" (set by you)":"")+' — tap a name to assign this face.</span></p>'+
+    '<p><b>Who\'s in this one?</b> <span class="muted small">Selected face: '+esc(current)+(face.manual?" (set by you)":"")+' — tap who this face is.</span></p>'+
     '<div class="picker-people">'+
       PEOPLE.map(person=>'<button class="btn'+(face.label===person?" primary":"")+'" data-face-choice="'+person+'" aria-pressed="'+String(face.label===person)+'">'+person+'</button>').join("")+
-      '<button class="btn" data-face-choice="not-family">Not family</button>'+
-      '<button class="btn" data-face-choice="remove" title="Clears the name but keeps the box as Unknown">Remove name only</button>'+
+      '<button class="btn" data-face-choice="not-family">Someone else</button>'+
+      '<button class="btn" data-face-choice="remove" title="Clears the name but keeps the box">Clear name</button>'+
     '</div>'+
-    '<button class="btn not-a-face" data-face-choice="not-a-face">✕ Not a face — remove box</button>'+
-    '<p class="small muted" style="margin-top:6px">Tags stay; box won\'t come back. Undo restores it.</p>'+
+    '<button class="btn not-a-face" data-face-choice="not-a-face">✕ Not a face</button>'+
+    '<p class="small muted" style="margin-top:6px">Not a face removes this box. Undo can bring it back.</p>'+
     (unknownCount>1
       ?'<p class="dismiss-unknown-row"><button class="btn small-btn" data-face-choice="dismiss-all-unknown">'+
         '✕ Dismiss all '+unknownCount+' unknown boxes in this '+(isVid?"video":"photo")+'</button></p>'
@@ -6038,7 +6038,7 @@ function startMissedFaceDraw(opts){
   const learnHTML=state.learnFromTags
     ?'<div class="learn-note small">🧠 <b>Learning on</b> <span class="muted">— remembered on this device. Undo removes it.</span></div>'
     :'<label class="remember-row"><input type="checkbox" id="missed-remember-face" aria-label="Also remember this face as a reference">'+
-     '<span><b>Also remember this face</b> <span class="muted">(on this device)</span></span></label>';
+     '<span><b>Remember this face for next time</b> <span class="muted">(on this device)</span></span></label>';
   panel.innerHTML=
     '<p><b>Draw a box around the face</b> <span class="muted small">— drag, or tap to place.</span></p>'+
     '<label class="field" for="missed-size">Box size</label>'+
