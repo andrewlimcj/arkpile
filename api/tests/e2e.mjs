@@ -2338,42 +2338,93 @@ async function main() {
     return JSON.stringify(out).slice(0,260);
   });
 
-  await test("fast primary faces survive deadline, tiles skipped (seeded)", async () => {
+  await test("fast primary SSD-only boxes, partial rescue, tiles skipped (seeded)", async () => {
     await chrome.navigate(LOCAL + "/pages");
     await chrome.waitFor("!!window.__arkpileUiReady", 30000);
     chrome.consoleErrors.length = 0;
     const out = await chrome.evaluate(`(async () => {
       const canvas=document.createElement("canvas");canvas.width=602;canvas.height=800;
       const desc=Array.from({length:128},(_,i)=>Math.sin(i)*0.08);
-      const mkFace=(x,y,score)=>({detection:{score,box:{x,y,width:80,height:100}},
+      /* SSD-only primary returns plain detections; crop refine returns
+         detection+landmarks+descriptor shape */
+      const mkPlain=(x,y,score)=>({score,box:{x,y,width:80,height:100}});
+      const mkRefine=(score)=>({detection:{score,box:{x:40,y:40,width:80,height:100}},
         descriptor:desc,landmarks:{positions:Array.from({length:68},(_,i)=>{
-          const box={x,y,w:80,h:100};
-          if(i>=36&&i<=41)return{x:box.x+24,y:box.y+38};
-          if(i>=42&&i<=47)return{x:box.x+56,y:box.y+38};
-          if(i===30)return{x:box.x+40,y:box.y+58};
-          if(i>=48)return{x:box.x+40,y:box.y+78};
-          return{x:box.x+40,y:box.y+50};})}});
+          if(i>=36&&i<=41)return{x:64,y:78};
+          if(i>=42&&i<=47)return{x:96,y:78};
+          if(i===30)return{x:80,y:98};
+          if(i>=48)return{x:80,y:118};
+          return{x:80,y:90};})}});
       const realFaceapi=window.faceapi, realTiny=tinyDetectorReady;
-      let tinyCalls=0;
+      let tinyCalls=0, ssdCalls=0, partialCalls=0, partialFaces=0;
       window.faceapi={
         SsdMobilenetv1Options:function(o){this.o=o;},
         TinyFaceDetectorOptions:function(o){this.o=o;},
         detectAllFaces:(c,opts)=>{
           if(opts instanceof window.faceapi.TinyFaceDetectorOptions){tinyCalls++;return Promise.resolve([]);}
-          const r=[mkFace(90,445,0.94),mkFace(254,385,0.93),mkFace(457,497,0.73)];
+          ssdCalls++;
+          if(c.width===602&&c.height===800)
+            return Promise.resolve([mkPlain(90,445,0.94),mkPlain(254,385,0.93),mkPlain(457,497,0.73)]);
+          const r=[mkRefine(0.9)];
           r.withFaceLandmarks=()=>r; r.withFaceDescriptors=()=>Promise.resolve(r);
           return r;
         }};
       tinyDetectorReady=true;
-      const t0=Date.now();
-      const res=await detectFacesInCanvas(canvas,{mode:"thorough",deadlineAt:Date.now()-1});
-      const ms=Date.now()-t0;
+      /* past deadline: primary boxes kept, enrichment+tiles skipped */
+      const res=await detectFacesInCanvas(canvas,{mode:"thorough",deadlineAt:Date.now()-1,
+        onPartial:r=>{partialCalls++;partialFaces=r.faces.length;}});
+      /* with time: enrichment adds descriptors */
+      const res2=await detectFacesInCanvas(canvas,{mode:"thorough",deadlineAt:Date.now()+60000});
       window.faceapi=realFaceapi; tinyDetectorReady=realTiny;
-      return {faces:res.faces.length,scores:res.scores,partial:res.partial,tinyCalls,ms,
-        norm:res.normBoxes.length};
+      return {faces:res.faces.length,scores:res.scores,partial:res.partial,tinyCalls,
+        norm:res.normBoxes.length,partialCalls,partialFaces,
+        enriched:res2.faces.filter(Boolean).length,ssdCalls};
     })()`);
-    assert(out.faces===3 && out.norm===3, "primary faces kept " + JSON.stringify(out));
+    assert(out.faces===3 && out.norm===3, "primary boxes kept " + JSON.stringify(out));
     assert(out.partial===true && out.tinyCalls===0, "deadline partial, tiles skipped " + JSON.stringify(out));
+    assert(out.partialCalls>=1 && out.partialFaces===3, "onPartial reported boxes " + JSON.stringify(out));
+    assert(out.enriched===3, "enrichment descriptors " + JSON.stringify(out));
+    assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
+    return JSON.stringify(out).slice(0,260);
+  });
+
+  await test("partial faces rescued when later pass hangs (seeded)", async () => {
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const out = await chrome.evaluate(`(async () => {
+      setPeople(["Kid","Tot"]); refreshChildren();
+      const desc=Array.from({length:128},(_,i)=>Math.sin(i)*0.08);
+      const refs=loadRefs(); refs.Kid=[{d:desc,thumb:"",src:"enrolled"}]; refs.Tot=[]; saveRefs(refs);
+      state.faceEnabled=true; state.autoTag=true; state.enrolBusy=false; state.faceBusy=false;
+      const svg="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/></svg>');
+      const h1="8".padStart(64,"0");
+      window.__arkpileSharedPreviews=new Map([[h1,svg]]);
+      window.__arkpileFaceTimeoutMs={preview:600,original:600,item:1500,load:2000,fetch:500};
+      const realDetect=detectFacesIn, realLoad=loadFaceLib;
+      loadFaceLib=async()=>window.faceapi||{};
+      /* primary finds a face, then a later pass hangs forever */
+      detectFacesIn=(source,cb,opts)=>{
+        if(opts&&opts.onPartial)opts.onPartial({faces:[null],
+          normBoxes:[{x:0.2,y:0.2,w:0.2,h:0.25}],scores:[0.9],qualities:[null],partial:true});
+        return new Promise(()=>{});
+      };
+      state.items=[{id:"p1",hash:h1,name:"partial.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+        date:new Date("2026-12-24T03:07:00Z"),people:[],autoPeople:[],peopleSource:"",
+        faceChecked:false,faceResults:[],burstId:"",fav:false,del:false,keeper:0,notes:"",url:svg}];
+      state.queueIds=["p1"]; state.idx=0; state.faceCache.clear();
+      const t0=Date.now();
+      await analyseBatch(true);
+      const ms=Date.now()-t0;
+      const status=document.querySelector("#face-status")?.innerText||"";
+      const boxes=(state.items[0].faceResults||[]).length;
+      detectFacesIn=realDetect; loadFaceLib=realLoad;
+      delete window.__arkpileFaceTimeoutMs;
+      return {ms,status,boxes,faceBusy:state.faceBusy,
+        failed:!!state.items[0].faceCheckFailed};
+    })()`);
+    assert(out.boxes===1 && !out.failed, "partial face kept, not failed " + JSON.stringify(out));
+    assert(!/timed out/.test(out.status), "no timeout reported " + JSON.stringify(out));
     assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
     return JSON.stringify(out).slice(0,260);
   });

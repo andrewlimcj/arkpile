@@ -7891,37 +7891,64 @@ async function detectFacesInCanvas(canvas,opts){
         box:{x:b.x,y:b.y,w:b.width,h:b.height}};})
       .filter(f=>plausibleFaceBox(f.box,W,H)&&descriptorPlausible(f.desc)));
   }
-  /* Fast primary pass first (storage36): SSD + landmarks + descriptors in
-     ONE pass. The old flow collected bare boxes from SSD+tiny+4 tiles and
-     then re-detected every candidate in its own crop — on 16449 (3 clear
-     faces, SSD 0.73-0.94) that took ~30s, blew the 12s preview budget, and
-     the timeout discarded faces already found: "couldn't find any faces".
-     Now validated primary faces are kept immediately; tiny/tiles only hunt
-     for EXTRA faces the primary missed, only those extras pay the crop
-     re-check, and a deadline returns partial results instead of nothing. */
+  /* Fast primary pass first (storage37): SSD ONLY, no landmarks or
+     descriptors, on a canvas shrunk to <=640px. Storage36 ran SSD +
+     landmarks + descriptors in one pass, then tiny + 4 tiles + crop
+     refines; on Andrew's Pixel the whole preview-detect blew the 28s
+     bounded race (diag 30 Dec 01:39 SGT, both items) and the timeout
+     discarded faces already found. Now: boxes are kept and reported via
+     onPartial immediately (analyseBatch rescues them even if a later
+     pass hangs), each face is enriched with landmarks+descriptor from
+     its crop only while the deadline allows, and tiny/tiles hunt extras
+     only when the primary found nobody (tiles) or time is plentiful
+     (tiny full-frame). A face that never gets enriched still shows as
+     an unknown box to tap — never "couldn't find any faces". */
   const primary=[];
   checkpoint();
   if(onStage)onStage(mode==="video"?"Checking this video frame…":"Finding faces — scanning the whole photo…");
+  let primaryThrew=false;
   try{
-    const results=await faceapi.detectAllFaces(canvas,
-      new faceapi.SsdMobilenetv1Options({minConfidence:mode==="video"?0.24:0.28}))
-      .withFaceLandmarks().withFaceDescriptors();
-    for(const r of results||[]){
-      const b=r.detection.box;
-      const box={x:b.x,y:b.y,w:b.width,h:b.height};
-      if(!plausibleFaceBox(box,W,H))continue;
-      const desc=Array.from(r.descriptor||[]);
-      const quality=landmarkQuality(r.landmarks,box);
-      const score=r.detection.score;
-      if(descriptorPlausible(desc)&&
-         !(quality!=null&&quality<0.28&&score<0.88)&&
-         !(score<0.45&&quality!=null&&quality<0.4))
-        primary.push({desc,box,score,quality,source:"ssd"});
-      else if(score>=0.78)
-        primary.push({desc:null,box,score,quality:null,source:"ssd"});
+    const pScale=Math.min(1,640/Math.max(W,H));
+    let pCanvas=canvas;
+    if(pScale<1){
+      pCanvas=document.createElement("canvas");
+      pCanvas.width=Math.max(1,Math.round(W*pScale));
+      pCanvas.height=Math.max(1,Math.round(H*pScale));
+      pCanvas.getContext("2d").drawImage(canvas,0,0,pCanvas.width,pCanvas.height);
     }
-  }catch(e){/* tainted/unreadable canvas: tiny passes below also fail
-    soft, result is simply no faces — never a snag toast */}
+    const results=await faceapi.detectAllFaces(pCanvas,
+      new faceapi.SsdMobilenetv1Options({minConfidence:mode==="video"?0.3:0.35}));
+    for(const r of results||[]){
+      const b=r.box||(r.detection&&r.detection.box);
+      if(!b)continue;
+      const box={x:b.x/pScale,y:b.y/pScale,w:b.width/pScale,h:b.height/pScale};
+      if(!plausibleFaceBox(box,W,H))continue;
+      primary.push({desc:null,box,score:r.score!=null?r.score:(r.detection?r.detection.score:0),
+        quality:null,source:"ssd"});
+    }
+  }catch(e){primaryThrew=true;/* tainted/unreadable canvas: tiny passes
+    would throw the same way and burn the budget — fail fast so the
+    caller can retry on the original instead of timing out */ }
+  if(primary.length&&opts&&opts.onPartial){
+    try{opts.onPartial(finish(primary));}catch(e){}
+  }
+  /* Enrich primary faces one by one while time remains. */
+  for(const f of primary){checkpoint();
+    if(pastDeadline()){if(opts)opts._partial=true;break;}
+    const refined=await refineFaceCandidate(canvas,f.box);
+    if(refined&&(refined.desc||refined.score>=f.score)){
+      f.desc=refined.desc||null;f.box=refined.box;
+      f.score=Math.max(f.score,refined.score);f.quality=refined.quality;
+    }else if(f.score<0.45){
+      /* weak box the crop re-check could not confirm: drop it rather
+         than show a likely false positive */
+      f._drop=true;
+    }
+  }
+  for(let i=primary.length-1;i>=0;i--)if(primary[i]._drop)primary.splice(i,1);
+  if(primary.length&&opts&&opts.onPartial){
+    try{opts.onPartial(finish(primary));}catch(e){}
+  }
   const candidates=[];
   const collect=(results,source,offX,offY)=>{
     (results||[]).forEach(r=>{
@@ -7931,12 +7958,18 @@ async function detectFacesInCanvas(canvas,opts){
         box:{x:b.x+(offX||0),y:b.y+(offY||0),w:b.width,h:b.height}});
     });
   };
-  if(tinyDetectorReady&&!pastDeadline()){
+  /* Extras hunt is the expensive part (tiny full + 4 tiles + refines).
+     Only pay it when the primary found nobody, or when less than half
+     the deadline budget has been used (tiny full-frame only, no tiles). */
+  const budgetLeft=deadlineAt?deadlineAt-Date.now():Infinity;
+  const huntExtras=!primaryThrew&&tinyDetectorReady&&!pastDeadline()&&
+    (primary.length===0||budgetLeft>8000);
+  if(huntExtras){
     try{
       collect(await faceapi.detectAllFaces(canvas,
         new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:mode==="video"?0.28:0.3})),"tiny");
     }catch(e){/* SSD results still stand */}
-    if(mode!=="video"&&!pastDeadline()){
+    if(mode!=="video"&&primary.length===0&&!pastDeadline()){
       if(onStage)onStage("Finding faces — zooming into sections so nobody is missed…");
       const tw=0.62,th=0.62;
       for(const ty of [0,1-th])for(const tx of [0,1-tw]){checkpoint();
@@ -7986,9 +8019,10 @@ async function detectFacesInCanvas(canvas,opts){
 async function detectFacesIn(source,onStage,opts){
   /* 1440px keeps small faces recognisable; the detectors shrink internally,
      and the zoomed-section pass works from this canvas. */
-  const canvas=await imageToCanvas(source,1440,opts||{});
+  const canvas=await imageToCanvas(source,1024,opts||{});
   return detectFacesInCanvas(canvas,{mode:"thorough",onStage,
-    shouldStop:opts&&opts.shouldStop,deadlineAt:opts&&opts.deadlineAt});
+    shouldStop:opts&&opts.shouldStop,deadlineAt:opts&&opts.deadlineAt,
+    onPartial:opts&&opts.onPartial});
 }
 /* Descriptor for a specific box (missed-face drawing, Library corrections
    where no descriptor was stored): crop around the box and re-detect. */
@@ -8973,11 +9007,31 @@ async function analyseBatch(manual){
             }
             if(!source)throw new Error("no preview or original available");
             const shouldStop=()=>state.faceCancelRequested;
-            let foundFaces=await boundedFaceWork(
-              detectFacesIn(source,stageCb,{shouldStop,fetchTimeoutMs:budget.fetch,
-                decodeTimeoutMs:budget.preview,
-                deadlineAt:itemStartedAt+budget.preview}),
-              budget.preview+Math.min(8000,Math.max(500,budget.preview*0.4)),"preview-detect");
+            /* Partial rescue (storage37): primary boxes are reported as
+               soon as SSD finds them; if a later pass hangs and the
+               bounded race times out, those faces are used instead of
+               discarding everything as "couldn't find any faces". */
+            let partialFound=null;
+            const onPartial=res=>{
+              if(res&&res.faces&&res.faces.length&&
+                 (!partialFound||res.faces.length>=partialFound.faces.length))
+                partialFound=res;
+            };
+            let foundFaces;
+            try{
+              foundFaces=await boundedFaceWork(
+                detectFacesIn(source,stageCb,{shouldStop,fetchTimeoutMs:budget.fetch,
+                  decodeTimeoutMs:budget.preview,onPartial,
+                  deadlineAt:itemStartedAt+budget.preview}),
+                budget.preview+Math.min(8000,Math.max(500,budget.preview*0.4)),"preview-detect");
+            }catch(e){
+              if(e&&e.code==="timeout"&&partialFound&&partialFound.faces.length){
+                foundFaces=partialFound;foundFaces.partial=true;
+                if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-partial",
+                  "item="+item.name+" faces="+partialFound.faces.length+
+                  " rescued-after-timeout ms="+(Date.now()-itemStartedAt));
+              }else throw e;
+            }
             /* Preview found nobody: retry on the original at full
                resolution before accepting “no faces” — small faces and
                a bad preview read both hide there. Bounded by whatever is
@@ -9012,7 +9066,8 @@ async function analyseBatch(manual){
             if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-item",
               "item="+item.name+" faces="+foundFaces.faces.length+
               " scores="+(foundFaces.scores||[]).map(x=>Math.round(x*100)/100).join(",")+
-              " partial="+!!foundFaces.partial+" ms="+(Date.now()-itemStartedAt));
+              " partial="+!!foundFaces.partial+" ms="+(Date.now()-itemStartedAt)+
+              " backend="+((window.faceapi&&faceapi.tf&&faceapi.tf.getBackend)?faceapi.tf.getBackend():"?"));
           }catch(e){
             const code=(e&&e.code)||"";
             if(code==="timeout"){timeouts++;
