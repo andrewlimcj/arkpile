@@ -352,15 +352,22 @@ ul.tight{margin:8px 0;padding-left:20px} ul.tight li{margin:4px 0}
 .face-box.unknown{border-color:rgba(255,255,255,.85);border-style:dashed;z-index:3}
 .face-box.not-family{border-color:rgba(255,255,255,.5);border-style:dotted;opacity:.75}
 .face-box.selected{box-shadow:0 0 0 3px var(--gold),0 0 0 5px rgba(0,0,0,.5);z-index:4}
-/* one-tap "not a face" on unknown/too-close boxes: a shirt, toy or piece of
-   furniture boxed as a face can be dismissed without opening the picker */
-.face-box-remove{position:absolute;z-index:6;width:34px;height:34px;min-height:34px;padding:0;
-  border-radius:50%;border:2px solid #fff;background:rgba(40,40,38,.92);color:#fff;
-  font-size:15px;font-weight:800;line-height:1;display:grid;place-items:center;
-  box-shadow:var(--sh2);transform:translate(-50%,-50%);animation:ui-pop var(--d-sheet) var(--ease-out) both}
+/* "Not a face": primary path is tap face -> picker button. The on-photo
+   cross is a small secondary shortcut parked OUTSIDE the box's top-right
+   corner so it never covers the face; invisible padding keeps a 44px tap
+   target. Uncertain boxes render padded (see faceBoxesHTML) so a tiny
+   detected face is still easy to see and tap. */
+.face-box-remove{position:absolute;z-index:6;width:22px;height:22px;min-height:22px;padding:0;
+  border-radius:50%;border:1.5px solid #fff;background:rgba(40,40,38,.92);color:#fff;
+  font-size:12px;font-weight:800;line-height:1;display:grid;place-items:center;
+  box-shadow:var(--sh2);transform:translate(30%,-70%)}
+.face-box-remove::after{content:"";position:absolute;inset:-11px;border-radius:50%}
+.face-box-remove.flip-x{transform:translate(-130%,-70%)}
+.face-box-remove.flip-y{transform:translate(30%,30%)}
+.face-box-remove.flip-x.flip-y{transform:translate(-130%,30%)}
 .face-box-remove:hover,.face-box-remove:focus-visible{background:var(--red)}
 .btn.not-a-face{width:100%;min-height:54px;margin-top:10px;border:2px solid var(--red);
-  color:var(--red);background:var(--surface);font-size:17px;font-weight:800}
+  color:var(--red);background:var(--red-soft);font-size:17px;font-weight:800}
 .btn.not-a-face:hover{background:var(--red-soft);border-color:var(--red)}
 .dismiss-unknown-row{margin-top:10px}
 .dismiss-unknown-row .btn{border-color:var(--red);color:var(--red)}
@@ -547,7 +554,7 @@ select{min-height:48px}
 .keeper button{width:46px;height:46px}
 .thumb{width:64px;height:64px}
 .boxes-toggle{min-height:44px}
-.face-box-remove::after{content:"";position:absolute;inset:-8px;border-radius:50%}
+.face-box-remove::after{content:"";position:absolute;inset:-11px;border-radius:50%} /* 22px visual, 44px tap */
 .dismiss-unknown-row .btn,.face-picker-panel .picker-people .btn,
 .missed-panel .picker-people .btn{min-height:48px}
 .ref-box .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -702,7 +709,7 @@ details summary,.details-body{padding-inline:16px}
 .count-changed{animation:ui-pop var(--d-sheet) var(--ease-out)}
 .face-box{animation:ui-rise var(--d-screen) var(--ease-out) both}
 .face-tag-label{animation:ui-fade var(--d-screen) var(--ease-out) both}
-.face-box-remove{animation:ui-pop var(--d-screen) var(--ease-out) both}
+.face-box-remove{animation:ui-fade var(--d-screen) var(--ease-out) both} /* fade only: pop transform would cancel corner offset */
 .viewer-card{animation:ui-fade var(--d-screen) var(--ease-out) both}
 .list-crossfade{animation:ui-fade var(--d-screen) var(--ease-out) both}
 .tile-media{background-image:linear-gradient(100deg,var(--surface2) 42%,
@@ -1417,10 +1424,13 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .face-tag-label.unknown{background:#ffd98a;color:#3a2c14}
 .face-tag-label.not-family{background:rgba(40,40,38,.9);color:#fff}
 .face-tag-label.manual::after{content:" ✓"}
-.face-box-remove{position:absolute;z-index:6;width:34px;height:34px;min-height:34px;padding:0;
-  border-radius:50%;border:2px solid #fff;background:rgba(40,40,38,.92);color:#fff;font-size:15px;
+.face-box-remove{position:absolute;z-index:6;width:22px;height:22px;min-height:22px;padding:0;
+  border-radius:50%;border:1.5px solid #fff;background:rgba(40,40,38,.92);color:#fff;font-size:12px;
   font-weight:800;line-height:1;display:grid;place-items:center;box-shadow:var(--sh2);
-  transform:translate(-50%,-50%);animation:ui-fade var(--d-sheet) var(--ease-out) both}
+  transform:translate(30%,-70%);animation:ui-fade var(--d-sheet) var(--ease-out) both}
+.face-box-remove.flip-x{transform:translate(-130%,-70%)}
+.face-box-remove.flip-y{transform:translate(30%,30%)}
+.face-box-remove.flip-x.flip-y{transform:translate(-130%,30%)}
 .draw-overlay{position:absolute;inset:0;z-index:6;cursor:crosshair;touch-action:none;background:rgba(10,10,8,.18)}
 .missed-box{position:absolute;border:2px dashed #ffd98a;border-radius:12px;background:rgba(255,217,138,.14);
   box-shadow:var(--sh1);pointer-events:none}
@@ -2402,7 +2412,10 @@ img.skel-fade{transition:opacity var(--d-screen) ease,transform .35s ease}
 @keyframes faceFade{from{opacity:0}}
 .fp-face,.fp-face:active,.fp-face.chosen{transform:translate(-50%,-50%)}
 .face-box,.face-box:active,.face-box.selected{transform:none}
-.face-box-remove,.face-box-remove:active{transform:translate(-50%,-50%)}
+.face-box-remove,.face-box-remove:active{transform:translate(30%,-70%)}
+.face-box-remove.flip-x,.face-box-remove.flip-x:active{transform:translate(-130%,-70%)}
+.face-box-remove.flip-y,.face-box-remove.flip-y:active{transform:translate(30%,30%)}
+.face-box-remove.flip-x.flip-y,.face-box-remove.flip-x.flip-y:active{transform:translate(-130%,30%)}
 /* enrolment picker: green border fade, ring pulse, badge pop */
 .fp-face{transition:border-color var(--d-micro) ease,background-color .18s ease,box-shadow .18s ease}
 .fp-face .fp-num{transition:background-color var(--d-micro) ease}
@@ -2764,7 +2777,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 .viewer-extra .face-picker-panel{bottom:calc(96px + env(safe-area-inset-bottom,0px))}
 .face-picker-panel .picker-people{grid-template-columns:repeat(3,1fr);gap:8px}
 .face-picker-panel .picker-people .btn{min-height:46px;justify-content:center;text-align:center;padding:9px 6px;font-size:14px}
-.face-picker-panel .btn.not-a-face{min-height:46px;font-size:14px}
+.face-picker-panel .btn.not-a-face{min-height:54px;font-size:15px}
 #panel-tag.face-picking .tag-question,#panel-tag.face-picking .who-grid,
 #panel-tag.face-picking .tag-actions,#panel-tag.face-picking .tag-nav,
 #panel-tag.face-picking .tag-secondary,#panel-tag.face-picking .nobody-cta{display:none}
@@ -3740,14 +3753,16 @@ function faceBoxesHTML(x,selectedIdx,dataAttr){
   placed.length=0;
   /* X remove buttons are obstacles too — labels must stagger clear of them */
   faces.forEach(f=>{if(f.label==="too-close"||f.label==="unmatched")
-    placed.push({x:f.box.x+f.box.w-0.052,y:f.box.y-0.042,w:0.104,h:0.084});});
+    placed.push({x:f.box.x+f.box.w+0.004,y:f.box.y-0.05,w:0.075,h:0.075});});
   const finalPos=new Array(faces.length);
   order.forEach(i=>{
     /* rerun the same greedy choice in priority order */
     const f=faces[i],b=f.box,label=faceLabelText(f);
     const w=Math.min(0.52,Math.max(0.13,label.length*0.023+0.045)),h=0.062,cx=b.x+b.w/2;
     const clampX=v=>Math.max(0.004,Math.min(0.996-w,v));
-    const aboveY=b.y-h-0.008,belowY=b.y+b.h+0.008,candidates=[];
+    const unc=f.label==="too-close"||f.label==="unmatched";
+    const padY=unc?Math.max(0.032,b.h*0.35):0;
+    const aboveY=b.y-padY-h-0.008,belowY=b.y+b.h+padY+0.008,candidates=[];
     if(b.y>0.34)candidates.push({x:clampX(cx-w/2),y:aboveY});
     candidates.push({x:clampX(cx-w/2),y:belowY});
     if(b.y<=0.34)candidates.push({x:clampX(cx-w/2),y:belowY+h+0.012});
@@ -3772,17 +3787,22 @@ function faceBoxesHTML(x,selectedIdx,dataAttr){
   return faces.map((f,i)=>{
     const b=f.box,label=faceLabelText(f),lp=finalPos[i]||labelPos[i];
     const uncertain=f.label==="too-close"||f.label==="unmatched";
+    /* pad uncertain boxes visually (stored geometry untouched, learning
+       still reads the real box) so small faces are visible/tappable */
+    const px=uncertain?Math.max(0.032,b.w*0.35):0,py=uncertain?Math.max(0.032,b.h*0.35):0;
+    const vb={x:Math.max(0,b.x-px),y:Math.max(0,b.y-py),
+      w:Math.min(1,b.x+b.w+px)-Math.max(0,b.x-px),h:Math.min(1,b.y+b.h+py)-Math.max(0,b.y-py)};
     return '<button type="button" class="face-box '+faceBoxClass(f)+
       (i===selectedIdx?" selected":"")+(b.w<0.13?" small-face":"")+'" '+dataAttr+'="'+i+'" '+
-      'style="left:'+(b.x*100)+'%;top:'+(b.y*100)+'%;width:'+(b.w*100)+'%;height:'+(b.h*100)+
+      'style="left:'+(vb.x*100)+'%;top:'+(vb.y*100)+'%;width:'+(vb.w*100)+'%;height:'+(vb.h*100)+
       '%;animation-delay:'+Math.min(i,6)*45+'ms" ' +
       'aria-label="Face '+(i+1)+': '+esc(label)+(f.manual?", set by you":"")+
-      '. Tap to change who this is'+(uncertain?", or tap the cross on the box if it is not a face":"")+'."></button>'+
+      '. Tap to change who this is'+(uncertain?", or choose Not a face if it is not a face":"")+'."></button>'+
       '<span class="face-tag-label '+faceBoxClass(f)+(f.manual?" manual":"")+'" aria-hidden="true" '+
       'style="left:'+(lp.x*100)+'%;top:'+(lp.y*100)+'%">'+esc(label)+'</span>'+
       (uncertain
-        ?'<button type="button" class="face-box-remove" '+dataAttr+'-remove="'+i+'" '+
-          'style="left:'+((b.x+b.w)*100)+'%;top:'+(b.y*100)+'%" '+
+        ?'<button type="button" class="face-box-remove'+(vb.x+vb.w>0.93?" flip-x":"")+(vb.y<0.07?" flip-y":"")+'" '+dataAttr+'-remove="'+i+'" '+
+          'style="left:'+((vb.x+vb.w)*100)+'%;top:'+(vb.y*100)+'%" '+
           'aria-label="Not a face — remove this '+esc(label)+' box" '+
           'title="Not a face — remove box">✕</button>'
         :"");
@@ -6656,7 +6676,7 @@ function renderTag(direction){
   }else if(autoPeople.length&&uncertainCount&&!item.faceChecked){
     panel='<div class="autotag-panel">'+
       '<p class="small"><b>⚠ '+uncertainCount+' face'+(uncertainCount===1?"":"s")+' to check</b> '+
-      '<span class="muted">— '+(uncertainCount===1?"tap who it is below and that names the face":"tap a dashed box to name it")+', or ✕ if not a face.</span></p>'+
+      '<span class="muted">— '+(uncertainCount===1?"tap who it is below and that names the face":"tap a dashed box to name it")+', or tap the box and choose Not a face.</span></p>'+
       dismissAllUnknownHTML(item,"data-dismiss-all-unknown")+'</div>';
   }else if(suggestionDiffers){
     panel='<div class="suggestion"><p><b>Probably '+esc(suggested.join(" + "))+'?</b></p>'+
@@ -6664,7 +6684,7 @@ function renderTag(direction){
       '<div class="row" style="margin-top:10px"><button class="btn small-btn primary" id="btn-confirm-suggestion">Yes — tag '+esc(suggested.join(" + "))+'</button>'+
       '<button class="btn small-btn" id="btn-dismiss-suggestion">Not quite</button></div></div>';
   }else if(uncertainCount&&!item.faceChecked){
-    panel='<div class="suggestion"><p class="small"><b>⚠ Face to check</b> <span class="muted">— tap who it is below and that names the face, or ✕ if not a face.</span></p>'+
+    panel='<div class="suggestion"><p class="small"><b>⚠ Face to check</b> <span class="muted">— tap who it is below and that names the face, or tap the box and choose Not a face.</span></p>'+
       dismissAllUnknownHTML(item,"data-dismiss-all-unknown")+'</div>';
   }else if(item.faceCheckFailed){
     panel=item.isVideo
@@ -11669,11 +11689,11 @@ function renderViewer(direction){
     (isVideo?keyframeStage:"")+
     (autoPeople.length
       ?(uncertainCount&&!row.faceChecked
-          ?'<div class="autotag-panel"><p class="small"><b>⚠ '+uncertainCount+' face'+(uncertainCount===1?"":"s")+' to check</b> <span class="muted">— tap the dashed box, or ✕ if not a face.</span></p>'+
+          ?'<div class="autotag-panel"><p class="small"><b>⚠ '+uncertainCount+' face'+(uncertainCount===1?"":"s")+' to check</b> <span class="muted">— tap the dashed box to name it, or choose Not a face.</span></p>'+
             dismissAllUnknownHTML(viewerBulkSource(row,batch),"data-viewer-dismiss-all-unknown")+'</div>'
           :"")
       :uncertainCount&&!row.faceChecked
-        ?'<div class="suggestion"><p class="small"><b>⚠ Face to check</b> <span class="muted">— tap the dashed box, or ✕ if not a face.</span></p>'+
+        ?'<div class="suggestion"><p class="small"><b>⚠ Face to check</b> <span class="muted">— tap the dashed box to name it, or choose Not a face.</span></p>'+
           dismissAllUnknownHTML(viewerBulkSource(row,batch),"data-viewer-dismiss-all-unknown")+'</div>'
         :"")+
     (state.viewerFaceIdx>=0&&viewerFaceList[state.viewerFaceIdx]
@@ -14142,7 +14162,7 @@ function afterTag(){
         "<small>Tap a box or chip to correct.</small>";
     }else{
       q.innerHTML=(uncertain||(needsPeople(item)&&!isNoPeople(item))?"Who’s in this one?":"Looks right?")+
-        (uncertain?"<small>"+(uncertain===1?"Tap who’s in it below — that names the face.":"Tap a dashed box to name it.")+" ✕ if not a face.</small>":"");
+        (uncertain?"<small>"+(uncertain===1?"Tap who’s in it below — that names the face.":"Tap a dashed box to name it.")+" Tap the box and choose Not a face if it isn't one.</small>":"");
     }
   }
   decorateWhoButtons(document);

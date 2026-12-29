@@ -1688,7 +1688,14 @@ async function main() {
         const labels=[...document.querySelectorAll('#preview .face-tag-label')].map(e=>e.getBoundingClientRect());
         const xs=[...document.querySelectorAll('#preview .face-box-remove')].map(e=>e.getBoundingClientRect());
         const overlap=(a,b)=>a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom;
-        return {title:panel.innerText.slice(0,80),pos:getComputedStyle(panel).position,
+        const box0=document.querySelector('#preview [data-face-box="0"]').getBoundingClientRect();
+        const stage=document.querySelector('#preview .photo-stage').getBoundingClientRect();
+        const x0=xs[0]; const ix=Math.max(0,Math.min(box0.right,x0.right)-Math.max(box0.left,x0.left));
+        const iy=Math.max(0,Math.min(box0.bottom,x0.bottom)-Math.max(box0.top,x0.top));
+        const naf=panel.querySelector('[data-face-choice="not-a-face"]')?.getBoundingClientRect();
+        return {xSize:Math.round(x0.width),xOverlap:Math.round(ix*iy),xArea:Math.round(x0.width*x0.height),
+          paddedW:+(box0.width/stage.width).toFixed(3),nafH:naf?Math.round(naf.height):0,
+          title:panel.innerText.slice(0,80),pos:getComputedStyle(panel).position,
           top:Math.round(r.top),bottom:Math.round(r.bottom),vh:innerHeight,scrollY:window.scrollY,
           whoDisplay:getComputedStyle(document.querySelector('#who-grid')).display,
           labelXOverlap:labels.some(l=>xs.some(x=>overlap(l,x))),
@@ -1699,6 +1706,9 @@ async function main() {
       assert(out.whoDisplay==="none","duplicate chips visible "+JSON.stringify(out));
       assert(Math.abs(out.scrollY-before)<40,"scroll jumped "+before+"->"+out.scrollY);
       assert(!out.labelXOverlap&&!out.labelOverlap,"labels overlap "+JSON.stringify(out));
+      assert(out.xSize<=24&&out.xOverlap<out.xArea*0.35,"X still covers face "+JSON.stringify(out));
+      assert(out.paddedW>0.16,"uncertain box not padded bigger "+JSON.stringify(out));
+      assert(out.nafH>=54,"picker Not a face not primary "+JSON.stringify(out));
       const learn = await chrome.evaluate(`(async () => {
         const panel=document.querySelector('#face-picker-panel');
         const t0=Date.now(); const v=await readFaceForLearning(panel,"Tot",()=>new Promise(()=>{}),300);
