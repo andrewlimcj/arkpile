@@ -5686,7 +5686,7 @@ function itemDisplaySrc(item){
      floating boxes — Andrew storage27). Local blob/file URLs stay
      first: they never expire and are full resolution. */
   if(preview&&/^https?:/.test(item.url||""))return preview;
-  return item.url||preview||null;
+  return item.url||preview||(state._stageOriginals&&state._stageOriginals.get(item.hash))||null;
 }
 /* Stage image failure recovery (Tag + Viewer): a presigned preview
    or original can expire (1h) or point at a missing object, leaving
@@ -5742,6 +5742,61 @@ function bindStageImageFallback(root,item,retryRender){
     });
   });
 }
+/* No preview AND no original URL on this device (delta boot, local
+   preview LRU-evicted — Andrew 16419 storage28): the photo exists in
+   the shared pile, so fetch it — refreshed presigned preview first,
+   then a fresh presigned original — instead of a dead placeholder.
+   One attempt per hash per 30s; Retry clears the throttle. */
+const stageFetchState=new Map();
+function stageFetchFailed(hash){
+  const st=stageFetchState.get(hash);
+  return !!(st&&st.failedAt&&Date.now()-st.failedAt<30000);
+}
+function ensureStagePhoto(item,rerender){
+  if(!item||!item.hash||item.isVideo)return;
+  if(previewFor(item.hash)||(state._stageOriginals&&state._stageOriginals.get(item.hash)))return;
+  if(!window.__arkpileRefreshPreview&&!window.__arkpileOriginalUrl)return;
+  const st=stageFetchState.get(item.hash);
+  if(st&&(st.busy||stageFetchFailed(item.hash)))return;
+  stageFetchState.set(item.hash,{busy:true});
+  (async()=>{
+    let url=null;
+    try{if(window.__arkpileRefreshPreview)url=await window.__arkpileRefreshPreview(item.hash);}catch(e){}
+    if(!url&&!item.isHeic&&window.__arkpileOriginalUrl){
+      try{url=await window.__arkpileOriginalUrl(item.hash,true);}catch(e){}
+      if(url){
+        if(!state._stageOriginals)state._stageOriginals=new Map();
+        state._stageOriginals.set(item.hash,url);
+      }
+    }
+    stageFetchState.set(item.hash,url?{}:{failedAt:Date.now()});
+    try{if(window.__arkpileBeacon)window.__arkpileBeacon("stage-fetch",
+      "name="+(item.name||"")+" ok="+!!url);}catch(e){}
+    if(rerender)rerender();
+  })();
+}
+function stagePlaceholderHTML(item){
+  const canFetch=!!(window.__arkpileRefreshPreview||window.__arkpileOriginalUrl);
+  if(canFetch&&!stageFetchFailed(item.hash))
+    return '<div class="no-preview" aria-busy="true" role="status" aria-label="Loading photo">'+
+      skelDotsHTML+'<p style="margin-top:10px"><b>Loading photo…</b></p>'+
+      '<p class="small" style="opacity:.85;margin-top:6px">'+esc(item.name)+'</p></div>';
+  return '<div class="no-preview"><div class="big" aria-hidden="true">🖼️</div>'+
+    '<p style="margin-top:10px"><b>'+esc(item.name)+'</b></p>'+
+    '<p class="small" style="opacity:.85;margin-top:6px">'+
+    (canFetch?"Couldn't load this photo — tagging below still works."
+             :"No preview stored — tag below, or re-add to see it.")+'</p>'+
+    (canFetch?'<p style="margin-top:12px"><button type="button" class="btn primary" data-stage-fetch-retry="'+
+      esc(item.hash)+'">Retry photo</button></p>':"")+'</div>';
+}
+document.addEventListener("click",e=>{
+  const btn=e.target&&e.target.closest?e.target.closest("[data-stage-fetch-retry]"):null;
+  if(!btn)return;
+  stageFetchState.delete(btn.dataset.stageFetchRetry);
+  if(typeof renderTag==="function"&&typeof currentItem==="function"&&currentItem()&&
+     currentItem().hash===btn.dataset.stageFetchRetry)renderTag();
+  else if(typeof renderViewer==="function"&&state.viewerIdx>=0)renderViewer();
+});
 function heicPlaceholderHTML(item,sub){
   if(previewPending(item.hash))
     return '<div class="no-preview" aria-busy="true" role="status" aria-label="Decoding HEIC">'+
@@ -6537,9 +6592,8 @@ function renderTag(direction){
       },{once:true});
     }
   }else if(!stageSrc){
-    prev.innerHTML='<div class="no-preview"><div class="big" aria-hidden="true">🖼️</div>'+
-      '<p style="margin-top:10px"><b>'+esc(item.name)+'</b></p>'+
-      '<p class="small" style="opacity:.85;margin-top:6px">No preview stored — tag below, or re-add to see it.</p></div>';
+    prev.innerHTML=stagePlaceholderHTML(item);
+    ensureStagePhoto(item,()=>{if(currentItem()===item)renderTag();});
   }else if(item.isHeic&&!previewFor(item.hash)){
     prev.innerHTML=heicPlaceholderHTML(item,"No preview yet — tagging and export still work.");
     /* some browsers (Safari) can render HEIC — try, swap in (with boxes) if it loads */
@@ -11549,7 +11603,8 @@ function renderViewer(direction){
   const frame=batch&&batch.isVideo&&batch.videoFrames?batch.videoFrames[batch.selectedFrameIdx||0]:null;
   const imgSrc=frame?frame.thumb
     :(batch&&batch.isVideo?(batch.keyframeThumb||preview)
-    :(preview||(batch&&!batch.isHeic?batch.url:null)));
+    :(preview||(state._stageOriginals&&state._stageOriginals.get(row.hash))||
+      (batch&&!batch.isHeic?batch.url:null)));
   const autoPeople=autoPeopleOf(row);
   const uncertainCount=batch&&batch.isVideo&&batch.videoFrames
     ?(batch.videoUncertainCount||0)
@@ -11609,9 +11664,7 @@ function renderViewer(direction){
             ?'<div class="no-preview" aria-busy="true">'+skelDotsHTML+
              '<p style="margin-top:10px"><b>Decoding HEIC…</b></p></div>'
             :'<span class="skel-block skel-fill" aria-hidden="true"></span>')
-        :'<div class="no-preview"><div class="big" aria-hidden="true">🖼️</div>'+
-          '<p style="margin-top:10px"><b>No preview stored yet</b></p>'+
-          '<p class="small" style="opacity:.85;margin-top:6px">'+esc(placeholderReason(row))+'</p></div>')+
+        :stagePlaceholderHTML({hash:row.hash,name:row.name,isHeic:isHeicRow(row)}))+
     '</div>'+
     (isVideo?keyframeStage:"")+
     (autoPeople.length
@@ -11734,6 +11787,9 @@ function renderViewer(direction){
   bindVideoFullscreen(card);
   bindStageImageFallback(card.querySelector("#viewer-media"),
     {hash:row.hash,name:row.name,isVideo:isVideo},()=>renderViewer());
+  if(!isVideo&&!imgSrc)ensureStagePhoto(
+    {hash:row.hash,name:row.name,isHeic:isHeicRow(row)},
+    ()=>{if(viewerRow()&&viewerRow().hash===row.hash)renderViewer();});
   syncEnlargedVideoState();
   if(direction&&!reducedMotion()&&!(playableSrc&&isEmbeddedVideoHost())){
     const media=$("#viewer-media");

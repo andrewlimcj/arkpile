@@ -628,6 +628,7 @@
       : "/api/items/page?limit=500";
   }
   let previewUrlsAt = 0;
+  const previewMissingAt = new Map();
   /* Force-refresh one hash's presigned preview (stage img error:
      expired 1h link or missing object). Returns fresh URL or null
      when the server has no preview for it. */
@@ -651,11 +652,20 @@
        refreshed — black Tag stage after the app sat open. When stale,
        refresh every expiring http preview (blob/data locals never
        expire); otherwise resolve only hashes with no URL at all. */
+    /* Every catalog hash needs a shared URL, even one currently
+       showing a local blob preview: state.previews is LRU-capped
+       (60), so that blob can be evicted mid-session, and without a
+       shared fallback the stage dead-ends at "No preview stored"
+       (Andrew 16419 storage28: resolved=97 of catalog=98). Hashes
+       the server has no preview for are retried at most every
+       10 min (backfill uploads one meanwhile). */
     const want = [...state.catalog.keys()].filter(h => {
       const cur = state.previews.get(h);
       const shared = window.__arkpileSharedPreviews.get(h);
-      if (stale) return /^https?:/.test(cur || "") || /^https?:/.test(shared || "");
-      return !cur && !shared;
+      if (stale) return /^https?:/.test(cur || "") || /^https?:/.test(shared || "") || !shared;
+      if (shared) return false;
+      const missAt = previewMissingAt.get(h);
+      return !missAt || Date.now() - missAt > 10 * 60e3;
     });
     if (!want.length) { previewUrlsAt = Date.now();
       if (first) beacon("tag-preview", "resolved=0 missing=0 catalog=" + state.catalog.size, true); return; }
@@ -667,6 +677,7 @@
         window.__arkpileSharedPreviews.set(h, url); resolved++;
         if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(h, url);
       }
+      for (const h of out.missing || []) previewMissingAt.set(h, Date.now());
       missing += (out.missing || []).length;
     }
     previewUrlsAt = Date.now();
