@@ -2732,6 +2732,19 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 #viewer .viewer-bottom{padding-bottom:118px}
 #viewer .viewer-extra{padding-bottom:118px}
 @media(min-width:1024px){#viewer .action-row{width:min(640px,calc(100vw - 32px))}}
+
+/* Ready pile list (storage15): thumbnails on Promote screen */
+.ready-pile-card{margin:14px 16px 0;padding:16px;border-radius:20px;background:var(--card,#fffdf6);border:1px solid var(--line,#e3d5b8)}
+.ready-pile-card h3{margin:0;font-size:17px}
+.ready-pile-card .ready-sub{margin:4px 0 0}
+.ready-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+.ready-tile{display:flex;flex-direction:column;gap:6px;padding:0;border:0;background:transparent;color:var(--ink);text-align:left;cursor:pointer;min-width:0;font:inherit}
+.ready-tile .ready-thumb{position:relative;display:block;width:100%;aspect-ratio:1;border-radius:14px;overflow:hidden;background:var(--surface2,#efe3c8)}
+.ready-tile img{width:100%;height:100%;object-fit:cover;display:block}
+.ready-tile .ready-ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:24px}
+.ready-tile .ready-name{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ready-tile .ready-meta{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-4px}
+.ready-more{width:100%;margin-top:12px;min-height:44px}
 /* Viewer Unpromote (storage14): full-width quiet button under people */
 #viewer .viewer-unpromote{display:block;width:100%;margin:14px 0 2px;padding:13px 16px;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:14px;font-weight:700;cursor:pointer}
 #viewer .viewer-unpromote.armed{border-color:var(--terra);color:var(--terra);background:var(--terra-soft)}
@@ -3092,6 +3105,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
       </div>
       <div class="note-card" style="margin-top:14px"><span class="ic" aria-hidden="true">✓</span><span>Copies filed <b>Year / Month</b> + CSV list. Rejects and duplicates left out. Originals stay put.</span></div>
       <div id="shared-promote"></div>
+      <div id="ready-pile"></div>
       <div id="export-remembered"></div>
       <div class="summary-grid" id="export-summary"></div>
       <div id="export-stats" class="stats"></div>
@@ -11710,8 +11724,33 @@ function exportPathsFor(sel){
   });
   return paths;
 }
+
+function renderReadyPile(c){
+  const host=$("#ready-pile");if(!host)return;
+  const ready=(c.ready||[]).slice().sort((a,b)=>(b.date-a.date)||String(a.name).localeCompare(String(b.name)));
+  if(!ready.length){host.innerHTML='<div class="ready-pile-card"><h3>Ready pile · 0</h3><p class="small muted ready-sub">Nothing reviewed &amp; settled yet — finish checks in Sort, then Promote.</p></div>';return;}
+  const shown=Math.min(state.readyShown||60,ready.length);
+  host.innerHTML='<div class="ready-pile-card"><h3>Ready pile · '+ready.length+'</h3>'+
+    '<p class="small muted ready-sub">Reviewed &amp; settled — tap to view. Promote moves these to the archive.</p>'+
+    '<div class="ready-grid">'+ready.slice(0,shown).map(it=>{
+      const src=it.keyframeThumb||it.url||previewFor(it.hash);
+      const people=peopleOf(it).join(", ");
+      const d=it.date instanceof Date?it.date:new Date(it.date);const when=isNaN(d)?"":d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"";
+      return '<button class="ready-tile" data-ready-open="'+esc(it.hash)+'" aria-label="View '+esc(it.name||"photo")+'">'+
+        '<span class="ready-thumb">'+(src?'<img src="'+src+'" alt="" loading="lazy">':'<span class="ready-ph" aria-hidden="true">'+(it.isVideo?"▶":"🖼️")+'</span>')+'</span>'+
+        '<span class="ready-name">'+esc(it.name||"photo")+'</span>'+
+        '<span class="ready-meta">'+esc([when,people].filter(Boolean).join(" · "))+'</span></button>';
+    }).join("")+'</div>'+
+    (ready.length>shown?'<button class="btn ready-more" id="ready-more">Show more ('+(ready.length-shown)+' more)</button>':"")+
+    '</div>';
+  host.querySelectorAll("[data-ready-open]").forEach(b=>b.addEventListener("click",()=>{
+    openViewer(ready.map(x=>x.hash),b.dataset.readyOpen,b);
+  }));
+  const more=$("#ready-more");
+  if(more)more.addEventListener("click",()=>{state.readyShown=(state.readyShown||60)+60;renderReadyPile(pileCounts());});
+}
 function renderExport(){
-  const c=pileCounts();const sel=exportSelection();
+  const c=pileCounts();const sel=exportSelection();renderReadyPile(c);
   const stats=[[sel.length,"copies to export"],[c.ready.length,"ready to promote (reviewed)"],
     [c.autoreview.length,"auto-tags NOT reviewed (excluded)"],[c.promoted.length,"promoted ✓"],
     [c.needs.length,"need people / check"],[c.del.length,"delete-marked (left out)"],

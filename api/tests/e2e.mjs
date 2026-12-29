@@ -1492,6 +1492,47 @@ async function main() {
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "viewer Unpromote confirm -> Sort, Library 2->1 tiles, archiveKey kept, screenshot storage-unpromote.png";
     });
+
+    await test("ready pile list on Promote screen (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-15",Tot:"2026-02-02"}; refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear(); state.items=[];
+        for(let i=0;i<4;i++){const h=String(2200+i).padStart(64,"0");const hue=(i*90)%360;
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/></svg>'));
+          state.catalog.set(h,{hash:h,name:"ready"+i+".jpg",size:200000,type:"image/jpeg",
+            date:"2026-12-2"+i+"T00:00:00Z",people:["Kid"],autoPeople:i===3?["Kid"]:[],peopleSource:i===3?"auto":"manual",
+            autoReviewed:i!==3,faceBoxes:[],notes:"",status:"staging"});}
+        try{catalogPut=()=>{};}catch(e){}
+        gotoStep("export");
+      })()`);
+      await new Promise(r=>setTimeout(r,800));
+      const info = await chrome.evaluate(`(() => { const card=document.querySelector('.ready-pile-card');
+        const tiles=[...document.querySelectorAll('.ready-tile')];
+        const r=card?card.getBoundingClientRect():null;
+        return {heading:card?card.querySelector('h3').textContent:"",tiles:tiles.length,
+          imgs:tiles.filter(t=>{const im=t.querySelector('img');return im&&im.naturalWidth>0;}).length,
+          names:tiles.map(t=>t.querySelector('.ready-name').textContent),
+          left:r?Math.round(r.left):-1,right:r?Math.round(r.right):-1}; })()`);
+      assert(/Ready pile · 3/.test(info.heading) && info.tiles===3 && info.imgs===3 &&
+        !info.names.includes("ready3.jpg") && info.left===16 && info.right===374,
+        "ready pile "+JSON.stringify(info));
+      await chrome.evaluate(`document.querySelector('.ready-pile-card').scrollIntoView({block:"start"})`);
+      await new Promise(r=>setTimeout(r,500)); await shot("storage-ready-pile.png");
+      await chrome.evaluate(`document.querySelector('.ready-tile').click()`);
+      await new Promise(r=>setTimeout(r,700));
+      const viewer = await chrome.evaluate(`({hidden:document.querySelector('#viewer').classList.contains('hidden'),
+        title:document.querySelector('#viewer')?.innerText.slice(0,120)||""})`);
+      assert(!viewer.hidden, "ready tile tap viewer "+JSON.stringify(viewer));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "Ready pile · 3 tiles imgs loaded, unreviewed excluded, tap opens viewer, screenshot storage-ready-pile.png";
+    });
   } catch (e) {
     record("browser suite launch", false, e.message);
   } finally {
