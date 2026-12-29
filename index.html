@@ -1312,6 +1312,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .preview .video-wrap,.preview video{width:100%;height:100%;display:block}
 .preview video{object-fit:contain;background:#171310}
 .preview .no-preview{color:#eee;text-align:center;padding:44px 22px;max-width:420px;margin:0 auto}
+.stage-img-failed .face-box,.stage-img-failed .face-tag-label,.stage-img-failed .stage-cap,.stage-img-failed .auto-badge{display:none!important}
 .preview .no-preview .big{font-size:40px}
 .stage-cap{position:absolute;left:0;right:0;bottom:0;padding:30px 16px 12px;
   background:linear-gradient(transparent,rgba(38,28,18,.72));color:#fff;z-index:4;pointer-events:none}
@@ -5679,7 +5680,67 @@ function pushUndo(item,extra){
 function itemDisplaySrc(item){
   const preview=previewFor(item.hash);
   if(item.isHeic)return preview||null;
+  /* item.url for a shared item is a presigned original (1h expiry):
+     prefer the preview, which the sync layer refreshes, over a link
+     that silently expires while the app sits open (black Tag stage,
+     floating boxes — Andrew storage27). Local blob/file URLs stay
+     first: they never expire and are full resolution. */
+  if(preview&&/^https?:/.test(item.url||""))return preview;
   return item.url||preview||null;
+}
+/* Stage image failure recovery (Tag + Viewer): a presigned preview
+   or original can expire (1h) or point at a missing object, leaving
+   a black stage with face boxes floating over nothing and no way
+   back. On error: hide img+boxes, refresh the presigned preview,
+   then fall back to a fresh presigned original, then an honest
+   placeholder with Retry. Steps are capped so a permanently missing
+   object cannot loop. */
+function bindStageImageFallback(root,item,retryRender){
+  if(!root||!item||item.isVideo)return;
+  const img=root.querySelector(".photo-stage > img");
+  if(!img||img.dataset.fallbackBound)return;
+  img.dataset.fallbackBound="1";
+  img.addEventListener("load",()=>{
+    img.style.visibility="";
+    root.classList.remove("stage-img-failed");
+  });
+  img.addEventListener("error",async()=>{
+    if(img.dataset.fallbackBusy)return;
+    img.dataset.fallbackBusy="1";
+    img.style.visibility="hidden";
+    root.classList.add("stage-img-failed");
+    const failedSrc=img.getAttribute("src")||"";
+    let step=+(img.dataset.fallbackStep||0);
+    try{if(window.__arkpileBeacon)window.__arkpileBeacon("stage-img-error",
+      "name="+(item.name||"")+" step="+step+" http="+/^https?:/.test(failedSrc));}catch(e){}
+    let next=null;
+    try{
+      if(step===0&&window.__arkpileRefreshPreview){
+        step=1;next=await window.__arkpileRefreshPreview(item.hash);
+      }
+      if((!next||next===failedSrc)&&step<=1&&window.__arkpileOriginalUrl){
+        step=2;next=await window.__arkpileOriginalUrl(item.hash,true);
+      }
+    }catch(e){next=null;}
+    img.dataset.fallbackStep=String(step);
+    img.dataset.fallbackBusy="";
+    if(next&&next!==failedSrc&&img.isConnected){
+      img.src=next;return;
+    }
+    if(!img.isConnected)return;
+    root.innerHTML='<div class="no-preview" role="status">'+
+      '<div class="big" aria-hidden="true">🖼️</div>'+
+      '<p style="margin-top:10px"><b>Preview couldn\'t load</b></p>'+
+      '<p class="small" style="opacity:.85;margin-top:6px">'+esc(item.name)+
+      ' — its link may have expired. Tagging below still works.</p>'+
+      '<p style="margin-top:12px"><button type="button" class="btn primary" data-stage-retry>Retry preview</button></p></div>';
+    const btn=root.querySelector("[data-stage-retry]");
+    if(btn)btn.addEventListener("click",async()=>{
+      btn.disabled=true;btn.textContent="Retrying…";
+      try{if(window.__arkpileRefreshPreview)await window.__arkpileRefreshPreview(item.hash);}catch(e){}
+      if(retryRender)retryRender();
+    });
+  });
 }
 function heicPlaceholderHTML(item,sub){
   if(previewPending(item.hash))
@@ -6492,6 +6553,7 @@ function renderTag(direction){
     prev.innerHTML=stageHTML;
   }
   bindTagFaceBoxes(item);
+  bindStageImageFallback(prev,item,()=>{if(currentItem()===item)renderTag();});
   bindVideoFullscreen(prev);
   syncEnlargedVideoState();
 
@@ -11670,6 +11732,8 @@ function renderViewer(direction){
     if(wrap)setEnlargedVideo(wrap,true);
   }
   bindVideoFullscreen(card);
+  bindStageImageFallback(card.querySelector("#viewer-media"),
+    {hash:row.hash,name:row.name,isVideo:isVideo},()=>renderViewer());
   syncEnlargedVideoState();
   if(direction&&!reducedMotion()&&!(playableSrc&&isEmbeddedVideoHost())){
     const media=$("#viewer-media");

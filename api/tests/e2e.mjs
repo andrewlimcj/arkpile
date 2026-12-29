@@ -1977,6 +1977,60 @@ async function main() {
       return "chip named sole face in "+out.chipMs+"ms, learned in background, multi-uncertain unchanged, screenshot storage-single-face-chip.png";
     });
 
+    await test("tag stage broken preview: refresh presigned, then original, then placeholder retry (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      const out = await chrome.evaluate(`(async () => {
+        setPeople(["Kid","Tot"]); refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        state.previews.clear();
+        const h="9".padStart(64,"0");
+        const svg="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/><circle cx="200" cy="190" r="70" fill="#f2c9a0"/></svg>');
+        const broken="data:image/jpeg;base64,notajpeg";
+        /* expired presigned preview + presigned original in item.url:
+           display must prefer preview, error must refresh it */
+        window.__arkpileSharedPreviews.set(h,broken);
+        let refreshCalls=0, originalCalls=0;
+        window.__arkpileRefreshPreview=async()=>{refreshCalls++;return svg;};
+        window.__arkpileOriginalUrl=async()=>{originalCalls++;return broken;};
+        const item={id:"bp1",hash:h,name:"16406.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+          date:new Date("2026-12-24T02:59:49Z"),people:["Kid"],autoPeople:["Kid"],peopleSource:"auto",
+          faceChecked:false,burstId:"",fav:false,del:false,keeper:0,notes:"",
+          faceResults:[{desc:null,box:{x:.38,y:.30,w:.24,h:.20},label:"Kid",between:[],manual:false,score:.8}],
+          url:"https://example.invalid/expired-original.jpg"};
+        state.items=[item]; state.queueIds=["bp1"]; state.idx=0; state.queueLabel="Faces";
+        state.selectedFaceIdx=-1; renderWhoGrid(); gotoStep("tag");
+        const srcBefore=document.querySelector("#preview .photo-stage > img")?.getAttribute("src")||"";
+        await new Promise(r=>setTimeout(r,1200));
+        const img=document.querySelector("#preview .photo-stage > img");
+        const recovered={src:img?.getAttribute("src")||"",natural:img?.naturalWidth||0,
+          boxes:document.querySelectorAll("#preview .face-box").length,
+          failedClass:document.querySelector("#preview").classList.contains("stage-img-failed")};
+        /* permanently missing: refresh null + original broken -> placeholder + Retry, no floating boxes */
+        window.__arkpileRefreshPreview=async()=>{refreshCalls++;return null;};
+        window.__arkpileSharedPreviews.set(h,broken); state.previews.delete(h);
+        renderTag();
+        await new Promise(r=>setTimeout(r,1500));
+        const ph={text:document.querySelector("#preview")?.innerText||"",
+          retry:!!document.querySelector("#preview [data-stage-retry]"),
+          boxes:document.querySelectorAll("#preview .face-box").length};
+        return {srcBefore,recovered,ph,refreshCalls,originalCalls};
+      })()`);
+      await shot("tag-broken-preview-placeholder.png");
+      assert(out.srcBefore.startsWith("data:image/jpeg"),"stage did not prefer preview over presigned original "+JSON.stringify(out).slice(0,300));
+      assert(out.recovered.src.startsWith("data:image/svg")&&out.recovered.natural>0&&out.recovered.boxes>=1&&!out.recovered.failedClass,
+        "refresh recovery failed "+JSON.stringify(out).slice(0,300));
+      assert(out.ph.retry&&out.ph.boxes===0&&/couldn.t load/.test(out.ph.text),
+        "placeholder retry missing "+JSON.stringify(out).slice(0,300));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404|example\.invalid/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "expired preview refreshed (naturalWidth "+out.recovered.natural+"), missing object -> placeholder+Retry no boxes, screenshot tag-broken-preview-placeholder.png";
+    });
+
     await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);

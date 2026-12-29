@@ -367,8 +367,10 @@
      Promote, else staging) with attachment disposition. */
   /* Fresh presigned original for face learning fallback: delta boot
      does not repopulate original URLs for unchanged rows. */
-  window.__arkpileOriginalUrl = async hash => {
-    const cached = window.__arkpileSharedOriginals &&
+  window.__arkpileOriginalUrl = async (hash, force) => {
+    /* Cached presigned originals expire after 1h; force bypasses the
+       cache (stage-image fallback after an expired link failed). */
+    const cached = !force && window.__arkpileSharedOriginals &&
       window.__arkpileSharedOriginals.get(hash);
     if (cached) return cached;
     const out = await api("/api/items/" + hash + "/download");
@@ -415,6 +417,7 @@
           hidden: !!document.hidden, vis: document.visibilityState || "" }) }).catch(() => {});
     } catch (e) {}
   }
+  window.__arkpileBeacon = beacon;
   let winErrN = 0;
   window.addEventListener("error", e => {
     if (winErrN++ > 4) return;
@@ -625,12 +628,37 @@
       : "/api/items/page?limit=500";
   }
   let previewUrlsAt = 0;
+  /* Force-refresh one hash's presigned preview (stage img error:
+     expired 1h link or missing object). Returns fresh URL or null
+     when the server has no preview for it. */
+  window.__arkpileRefreshPreview = async hash => {
+    if (!hash) return null;
+    const out = await api("/api/previews/urls", { method: "POST",
+      body: JSON.stringify({ hashes: [hash] }) });
+    const url = out.urls && out.urls[hash];
+    if (!url) return null;
+    if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
+    window.__arkpileSharedPreviews.set(hash, url);
+    if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(hash, url);
+    else state.previews.set(hash, url);
+    return url;
+  };
   async function resolveMissingPreviews(first) {
     if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
     const stale = Date.now() - previewUrlsAt > 50 * 60e3;
-    const want = [...state.catalog.keys()].filter(h =>
-      !state.previews.get(h) && (stale || !window.__arkpileSharedPreviews.get(h)));
-    if (!want.length) { if (first) beacon("tag-preview", "resolved=0 missing=0 catalog=" + state.catalog.size, true); return; }
+    /* Presigned preview URLs expire after 1h. The old filter required
+       NO local preview, so a hash holding an expired URL was never
+       refreshed — black Tag stage after the app sat open. When stale,
+       refresh every expiring http preview (blob/data locals never
+       expire); otherwise resolve only hashes with no URL at all. */
+    const want = [...state.catalog.keys()].filter(h => {
+      const cur = state.previews.get(h);
+      const shared = window.__arkpileSharedPreviews.get(h);
+      if (stale) return /^https?:/.test(cur || "") || /^https?:/.test(shared || "");
+      return !cur && !shared;
+    });
+    if (!want.length) { previewUrlsAt = Date.now();
+      if (first) beacon("tag-preview", "resolved=0 missing=0 catalog=" + state.catalog.size, true); return; }
     let resolved = 0, missing = 0;
     for (let i = 0; i < want.length; i += 500) {
       const out = await api("/api/previews/urls", { method: "POST",
