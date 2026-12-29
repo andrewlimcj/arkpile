@@ -2246,7 +2246,7 @@ async function main() {
     const out = await chrome.evaluate(`(async () => {
       setPeople(["Kid","Tot"]); refreshChildren();
       const desc=Array.from({length:128},(_,i)=>Math.sin(i)*0.08);
-      const refs=loadRefs(); refs.Kid=[{desc,thumb:"",src:"enrolled"}]; refs.Tot=[]; saveRefs(refs);
+      const refs=loadRefs(); refs.Kid=[{d:desc,thumb:"",src:"enrolled"}]; refs.Tot=[]; saveRefs(refs);
       state.faceEnabled=true; state.autoTag=true; state.enrolBusy=false; state.faceBusy=false;
       const h="5".padStart(64,"0");
       const svg="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/></svg>');
