@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-29-storage19";
+const APP_VERSION = "2026-12-29-storage20";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -638,12 +638,16 @@ async function rescueReject(env, user, row) {
   return { hash: row.hash, ok: true, staging_key: dst };
 }
 
-/* Delete all Rejects: hard delete, staging-only. Only delete-marked
-   rows with NO archive copy are eligible; keys are deleted only under
+/* Delete all Rejects: hard delete, staging-only keys. Only
+   delete-marked rows are eligible; keys are deleted only under
    staging/, rejects/ and previews/ (IAM grants DeleteObject there and
-   deliberately NOT on archive/). A tombstone row makes every other
-   device purge its local catalog copy on next sync, so the
-   pile converges instead of resurrecting from a stale catalog. */
+   deliberately NOT on archive/). A promoted/unpromoted reject has no
+   staging original left — its catalog row + preview are deleted and
+   the Glacier archive original is KEPT untouched (event log records
+   the archive key), so Delete all still empties the pile without
+   ever deleting archive bytes. A tombstone row makes every other
+   device purge its local catalog copy on next sync, so the pile
+   converges instead of resurrecting from a stale catalog. */
 async function s3ListKeys(env, prefix) {
   const r = await s3SignedFetch(env, "GET", "", {
     "list-type": "2", prefix, "max-keys": "1000" });
@@ -654,11 +658,9 @@ async function s3ListKeys(env, prefix) {
 }
 async function hardDeleteReject(env, user, row) {
   let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
-  if (row.archive_key || row.status === "archived" || row.status === "unpromoted")
-    return { hash: row.hash, ok: false, reasons: ["promoted — archive is never deleted"] };
   if (!row.delete_marked && !e.del)
     return { hash: row.hash, ok: false, reasons: ["not delete-marked"] };
-  if (row.status && !["staging", "rejected"].includes(row.status))
+  if (row.status && !["staging", "rejected", "archived", "unpromoted"].includes(row.status))
     return { hash: row.hash, ok: false, reasons: ["status " + row.status] };
   const keys = new Set();
   for (const k of [row.staging_key, row.reject_key, row.preview_key,
@@ -682,8 +684,10 @@ async function hardDeleteReject(env, user, row) {
     env.DB.prepare("INSERT INTO deleted_items (hash,deleted_at,deleted_by) VALUES (?,?,?) ON CONFLICT(hash) DO UPDATE SET deleted_at=excluded.deleted_at,deleted_by=excluded.deleted_by")
       .bind(row.hash, now, user.name),
   ]);
-  await event(env, row.hash, user.name, "hard_deleted", { keys: deletedKeys });
-  return { hash: row.hash, ok: true, deleted_keys: deletedKeys };
+  await event(env, row.hash, user.name, "hard_deleted",
+    { keys: deletedKeys, archive_key_kept: row.archive_key || "" });
+  return { hash: row.hash, ok: true, deleted_keys: deletedKeys,
+    archive_kept: !!row.archive_key };
 }
 
 /* ---------- app serving ---------- */

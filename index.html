@@ -5344,7 +5344,7 @@ function renderCollection(kind,keepScroll){
   const title=kind==="favourites"?"★ Favourites":"🗑️ Delete-marked";
   const note=kind==="favourites"
     ?"Incl. burst keepers (same star)."
-    :"Delete-marked only. Delete all permanently removes staging originals + previews; promoted archive items are never touched.";
+    :"Delete-marked only. Delete all permanently removes staging originals + previews and the catalog entry; a promoted item's Glacier archive original is kept, never deleted.";
   box.innerHTML='<div class="row between"><h3>'+title+' · '+items.length+'</h3>'+
     '<span class="row">'+(state.undoStack.length?'<button class="btn small-btn" id="collection-undo">↩ Undo</button>':"")+
     '<button class="btn small-btn ghost" id="collection-close">Close</button></span></div>'+

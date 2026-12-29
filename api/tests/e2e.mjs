@@ -585,16 +585,17 @@ async function main() {
     assert(!list2.body.rejects.some(r => r.hash === h6), "rescued still in rejects");
     return "moved, expires ~90d, rescued to staging";
   });
-  await test("delete all rejects: hard delete staging/rejects/preview, archive refused, tombstone", async () => {
+  await test("delete all rejects: hard delete staging/rejects/preview, archive kept, tombstone", async () => {
     // Seeded e2e items only — hashes are explicit, real family items
     // (e.g. Ready pile) can never be swept up by this test.
     const h7 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "7del")]));
     const h8 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "8del")]));
     const h9 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "9keep")]));
-    testHashes.push(h7, h8, h9);
+    const h10 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "10arch")]));
+    testHashes.push(h7, h8, h9, h10);
     testKeys.push(`staging/${h7}/e2e-del.jpg`, `previews/${h7}.jpg`,
       `staging/${h8}/e2e-del2.jpg`, `rejects/${h8}/e2e-del2.jpg`,
-      `staging/${h9}/e2e-keep.jpg`);
+      `staging/${h9}/e2e-keep.jpg`, `staging/${h10}/e2e-arch.jpg`);
     await seedItem(h7, "e2e-del.jpg", { people: ["E2EPerson"], peopleSource: "manual", del: true });
     await seedItem(h8, "e2e-del2.jpg", { people: ["E2EPerson"], peopleSource: "manual", del: true });
     await seedItem(h9, "e2e-keep.jpg", { people: ["E2EPerson"], peopleSource: "manual", del: false });
@@ -604,24 +605,38 @@ async function main() {
       headers: { "Content-Type": "image/jpeg" } })).ok, "preview PUT");
     await api(`/api/items/${h7}/preview`, { method: "POST",
       body: JSON.stringify({ preview_key: `previews/${h7}.jpg` }) });
-    // h8 sits in rejects/ (90-day pile); h1 is promoted/archive — mark
-    // it delete-marked to prove the archive guard refuses it anyway.
+    // h8 sits in rejects/ (90-day pile); h10 gets promoted to Glacier
+    // then delete-marked (the unpromoted/promoted reject mismatch):
+    // catalog+preview delete, archive original must be kept.
     const mv = await api("/api/rejects/move", { method: "POST",
       body: JSON.stringify({ hashes: [h8] }) });
     assert(mv.body.moved === 1, "move h8 " + JSON.stringify(mv.body).slice(0, 200));
-    await api(`/api/items/${h1}`, { method: "PUT", body: JSON.stringify({
-      entry: entryFor(h1, "e2e-photo.jpg", { date: "2026-12-20T00:00:00Z",
+    await seedItem(h10, "e2e-arch.jpg", { people: ["E2EPerson"], peopleSource: "manual",
+      autoReviewed: true, del: false });
+    const pr10 = await api("/api/promote", { method: "POST",
+      body: JSON.stringify({ hashes: [h10] }) });
+    assert(pr10.body.promoted === 1, "promote h10 " + JSON.stringify(pr10.body).slice(0, 200));
+    const archKey10 = pr10.body.results[0].archive_key; testKeys.push(archKey10);
+    const un10 = await api(`/api/items/${h10}/unpromote`, { method: "POST", body: "{}" });
+    assert(un10.body.ok, "unpromote h10 " + JSON.stringify(un10.body).slice(0, 200));
+    await api(`/api/items/${h10}`, { method: "PUT", body: JSON.stringify({
+      entry: entryFor(h10, "e2e-arch.jpg", { date: "2026-12-20T00:00:00Z",
         people: ["E2EPerson"], peopleSource: "manual", autoReviewed: true, del: true }) }) });
     const badConfirm = await api("/api/rejects/delete-all", { method: "POST",
       body: JSON.stringify({ hashes: [h7], confirm: 99 }) });
     assert(badConfirm.status === 400, "confirm mismatch accepted " + badConfirm.status);
     const out = await api("/api/rejects/delete-all", { method: "POST",
-      body: JSON.stringify({ hashes: [h7, h8, h9, h1], confirm: 4 }) });
-    assert(out.body.deleted === 2 && out.body.skipped === 2,
+      body: JSON.stringify({ hashes: [h7, h8, h9, h10], confirm: 4 }) });
+    assert(out.body.deleted === 3 && out.body.skipped === 1,
       "delete-all counts " + JSON.stringify(out.body).slice(0, 300));
     const reasons = Object.fromEntries(out.body.results.map(r => [r.hash, (r.reasons || []).join(" ")]));
     assert(/not delete-marked/.test(reasons[h9]), "h9 reason " + reasons[h9]);
-    assert(/archive is never deleted/.test(reasons[h1]), "h1 reason " + reasons[h1]);
+    const r10 = out.body.results.find(r => r.hash === h10);
+    assert(r10.ok && r10.archive_kept, "h10 archive_kept " + JSON.stringify(r10));
+    const gArch = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method: "GET", key: archKey10 }) });
+    const archBytes = Buffer.from(await (await fetch(gArch.body.url)).arrayBuffer());
+    assert(archBytes.equals(media.jpg), "archive original deleted/changed");
     for (const key of [`staging/${h7}/e2e-del.jpg`, `previews/${h7}.jpg`, `rejects/${h8}/e2e-del2.jpg`]) {
       const g = await api("/api/presign", { method: "POST",
         body: JSON.stringify({ method: "GET", key }) });
@@ -629,16 +644,12 @@ async function main() {
       assert(r.status === 404, key + " still in S3: " + r.status);
     }
     const b = await api("/api/bootstrap");
-    assert(!b.body.items.some(i => i.hash === h7 || i.hash === h8), "deleted rows in bootstrap");
+    assert(!b.body.items.some(i => [h7, h8, h10].includes(i.hash)), "deleted rows in bootstrap");
     assert(b.body.items.some(i => i.hash === h9) && b.body.items.some(i => i.hash === h1),
       "kept items missing");
-    assert((b.body.deleted_hashes || []).includes(h7) &&
-      (b.body.deleted_hashes || []).includes(h8), "tombstones missing for convergence");
-    // Restore h1 unmarked for later manifest test.
-    await api(`/api/items/${h1}`, { method: "PUT", body: JSON.stringify({
-      entry: entryFor(h1, "e2e-photo.jpg", { date: "2026-12-20T00:00:00Z",
-        people: ["E2EPerson"], peopleSource: "manual", autoReviewed: true, del: false }) }) });
-    return "h7 staging+preview & h8 rejects hard-deleted (404), h9 unmarked + h1 archive refused, tombstones converge";
+    assert([h7, h8, h10].every(h => (b.body.deleted_hashes || []).includes(h)),
+      "tombstones missing for convergence");
+    return "h7 staging+preview & h8 rejects hard-deleted (404), h10 unpromoted catalog deleted archive bytes kept, h9 unmarked refused, tombstones converge";
   });
   await test("manifest JSON+CSV in bucket", async () => {
     const out = await api("/api/manifest", { method: "POST", body: "{}" });

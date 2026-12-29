@@ -1785,8 +1785,12 @@
     const out = await api("/api/rejects/delete-all", { method: "POST",
       body: JSON.stringify({ hashes: list, confirm: list.length }) });
     applyDeletedHashes(out.deleted_hashes || []);
+    const kept = (out.results || []).filter(r => r.ok && r.archive_kept).length;
+    const skipWhy = [...new Set((out.results || []).filter(r => !r.ok)
+      .flatMap(r => r.reasons || []))].join(", ");
     banner("Deleted " + out.deleted + " reject" + (out.deleted === 1 ? "" : "s") +
-      " permanently" + (out.skipped ? " · " + out.skipped + " skipped (promoted/not marked)" : ""), 6000);
+      " permanently" + (kept ? " · " + kept + " archive original kept in Glacier" : "") +
+      (out.skipped ? " · " + out.skipped + " skipped (" + skipWhy + ")" : ""), 6000);
     await pull(false).catch(() => {});
     renderSharedPromote();
     try { renderLibrary(true); renderPiles(); } catch (e) {}
