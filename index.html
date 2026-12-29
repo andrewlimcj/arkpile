@@ -9031,7 +9031,7 @@ function renderLibrary(force){
     sortBanner.innerHTML=sortingN
       ?'<button type="button" class="still-sorting-btn" id="btn-still-sorting">Still sorting ('+sortingN+') — in Sort, not Library yet →</button>':"";
     const sb=$("#btn-still-sorting");
-    if(sb)sb.addEventListener("click",()=>{showScreen("sort");gotoStep("piles");});
+    if(sb)sb.addEventListener("click",()=>{try{showScreen("sort");}catch(e){const n=document.querySelector('[data-nav="sort"]');if(n)n.click();}try{gotoStep("piles");}catch(e){}});
   }
   const stats=[
     [rows.length,"in library","__all"],
@@ -9134,7 +9134,7 @@ function renderLibrary(force){
       '<div id="lib-more-sentinel" aria-hidden="true"></div>';
   $("#lib-list").innerHTML=html;
   bindLibTiles($("#lib-list"),filtered.map(r=>r.hash),null);
-  if(window.__arkpileHydratePreviewsFor){const _sh=shown.map(r=>r.hash);const _go=()=>window.__arkpileHydratePreviewsFor(_sh);if(window.requestIdleCallback)requestIdleCallback(_go,{timeout:2000});else setTimeout(_go,50);}
+  if(window.__arkpileHydratePreviewsFor){const _sh=shown.map(r=>r.hash);const _go=()=>window.__arkpileHydratePreviewsFor(_sh);setTimeout(_go,50);}
   const moreBtn=$("#btn-lib-more");
   if(moreBtn){
     const grow=()=>{state.libShown=(state.libShown||60)+60;renderLibrary(true);};
