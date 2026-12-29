@@ -1067,6 +1067,11 @@ async function main() {
       await new Promise(r=>setTimeout(r,500)); await shot("flow-add.png");
       const add = await chrome.evaluate(`({resume:document.querySelector('#resume-banner')?.innerText||""})`);
       assert(/Batch in progress/.test(add.resume) && /Continue/.test(add.resume), "resume banner missing "+JSON.stringify(add));
+      const cardGeo = await chrome.evaluate(`(() => { const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return{left:Math.round(b.left),right:Math.round(b.right),width:Math.round(b.width)}};
+        return {resume:r('#resume-banner'),choose:r('#add-choose .choose-card:not([hidden])'),people:r('#btn-add-enrol')}; })()`);
+      assert(Math.abs(cardGeo.people.left-cardGeo.choose.left)<=1 && Math.abs(cardGeo.people.right-cardGeo.choose.right)<=1 &&
+        Math.abs(cardGeo.people.left-cardGeo.resume.left)<=1 && Math.abs(cardGeo.people.right-cardGeo.resume.right)<=1,
+        "people card misaligned "+JSON.stringify(cardGeo));
       await chrome.evaluate(`state.lastAddSummary={added:90,already:7,skipped:3,skippedNames:["a.heic"],total:100};
         window.__arkpileFlow.showAddState("done"); window.__arkpileFlow.refreshAddSummary(true);`);
       await new Promise(r=>setTimeout(r,400));
