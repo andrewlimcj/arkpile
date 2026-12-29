@@ -7855,6 +7855,8 @@ async function detectFacesInCanvas(canvas,opts){
   const mode=(opts&&opts.mode)||"thorough";
   const onStage=(opts&&opts.onStage)||null;
   const shouldStop=(opts&&opts.shouldStop)||null;
+  const deadlineAt=(opts&&opts.deadlineAt)||0;
+  const pastDeadline=()=>deadlineAt&&Date.now()>deadlineAt;
   const checkpoint=()=>{if(shouldStop&&shouldStop()){const e=new Error("face check cancelled");e.code="cancelled";throw e;}};
   checkpoint();
   const W=canvas.width,H=canvas.height;
@@ -7867,7 +7869,7 @@ async function detectFacesInCanvas(canvas,opts){
       qualities:sorted.map(f=>(f.quality!=null?f.quality:null)),
       /* fractions of the photo, so overlays track any rendered size */
       normBoxes:sorted.map(f=>({x:f.box.x/W,y:f.box.y/H,w:f.box.w/W,h:f.box.h/H})),
-      canvas,
+      partial:!!(opts&&opts._partial),canvas,
     };
   };
   if(mode==="single"){
@@ -7889,6 +7891,37 @@ async function detectFacesInCanvas(canvas,opts){
         box:{x:b.x,y:b.y,w:b.width,h:b.height}};})
       .filter(f=>plausibleFaceBox(f.box,W,H)&&descriptorPlausible(f.desc)));
   }
+  /* Fast primary pass first (storage36): SSD + landmarks + descriptors in
+     ONE pass. The old flow collected bare boxes from SSD+tiny+4 tiles and
+     then re-detected every candidate in its own crop — on 16449 (3 clear
+     faces, SSD 0.73-0.94) that took ~30s, blew the 12s preview budget, and
+     the timeout discarded faces already found: "couldn't find any faces".
+     Now validated primary faces are kept immediately; tiny/tiles only hunt
+     for EXTRA faces the primary missed, only those extras pay the crop
+     re-check, and a deadline returns partial results instead of nothing. */
+  const primary=[];
+  checkpoint();
+  if(onStage)onStage(mode==="video"?"Checking this video frame…":"Finding faces — scanning the whole photo…");
+  try{
+    const results=await faceapi.detectAllFaces(canvas,
+      new faceapi.SsdMobilenetv1Options({minConfidence:mode==="video"?0.24:0.28}))
+      .withFaceLandmarks().withFaceDescriptors();
+    for(const r of results||[]){
+      const b=r.detection.box;
+      const box={x:b.x,y:b.y,w:b.width,h:b.height};
+      if(!plausibleFaceBox(box,W,H))continue;
+      const desc=Array.from(r.descriptor||[]);
+      const quality=landmarkQuality(r.landmarks,box);
+      const score=r.detection.score;
+      if(descriptorPlausible(desc)&&
+         !(quality!=null&&quality<0.28&&score<0.88)&&
+         !(score<0.45&&quality!=null&&quality<0.4))
+        primary.push({desc,box,score,quality,source:"ssd"});
+      else if(score>=0.78)
+        primary.push({desc:null,box,score,quality:null,source:"ssd"});
+    }
+  }catch(e){/* tainted/unreadable canvas: tiny passes below also fail
+    soft, result is simply no faces — never a snag toast */}
   const candidates=[];
   const collect=(results,source,offX,offY)=>{
     (results||[]).forEach(r=>{
@@ -7898,50 +7931,42 @@ async function detectFacesInCanvas(canvas,opts){
         box:{x:b.x+(offX||0),y:b.y+(offY||0),w:b.width,h:b.height}});
     });
   };
-  checkpoint();
-  if(onStage)onStage(mode==="video"?"Checking this video frame…":"Finding faces — scanning the whole photo…");
-  try{collect(await faceapi.detectAllFaces(canvas,
-    new faceapi.SsdMobilenetv1Options({minConfidence:mode==="video"?0.24:0.28})),"ssd");
-  }catch(e){/* tainted/unreadable canvas: tiny passes below also fail
-    soft, result is simply no faces — never a snag toast */}
-  if(tinyDetectorReady){
+  if(tinyDetectorReady&&!pastDeadline()){
     try{
       collect(await faceapi.detectAllFaces(canvas,
-        new faceapi.TinyFaceDetectorOptions({inputSize:512,scoreThreshold:mode==="video"?0.28:0.3})),"tiny");
+        new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:mode==="video"?0.28:0.3})),"tiny");
     }catch(e){/* SSD results still stand */}
-    /* Zoomed sections: small faces become big enough to see, and a large
-       foreground face fills a section the way detectors like. */
-    if(mode!=="video"&&onStage)onStage("Finding faces — zooming into sections so nobody is missed…");
-    const tw=0.62,th=0.62;
-    for(const ty of (mode==="video"?[]:[0,1-th]))for(const tx of [0,1-tw]){checkpoint();
-      const sx=Math.round(tx*W),sy=Math.round(ty*H);
-      const sw=Math.round(tw*W),sh=Math.round(th*H);
-      const tile=document.createElement("canvas");
-      tile.width=sw;tile.height=sh;
-      tile.getContext("2d").drawImage(canvas,sx,sy,sw,sh,0,0,sw,sh);
-      try{
-        collect(await faceapi.detectAllFaces(tile,
-          new faceapi.TinyFaceDetectorOptions({inputSize:512,scoreThreshold:0.34})),
-          "tiny-tile",sx,sy);
-      }catch(e){/* keep going with the other sections */}
+    if(mode!=="video"&&!pastDeadline()){
+      if(onStage)onStage("Finding faces — zooming into sections so nobody is missed…");
+      const tw=0.62,th=0.62;
+      for(const ty of [0,1-th])for(const tx of [0,1-tw]){checkpoint();
+        if(pastDeadline())break;
+        const sx=Math.round(tx*W),sy=Math.round(ty*H);
+        const sw=Math.round(tw*W),sh=Math.round(th*H);
+        const tile=document.createElement("canvas");
+        tile.width=sw;tile.height=sh;
+        tile.getContext("2d").drawImage(canvas,sx,sy,sw,sh,0,0,sw,sh);
+        try{
+          collect(await faceapi.detectAllFaces(tile,
+            new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:0.34})),
+            "tiny-tile",sx,sy);
+        }catch(e){/* keep going with the other sections */}
+      }
     }
   }
-  const merged=mergeFaceCandidates(candidates,W,H);
-  if(onStage)onStage("Finding faces — checking each face up close ("+merged.length+" spotted)…");
-  const faces=[];
-  for(const cand of merged){checkpoint();
+  const extras=mergeFaceCandidates(candidates,W,H)
+    .filter(c=>!primary.some(f=>boxIoU(f.box,c.box)>0.3||boxOverlapCoeff(f.box,c.box)>0.5))
+    .slice(0,6);
+  if(extras.length&&onStage)onStage("Finding faces — checking each extra face up close ("+extras.length+" spotted)…");
+  const faces=primary.slice();
+  for(const cand of extras){checkpoint();
+    if(pastDeadline()){if(opts)opts._partial=true;break;}
     const refined=await refineFaceCandidate(canvas,cand.box);
     if(refined){refined.source=cand.source;faces.push(refined);continue;}
-    /* A candidate the crop re-check could not validate is usually a false
-       alarm (shirt, toy, furniture) — especially from the zoomed tiles.
-       Only an overwhelmingly confident full-frame detection still gets a
-       box (unknown, tappable) rather than vanishing. */
-    const keepUnrefined=cand.source==="ssd"?cand.score>=0.78:cand.score>=0.88;
-    if(keepUnrefined)
+    if(cand.score>=0.88)
       faces.push({desc:null,box:cand.box,score:cand.score,quality:null,source:cand.source});
   }
-  /* Refined boxes can converge on the same face — dedupe once more,
-     preferring ones with a descriptor and a higher score. */
+  if(pastDeadline()&&opts)opts._partial=true;
   const deduped=[];
   faces.sort((a,b)=>((b.desc?0.25:0)+b.score)-((a.desc?0.25:0)+a.score));
   for(const f of faces){
@@ -7949,11 +7974,6 @@ async function detectFacesInCanvas(canvas,opts){
     deduped.push(f);
     if(deduped.length>=12)break;
   }
-  /* Torso/shirt boxes stacked directly under a stronger face, with weak
-     score/landmarks of their own, are dropped here rather than shown as
-     "Unknown". A real face below another (child in arms) has decent
-     landmarks and score, so it survives; anything dropped can still be
-     added with "Add a missed face". */
   const plausible=deduped.filter(f=>{
     if(!weakFaceEvidence(f))return true;
     return !deduped.some(o=>o!==f&&(o.score||0)>=(f.score||0)-0.05&&
@@ -7961,12 +7981,14 @@ async function detectFacesInCanvas(canvas,opts){
   });
   return finish(plausible);
 }
+
+
 async function detectFacesIn(source,onStage,opts){
   /* 1440px keeps small faces recognisable; the detectors shrink internally,
      and the zoomed-section pass works from this canvas. */
   const canvas=await imageToCanvas(source,1440,opts||{});
   return detectFacesInCanvas(canvas,{mode:"thorough",onStage,
-    shouldStop:opts&&opts.shouldStop});
+    shouldStop:opts&&opts.shouldStop,deadlineAt:opts&&opts.deadlineAt});
 }
 /* Descriptor for a specific box (missed-face drawing, Library corrections
    where no descriptor was stored): crop around the box and re-detect. */
@@ -8730,8 +8752,8 @@ function renderFaceGroups(){
    failed (manual rerun retries it) and the batch moves on. */
 function faceCheckBudget(){
   const o=(typeof window!=="undefined"&&window.__arkpileFaceTimeoutMs)||{};
-  return{preview:o.preview||12000,original:o.original||15000,
-    item:o.item||25000,load:o.load||25000,fetch:o.fetch||8000};
+  return{preview:o.preview||20000,original:o.original||20000,
+    item:o.item||40000,load:o.load||25000,fetch:o.fetch||8000};
 }
 function boundedFaceWork(work,ms,stage){
   let timer=null;
@@ -8953,8 +8975,9 @@ async function analyseBatch(manual){
             const shouldStop=()=>state.faceCancelRequested;
             let foundFaces=await boundedFaceWork(
               detectFacesIn(source,stageCb,{shouldStop,fetchTimeoutMs:budget.fetch,
-                decodeTimeoutMs:budget.preview}),
-              budget.preview,"preview-detect");
+                decodeTimeoutMs:budget.preview,
+                deadlineAt:itemStartedAt+budget.preview}),
+              budget.preview+Math.min(8000,Math.max(500,budget.preview*0.4)),"preview-detect");
             /* Preview found nobody: retry on the original at full
                resolution before accepting “no faces” — small faces and
                a bad preview read both hide there. Bounded by whatever is
@@ -8973,8 +8996,8 @@ async function analyseBatch(manual){
                   const retry=await boundedFaceWork(
                     detectFacesIn(original,stageCb,{shouldStop,
                       fetchTimeoutMs:Math.min(budget.fetch,left),
-                      decodeTimeoutMs:left}),
-                    Math.min(budget.original,left),"original-detect").catch(e=>{
+                      decodeTimeoutMs:left,deadlineAt:Date.now()+Math.min(budget.original,left)}),
+                    Math.min(budget.original,left)+Math.min(8000,Math.max(500,left*0.4)),"original-detect").catch(e=>{
                       if(e&&(e.code==="cancelled"))throw e;
                       if(e&&e.code==="timeout"){timeouts++;
                         if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-timeout",
@@ -8986,6 +9009,10 @@ async function analyseBatch(manual){
             }
             detected={faces:foundFaces.faces,normBoxes:foundFaces.normBoxes,
               scores:foundFaces.scores||[],qualities:foundFaces.qualities||[],failed:false};
+            if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-item",
+              "item="+item.name+" faces="+foundFaces.faces.length+
+              " scores="+(foundFaces.scores||[]).map(x=>Math.round(x*100)/100).join(",")+
+              " partial="+!!foundFaces.partial+" ms="+(Date.now()-itemStartedAt));
           }catch(e){
             const code=(e&&e.code)||"";
             if(code==="timeout"){timeouts++;

@@ -2338,6 +2338,46 @@ async function main() {
     return JSON.stringify(out).slice(0,260);
   });
 
+  await test("fast primary faces survive deadline, tiles skipped (seeded)", async () => {
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const out = await chrome.evaluate(`(async () => {
+      const canvas=document.createElement("canvas");canvas.width=602;canvas.height=800;
+      const desc=Array.from({length:128},(_,i)=>Math.sin(i)*0.08);
+      const mkFace=(x,y,score)=>({detection:{score,box:{x,y,width:80,height:100}},
+        descriptor:desc,landmarks:{positions:Array.from({length:68},(_,i)=>{
+          const box={x,y,w:80,h:100};
+          if(i>=36&&i<=41)return{x:box.x+24,y:box.y+38};
+          if(i>=42&&i<=47)return{x:box.x+56,y:box.y+38};
+          if(i===30)return{x:box.x+40,y:box.y+58};
+          if(i>=48)return{x:box.x+40,y:box.y+78};
+          return{x:box.x+40,y:box.y+50};})}});
+      const realFaceapi=window.faceapi, realTiny=tinyDetectorReady;
+      let tinyCalls=0;
+      window.faceapi={
+        SsdMobilenetv1Options:function(o){this.o=o;},
+        TinyFaceDetectorOptions:function(o){this.o=o;},
+        detectAllFaces:(c,opts)=>{
+          if(opts instanceof window.faceapi.TinyFaceDetectorOptions){tinyCalls++;return Promise.resolve([]);}
+          const r=[mkFace(90,445,0.94),mkFace(254,385,0.93),mkFace(457,497,0.73)];
+          r.withFaceLandmarks=()=>r; r.withFaceDescriptors=()=>Promise.resolve(r);
+          return r;
+        }};
+      tinyDetectorReady=true;
+      const t0=Date.now();
+      const res=await detectFacesInCanvas(canvas,{mode:"thorough",deadlineAt:Date.now()-1});
+      const ms=Date.now()-t0;
+      window.faceapi=realFaceapi; tinyDetectorReady=realTiny;
+      return {faces:res.faces.length,scores:res.scores,partial:res.partial,tinyCalls,ms,
+        norm:res.normBoxes.length};
+    })()`);
+    assert(out.faces===3 && out.norm===3, "primary faces kept " + JSON.stringify(out));
+    assert(out.partial===true && out.tinyCalls===0, "deadline partial, tiles skipped " + JSON.stringify(out));
+    assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
+    return JSON.stringify(out).slice(0,260);
+  });
+
   await test("multipart 30MB video (create/parts/complete + CORS POST)", async () => {
     const size = 30 * 1024 * 1024, partSize = 5 * 1024 * 1024;
     const buf = Buffer.alloc(size, 7);
