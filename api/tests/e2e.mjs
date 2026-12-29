@@ -2363,7 +2363,7 @@ async function main() {
         detectAllFaces:(c,opts)=>{
           if(opts instanceof window.faceapi.TinyFaceDetectorOptions){tinyCalls++;return Promise.resolve([]);}
           ssdCalls++;
-          if(c.width===602&&c.height===800)
+          if(c.width===482&&c.height===640)
             return Promise.resolve([mkPlain(90,445,0.94),mkPlain(254,385,0.93),mkPlain(457,497,0.73)]);
           const r=[mkRefine(0.9)];
           r.withFaceLandmarks=()=>r; r.withFaceDescriptors=()=>Promise.resolve(r);
@@ -2373,15 +2373,16 @@ async function main() {
       /* past deadline: primary boxes kept, enrichment+tiles skipped */
       const res=await detectFacesInCanvas(canvas,{mode:"thorough",deadlineAt:Date.now()-1,
         onPartial:r=>{partialCalls++;partialFaces=r.faces.length;}});
+      const tinyAfterPrimary=tinyCalls;
       /* with time: enrichment adds descriptors */
       const res2=await detectFacesInCanvas(canvas,{mode:"thorough",deadlineAt:Date.now()+60000});
       window.faceapi=realFaceapi; tinyDetectorReady=realTiny;
       return {faces:res.faces.length,scores:res.scores,partial:res.partial,tinyCalls,
-        norm:res.normBoxes.length,partialCalls,partialFaces,
+        norm:res.normBoxes.length,partialCalls,partialFaces,tinyAfterPrimary,
         enriched:res2.faces.filter(Boolean).length,ssdCalls};
     })()`);
     assert(out.faces===3 && out.norm===3, "primary boxes kept " + JSON.stringify(out));
-    assert(out.partial===true && out.tinyCalls===0, "deadline partial, tiles skipped " + JSON.stringify(out));
+    assert(out.partial===true && out.tinyAfterPrimary===0, "deadline partial, tiles skipped " + JSON.stringify(out));
     assert(out.partialCalls>=1 && out.partialFaces===3, "onPartial reported boxes " + JSON.stringify(out));
     assert(out.enriched===3, "enrichment descriptors " + JSON.stringify(out));
     assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));

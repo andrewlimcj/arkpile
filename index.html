@@ -8696,7 +8696,8 @@ function applyFaceResults(item,refs){
         item.peopleSource="mixed";
         item._selection=item.people.slice();
       }
-      if(!uncertain)item.faceChecked=true;
+      if(!uncertain&&(item.faceResults||[]).length)item.faceChecked=true;
+      else if(!(item.faceResults||[]).length&&!isNoPeople(item))item.faceChecked=false;
       saveItem(item);
       return{autoTagged:added.length>0,detected,uncertain,keptManual:true,newlyConfident};
     }
@@ -8707,7 +8708,8 @@ function applyFaceResults(item,refs){
     if(detected.length)item.autoReviewed=false; /* fresh auto-tags join the review pile */
     if(detected.length)item.legacyFamily=false;
     item._selection=detected.slice();
-    if(!uncertain)item.faceChecked=true;
+    if(!uncertain&&(item.faceResults||[]).length)item.faceChecked=true;
+    else if(!(item.faceResults||[]).length&&!isNoPeople(item))item.faceChecked=false;
     else if(beforePeople!==detected.join(","))item.faceChecked=false;
     saveItem(item);
     return{autoTagged:detected.length>0,detected,uncertain,newlyConfident};
