@@ -635,6 +635,25 @@
       } catch (e) { beacon("tag-preview-render-fail", friendly(e), true); }
     }
   }
+  /* Hard-deleted rejects converge: tombstone hashes from bootstrap
+     purge this device's catalog/preview/batch copies, so a delete on
+     one phone disappears on the other device's next sync instead of
+     lingering (or re-uploading) from her stale catalog. */
+  function applyDeletedHashes(hashes) {
+    const dead = (hashes || []).filter(h => state.catalog.has(h) ||
+      knownRemote.has(h) || state.items.some(x => x.hash === h));
+    if (!dead.length) return 0;
+    const deadSet = new Set(dead);
+    dead.forEach(h => { knownRemote.delete(h); pendingPush.delete(h);
+      if (window.__arkpileSharedPreviews) window.__arkpileSharedPreviews.delete(h);
+      if (window.__arkpileSharedOriginals) window.__arkpileSharedOriginals.delete(h); });
+    state.items = state.items.filter(x => !deadSet.has(x.hash));
+    if (window.ArkPilePurgeEntries)
+      window.ArkPilePurgeEntries(dead).catch(() => {});
+    else dead.forEach(h => { state.catalog.delete(h); state.previews.delete(h); });
+    beacon("purge-deleted", dead.length + " hard-deleted entries", true);
+    return dead.length;
+  }
   async function pull(first) {
     if (first) { setTask("sync", "Loading shared pile…"); await knownReady; }
     const pre = first ? bootPrefetch : null;
@@ -733,6 +752,7 @@
           if (window.ArkPilePurgeEntries && window.__arkpilePurgeHashes) window.ArkPilePurgeEntries(window.__arkpilePurgeHashes).catch(()=>{});
         }
       }
+      changed += applyDeletedHashes(data.deleted_hashes);
       try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
       saveKnown();
       if (first) { clearTask("sync"); syncSettled = true; window.__arkpileSyncSettled = true;
@@ -1686,6 +1706,8 @@
       '</div><div id="shared-promote-status" aria-live="polite" style="margin-top:8px"></div>' +
       (rejects.length
         ? '<h4 style="margin:14px 0 4px">Rejects — rescue within 90 days</h4>' +
+          '<button class="btn danger" id="btn-shared-rejects-delete-all" style="margin:6px 0">Delete all ' +
+          rejects.length + ' rejects permanently</button>' +
           rejects.map(r => {
             const days = r.expires_at
               ? Math.max(0, Math.ceil((new Date(r.expires_at) - Date.now()) / 864e5)) : 90;
@@ -1730,6 +1752,18 @@
       } catch (e) { banner("Rejects move failed — " + friendly(e), 5000); }
       renderSharedPromote();
     };
+    const delAllBtn = host.querySelector("#btn-shared-rejects-delete-all");
+    if (delAllBtn) delAllBtn.onclick = async () => {
+      if (!delAllBtn.dataset.armed) {
+        delAllBtn.dataset.armed = "1";
+        delAllBtn.textContent = "Tap again — permanently delete " + rejects.length +
+          " reject" + (rejects.length === 1 ? "" : "s") + " (archive never touched)";
+        return;
+      }
+      delAllBtn.disabled = true;
+      try { await window.__arkpileDeleteAllRejects(rejects.map(r => r.hash)); }
+      catch (e) { banner("Delete all failed — " + friendly(e), 6000); renderSharedPromote(); }
+    };
     host.querySelectorAll("[data-rescue]").forEach(b => b.onclick = async () => {
       b.disabled = true;
       try {
@@ -1741,6 +1775,23 @@
     });
   }
   window.__arkpileRenderSharedPromote = renderSharedPromote;
+  /* Delete all Rejects (shared): server hard-deletes staging/rejects/
+     preview originals for exactly the confirmed hashes; promoted/
+     archive items are refused server-side. Local copies purge here,
+     other devices converge via tombstones on next sync. */
+  window.__arkpileDeleteAllRejects = async hashes => {
+    const list = [...new Set(hashes || [])];
+    if (!list.length) return { deleted: 0, skipped: 0 };
+    const out = await api("/api/rejects/delete-all", { method: "POST",
+      body: JSON.stringify({ hashes: list, confirm: list.length }) });
+    applyDeletedHashes(out.deleted_hashes || []);
+    banner("Deleted " + out.deleted + " reject" + (out.deleted === 1 ? "" : "s") +
+      " permanently" + (out.skipped ? " · " + out.skipped + " skipped (promoted/not marked)" : ""), 6000);
+    await pull(false).catch(() => {});
+    renderSharedPromote();
+    try { renderLibrary(true); renderPiles(); } catch (e) {}
+    return out;
+  };
 
   /* ---------- face reference sync (D2) ---------- */
   async function syncRefs() {

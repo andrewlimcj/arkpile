@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-29-storage17";
+const APP_VERSION = "2026-12-29-storage18";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -380,6 +380,7 @@ async function ensureIndexes(env){
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_captured ON items(captured_at,hash)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_item_people_person ON item_people(person)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS deleted_items (hash TEXT PRIMARY KEY, deleted_at TEXT, deleted_by TEXT)"),
   ]).catch(()=>{});
   indexesReadyAt=Date.now();
 }
@@ -427,6 +428,11 @@ async function upsertItem(env, user, body, isCreate) {
   if (existing && isCreate && (existing.staging_key || existing.archive_key)) {
     await event(env, hash, user.name, "also_added", {});
     return json({ ok: true, deduped: true, item: await itemPayload(env, existing) });
+  }
+  if (isCreate && !existing) {
+    // Intentional re-add of a hard-deleted photo clears its tombstone.
+    await ensureIndexes(env);
+    await env.DB.prepare("DELETE FROM deleted_items WHERE hash=?").bind(hash).run().catch(()=>{});
   }
   let people = Array.isArray(entry.people) ? entry.people.slice(0, 8) : [];
   if (existing) {
@@ -630,6 +636,54 @@ async function rescueReject(env, user, row) {
   await s3Delete(env, row.reject_key).catch(() => {});
   await event(env, row.hash, user.name, "rescued", {});
   return { hash: row.hash, ok: true, staging_key: dst };
+}
+
+/* Delete all Rejects: hard delete, staging-only. Only delete-marked
+   rows with NO archive copy are eligible; keys are deleted only under
+   staging/, rejects/ and previews/ (IAM grants DeleteObject there and
+   deliberately NOT on archive/). A tombstone row makes every other
+   device purge its local catalog copy on next sync, so the
+   pile converges instead of resurrecting from a stale catalog. */
+async function s3ListKeys(env, prefix) {
+  const r = await s3SignedFetch(env, "GET", "", {
+    "list-type": "2", prefix, "max-keys": "1000" });
+  if (!r.ok) throw new Error("s3 list " + prefix + " " + r.status);
+  const xml = await r.text();
+  return [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map(m =>
+    m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+}
+async function hardDeleteReject(env, user, row) {
+  let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
+  if (row.archive_key || row.status === "archived" || row.status === "unpromoted")
+    return { hash: row.hash, ok: false, reasons: ["promoted — archive is never deleted"] };
+  if (!row.delete_marked && !e.del)
+    return { hash: row.hash, ok: false, reasons: ["not delete-marked"] };
+  if (row.status && !["staging", "rejected"].includes(row.status))
+    return { hash: row.hash, ok: false, reasons: ["status " + row.status] };
+  const keys = new Set();
+  for (const k of [row.staging_key, row.reject_key, row.preview_key,
+      `previews/${row.hash}.jpg`]) if (k) keys.add(k);
+  for (const prefix of [`staging/${row.hash}/`, `rejects/${row.hash}/`])
+    for (const k of await s3ListKeys(env, prefix)) keys.add(k);
+  for (const k of keys)
+    if (!/^(staging|rejects|previews)\//.test(k) || !k.includes(row.hash))
+      return { hash: row.hash, ok: false, reasons: ["refusing key outside staging/rejects/previews: " + k] };
+  const deletedKeys = [];
+  for (const k of keys) {
+    const r = await s3Delete(env, k);
+    if (!r.ok && r.status !== 404)
+      return { hash: row.hash, ok: false, reasons: ["s3 delete " + k + " " + r.status], deleted_keys: deletedKeys };
+    deletedKeys.push(k);
+  }
+  const now = nowISO();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM item_people WHERE hash=?").bind(row.hash),
+    env.DB.prepare("DELETE FROM items WHERE hash=?").bind(row.hash),
+    env.DB.prepare("INSERT INTO deleted_items (hash,deleted_at,deleted_by) VALUES (?,?,?) ON CONFLICT(hash) DO UPDATE SET deleted_at=excluded.deleted_at,deleted_by=excluded.deleted_by")
+      .bind(row.hash, now, user.name),
+  ]);
+  await event(env, row.hash, user.name, "hard_deleted", { keys: deletedKeys });
+  return { hash: row.hash, ok: true, deleted_keys: deletedKeys };
 }
 
 /* ---------- app serving ---------- */
@@ -1065,7 +1119,8 @@ export default {
         return json({ items: await Promise.all((rows.results || []).map(r => itemPayload(env, r))) });
       }
       if (path === "/api/bootstrap") {
-        const [people, items, memories, refs, deletedRefs, activity] = await Promise.all([
+        await ensureIndexes(env);
+        const [people, items, memories, refs, deletedRefs, activity, deletedItems] = await Promise.all([
           env.DB.prepare("SELECT name,birthdate FROM people ORDER BY sort_order").all(),
           u.searchParams.get("lite") ? Promise.resolve({ results: [] })
             : env.DB.prepare("SELECT * FROM items ORDER BY captured_at").all(),
@@ -1073,6 +1128,7 @@ export default {
           env.DB.prepare("SELECT * FROM face_refs WHERE deleted_at IS NULL").all(),
           env.DB.prepare("SELECT id FROM face_refs WHERE deleted_at IS NOT NULL").all(),
           env.DB.prepare("SELECT hash,actor,action,created_at FROM events ORDER BY id DESC LIMIT 30").all(),
+          env.DB.prepare("SELECT hash FROM deleted_items").all().catch(() => ({ results: [] })),
         ]);
         const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
         return json({
@@ -1090,6 +1146,7 @@ export default {
             url: await presign(env, "GET", r.s3_key, 3600),
           }))),
           deleted_ref_ids: (deletedRefs.results || []).map(r => r.id),
+          deleted_hashes: (deletedItems.results || []).map(r => r.hash),
           activity: activity.results || [],
           lite: !!u.searchParams.get("lite"),
         });
@@ -1265,6 +1322,34 @@ export default {
           catch (e) { results.push({ hash: row.hash, ok: false, reasons: [String(e.message || e).slice(0, 160)] }); }
         }
         return json({ ok: true, moved: results.filter(r => r.ok && !r.already).length, results });
+      }
+      if (path === "/api/rejects/delete-all" && req.method === "POST") {
+        await ensureIndexes(env);
+        // Hashes + confirm count are mandatory: the server never blindly
+        // deletes every delete-marked row, only the pile the user saw
+        // and confirmed (also keeps seeded tests off real family items).
+        const hashes = [...new Set((Array.isArray(body.hashes) ? body.hashes : [])
+          .filter(h => HASH_RE.test(h)))].slice(0, 500);
+        if (!hashes.length) return err("hashes required", 400);
+        if (Number(body.confirm) !== hashes.length)
+          return err("confirm count mismatch", 400);
+        const ph = hashes.map(() => "?").join(",");
+        const rows = (await env.DB.prepare(
+          `SELECT * FROM items WHERE hash IN (${ph})`).bind(...hashes).all()).results || [];
+        const byHash = new Map(rows.map(r => [r.hash, r]));
+        const results = [];
+        for (const h of hashes) {
+          const row = byHash.get(h);
+          if (!row) { results.push({ hash: h, ok: false, reasons: ["not found"] }); continue; }
+          try { results.push(await hardDeleteReject(env, user, row)); }
+          catch (e) { results.push({ hash: h, ok: false, reasons: [String(e.message || e).slice(0, 160)] }); }
+        }
+        const deleted = results.filter(r => r.ok).length;
+        let manifest = null;
+        if (deleted) manifest = await buildManifest(env, user.name)
+          .catch(e => ({ error: String(e.message || e) }));
+        return json({ ok: true, deleted, skipped: results.length - deleted,
+          deleted_hashes: results.filter(r => r.ok).map(r => r.hash), results, manifest });
       }
       const rescueMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/rescue$/);
       if (rescueMatch && req.method === "POST") {

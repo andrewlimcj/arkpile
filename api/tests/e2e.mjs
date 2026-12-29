@@ -189,6 +189,7 @@ async function cleanup() {
   const hashes = testHashes.map(h => `'${h}'`).join(",") || "''";
   const stmts = [
     `DELETE FROM item_people WHERE hash IN (${hashes})`,
+    `DELETE FROM deleted_items WHERE hash IN (${hashes})`,
     `DELETE FROM items WHERE hash IN (${hashes}) OR filename LIKE 'e2e-%'`,
     `DELETE FROM events WHERE hash IN (${hashes}) OR actor='${TEST_NAME}'`,
     `DELETE FROM face_refs WHERE id='${refId}'`,
@@ -583,6 +584,61 @@ async function main() {
     const list2 = await api("/api/rejects");
     assert(!list2.body.rejects.some(r => r.hash === h6), "rescued still in rejects");
     return "moved, expires ~90d, rescued to staging";
+  });
+  await test("delete all rejects: hard delete staging/rejects/preview, archive refused, tombstone", async () => {
+    // Seeded e2e items only — hashes are explicit, real family items
+    // (e.g. Ready pile) can never be swept up by this test.
+    const h7 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "7del")]));
+    const h8 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "8del")]));
+    const h9 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "9keep")]));
+    testHashes.push(h7, h8, h9);
+    testKeys.push(`staging/${h7}/e2e-del.jpg`, `previews/${h7}.jpg`,
+      `staging/${h8}/e2e-del2.jpg`, `rejects/${h8}/e2e-del2.jpg`,
+      `staging/${h9}/e2e-keep.jpg`);
+    await seedItem(h7, "e2e-del.jpg", { people: ["E2EPerson"], peopleSource: "manual", del: true });
+    await seedItem(h8, "e2e-del2.jpg", { people: ["E2EPerson"], peopleSource: "manual", del: true });
+    await seedItem(h9, "e2e-keep.jpg", { people: ["E2EPerson"], peopleSource: "manual", del: false });
+    const pv = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method: "PUT", key: `previews/${h7}.jpg` }) });
+    assert((await fetch(pv.body.url, { method: "PUT", body: media.jpg,
+      headers: { "Content-Type": "image/jpeg" } })).ok, "preview PUT");
+    await api(`/api/items/${h7}/preview`, { method: "POST",
+      body: JSON.stringify({ preview_key: `previews/${h7}.jpg` }) });
+    // h8 sits in rejects/ (90-day pile); h1 is promoted/archive — mark
+    // it delete-marked to prove the archive guard refuses it anyway.
+    const mv = await api("/api/rejects/move", { method: "POST",
+      body: JSON.stringify({ hashes: [h8] }) });
+    assert(mv.body.moved === 1, "move h8 " + JSON.stringify(mv.body).slice(0, 200));
+    await api(`/api/items/${h1}`, { method: "PUT", body: JSON.stringify({
+      entry: entryFor(h1, "e2e-photo.jpg", { date: "2026-12-20T00:00:00Z",
+        people: ["E2EPerson"], peopleSource: "manual", autoReviewed: true, del: true }) }) });
+    const badConfirm = await api("/api/rejects/delete-all", { method: "POST",
+      body: JSON.stringify({ hashes: [h7], confirm: 99 }) });
+    assert(badConfirm.status === 400, "confirm mismatch accepted " + badConfirm.status);
+    const out = await api("/api/rejects/delete-all", { method: "POST",
+      body: JSON.stringify({ hashes: [h7, h8, h9, h1], confirm: 4 }) });
+    assert(out.body.deleted === 2 && out.body.skipped === 2,
+      "delete-all counts " + JSON.stringify(out.body).slice(0, 300));
+    const reasons = Object.fromEntries(out.body.results.map(r => [r.hash, (r.reasons || []).join(" ")]));
+    assert(/not delete-marked/.test(reasons[h9]), "h9 reason " + reasons[h9]);
+    assert(/archive is never deleted/.test(reasons[h1]), "h1 reason " + reasons[h1]);
+    for (const key of [`staging/${h7}/e2e-del.jpg`, `previews/${h7}.jpg`, `rejects/${h8}/e2e-del2.jpg`]) {
+      const g = await api("/api/presign", { method: "POST",
+        body: JSON.stringify({ method: "GET", key }) });
+      const r = await fetch(g.body.url);
+      assert(r.status === 404, key + " still in S3: " + r.status);
+    }
+    const b = await api("/api/bootstrap");
+    assert(!b.body.items.some(i => i.hash === h7 || i.hash === h8), "deleted rows in bootstrap");
+    assert(b.body.items.some(i => i.hash === h9) && b.body.items.some(i => i.hash === h1),
+      "kept items missing");
+    assert((b.body.deleted_hashes || []).includes(h7) &&
+      (b.body.deleted_hashes || []).includes(h8), "tombstones missing for convergence");
+    // Restore h1 unmarked for later manifest test.
+    await api(`/api/items/${h1}`, { method: "PUT", body: JSON.stringify({
+      entry: entryFor(h1, "e2e-photo.jpg", { date: "2026-12-20T00:00:00Z",
+        people: ["E2EPerson"], peopleSource: "manual", autoReviewed: true, del: false }) }) });
+    return "h7 staging+preview & h8 rejects hard-deleted (404), h9 unmarked + h1 archive refused, tombstones converge";
   });
   await test("manifest JSON+CSV in bucket", async () => {
     const out = await api("/api/manifest", { method: "POST", body: "{}" });
@@ -1586,6 +1642,50 @@ async function main() {
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "tile->Needs, viewer->Review auto-tags, Ready 2->0 excluded Promote, screenshot storage-send-review.png";
+    });
+    await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/")+name,Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot"]); refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear(); state.items=[];
+        for(let i=0;i<3;i++){const h=String(2400+i).padStart(64,"0");
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+(i*120)+',65%,55%)"/></svg>'));
+          state.catalog.set(h,{hash:h,name:"reject"+i+".jpg",size:200000,type:"image/jpeg",
+            date:"2026-12-2"+i+"T00:00:00Z",people:["Kid"],autoPeople:[],peopleSource:"manual",
+            autoReviewed:true,faceBoxes:[],notes:"",status:"staging",del:i<2});}
+        try{catalogPut=()=>{};}catch(e){}
+        document.querySelector('[data-nav="sort"]').click(); gotoStep("piles"); renderPiles();
+      })()`);
+      await new Promise(r=>setTimeout(r,700));
+      await chrome.evaluate(`document.querySelector('[data-pile="del"]').click()`);
+      await new Promise(r=>setTimeout(r,700));
+      const btn = await chrome.evaluate(`(() => { const b=document.querySelector('#collection-delete-all');
+        if(!b) return {present:false};
+        const r=b.getBoundingClientRect();
+        return {present:true,text:b.textContent,h:Math.round(r.height),
+          tiles:document.querySelectorAll('#collection-view .burst-card').length}; })()`);
+      assert(btn.present && /Delete all 2 rejects permanently/.test(btn.text) && btn.h>=44 && btn.tiles===2,
+        "delete-all btn "+JSON.stringify(btn));
+      await chrome.evaluate(`document.querySelector('#collection-delete-all').scrollIntoView({block:"center"})`);
+      await new Promise(r=>setTimeout(r,500)); await shot("storage-delete-rejects.png");
+      await chrome.evaluate(`document.querySelector('#collection-delete-all').click()`);
+      await new Promise(r=>setTimeout(r,300));
+      const armed = await chrome.evaluate(`document.querySelector('#collection-delete-all')?.textContent||""`);
+      assert(/Tap again — permanently delete 2 rejects/.test(armed), "confirm arm "+armed);
+      await chrome.evaluate(`document.querySelector('#collection-delete-all').click()`);
+      await new Promise(r=>setTimeout(r,900));
+      const after = await chrome.evaluate(`(() => { const c=pileCounts();
+        return {del:c.del.length,catalog:state.catalog.size,
+          names:[...state.catalog.values()].map(r=>r.name)}; })()`);
+      assert(after.del===0 && after.catalog===1 && after.names[0]==="reject2.jpg",
+        "after delete-all "+JSON.stringify(after));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "Rejects pile Delete all 2 confirm-count -> purged, keeper remains, screenshot storage-delete-rejects.png";
     });
   } catch (e) {
     record("browser suite launch", false, e.message);

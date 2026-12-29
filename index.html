@@ -5344,11 +5344,12 @@ function renderCollection(kind,keepScroll){
   const title=kind==="favourites"?"★ Favourites":"🗑️ Delete-marked";
   const note=kind==="favourites"
     ?"Incl. burst keepers (same star)."
-    :"Mark only — originals never deleted.";
+    :"Delete-marked only. Delete all permanently removes staging originals + previews; promoted archive items are never touched.";
   box.innerHTML='<div class="row between"><h3>'+title+' · '+items.length+'</h3>'+
     '<span class="row">'+(state.undoStack.length?'<button class="btn small-btn" id="collection-undo">↩ Undo</button>':"")+
     '<button class="btn small-btn ghost" id="collection-close">Close</button></span></div>'+
     '<p class="small muted" style="margin-top:6px">'+note+'</p>'+
+    (kind==="del"?'<button class="btn danger" id="collection-delete-all" style="margin:10px 0 4px;min-height:44px">Delete all '+items.length+' rejects permanently</button>':"")+
     '<div class="collection-grid">'+items.map(it=>
       '<div class="burst-card'+(kind==="favourites"?" is-keeper":" is-reject")+'">'+
       '<button class="burst-photo" data-collection-open="'+esc(it.hash)+'" aria-label="View '+esc(it.name)+' big">'+
@@ -5363,6 +5364,24 @@ function renderCollection(kind,keepScroll){
       (kind==="favourites"?"★ Starred — tap to unstar":"Delete-marked — tap to unmark")+'</button>'+
       '</div></div>').join("")+'</div>';
   box.classList.remove("hidden");
+  const delAll=$("#collection-delete-all");
+  if(delAll)delAll.addEventListener("click",async()=>{
+    const hashes=[...new Set(items.map(it=>it.hash))];
+    if(!delAll.dataset.armed){delAll.dataset.armed="1";
+      delAll.textContent="Tap again — permanently delete "+hashes.length+" reject"+(hashes.length===1?"":"s")+"?";
+      return;}
+    delAll.disabled=true;delAll.textContent="Deleting "+hashes.length+"…";
+    try{
+      if(window.__arkpileDeleteAllRejects)await window.__arkpileDeleteAllRejects(hashes);
+      else{await deleteLibraryEntries(hashes,false);
+        const dead=new Set(hashes);state.items=state.items.filter(it=>!dead.has(it.hash));
+        toast("Deleted "+hashes.length+" rejects from this device");}
+      state.collectionKind="";box.classList.add("hidden");box.innerHTML="";
+      renderLibrary();renderPiles();updateSteps();
+    }catch(e){delAll.disabled=false;delete delAll.dataset.armed;
+      delAll.textContent="Delete all "+hashes.length+" rejects permanently";
+      toast("Delete all failed — "+(e&&e.message||e));}
+  });
   const collUndo=$("#collection-undo");
   if(collUndo)collUndo.addEventListener("click",()=>doUndo());
   $("#collection-close").addEventListener("click",()=>{
@@ -13244,7 +13263,7 @@ function pileSub(key,c){
     ?"Identical copies"
     :c.duplicateGroups.length?"All sorted ✓"
     :(c.batchCount?"No exact copies":"Spotted when you add a batch");
-  if(key==="del")return "Mark only — never deleted";
+  if(key==="del")return "Delete-marked · Delete all inside";
   if(key==="favourites")return plural(c.favourites.length,"item")+" in your Library";
   if(key==="ready")return plural(c.ready.length,"item")+" ready";
   return "";
