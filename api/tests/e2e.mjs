@@ -604,7 +604,13 @@ async function main() {
     for (const m of [/bootPrefetch/, /firstPagePath/, /bootstrap\?lite=1/,
       /state\.catalog\.size === 0/])
       assert(m.test(shared), "boot prefetch/delta missing " + m);
-    return "watchdogs + cleanup + calm branded boot + boot prefetch present";
+    /* Convergence: pull-only device must persist merged catalog and
+       full-pull when delta leaves it short of the server total. */
+    for (const m of [/ArkPileCatalogPutMany/, /sync-converge-full-pull/, /sharedHeld/])
+      assert(m.test(shared), "sync convergence missing " + m);
+    const bundle = readFileSync(join(API_DIR, "..", "github-pages", "arkpile", "index.html"), "utf8");
+    assert(/ArkPileCatalogPutMany/.test(bundle), "bundle bulk catalog persist missing");
+    return "watchdogs + cleanup + calm branded boot + boot prefetch + sync convergence present";
   });
 
   await test("diag beacon lands in upload_log", async () => {

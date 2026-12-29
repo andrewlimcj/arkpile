@@ -12,7 +12,7 @@
   /* Boot sync must settle before any local-only UI: knownRemote is
      incomplete until persisted set loads + first pull merges, and a
      delta boot (seen=0) otherwise flashes "N on this phone" + re-add
-     banner for items that are in fact shared (the owner's 9 videos). */
+     banner for items that are in fact shared (Andrew's 9 videos). */
   let syncSettled = false; window.__arkpileSyncSettled = false;
   const isTestName = n => /^e2e[-_]/i.test(n || "");
   /* Persist knownRemote in IndexedDB (localStorage too small at 200k
@@ -533,6 +533,7 @@
   let syncWatermark = localStorage.getItem("arkpile_sync_watermark") || "";
   function mergeItems(items) {
     let changed = 0;
+    const toPersist = [];
     for (const item of items) {
       knownRemote.add(item.hash);
       if (pendingPush.has(item.hash)) continue;
@@ -540,6 +541,13 @@
       if (!clean) continue;
       const prev = state.catalog.get(item.hash);
       if (!prev || prev.updated !== clean.updated) changed++;
+      /* Persist merged remote entries: a pull-only device otherwise
+         holds the shared catalog in memory only, loses it on reload,
+         and its delta watermark then blocks re-pull forever (observed:
+         catalog=6 vs total=100, checks 6 vs 133). */
+      if (!prev || prev.updated !== clean.updated ||
+          prev.status !== clean.status || prev.archiveKey !== clean.archiveKey ||
+          prev.rejectKey !== clean.rejectKey) toPersist.push(clean);
       state.catalog.set(item.hash, clean);
       if (item.preview_url) {
         if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
@@ -565,6 +573,12 @@
         rejectKey: clean.rejectKey, rejectedAt: clean.rejectedAt,
         url: item.original_url || item.preview_url || local.url,
       });
+    }
+    if (toPersist.length) {
+      const persist = window.ArkPileCatalogPutMany
+        ? window.ArkPileCatalogPutMany(toPersist)
+        : Promise.all(toPersist.map(e => catalogPut(e)));
+      persist.catch(e => beacon("catalog-persist-fail", friendly(e), true));
     }
     return changed;
   }
@@ -621,7 +635,8 @@
         failTask("sync", "Couldn't load shared pile (" + friendly(e).slice(0, 90) + ")",
         () => pull(true).catch(() => {})); } throw e; }
     /* Delta boot assumes the local catalog survived. If it was cleared
-       (empty catalog, shared items exist), fall back to a full pull. */
+       (empty catalog, shared items exist), fall back to a full pull.
+       Partial loss is caught after the delta merge below. */
     if (first && syncWatermark && ((state.catalog.size === 0 && data.total > 0) ||
         [...state.catalog.values()].some(e => e && /^e2e[-_]/i.test(e.name || "")))) {
       syncWatermark = "";
@@ -633,7 +648,7 @@
       if (names.length && JSON.stringify(names) !== JSON.stringify(PEOPLE)) setPeople(names);
       data.people.forEach(p => { if (p.birthdate) state.birthdates[p.name] = p.birthdate; });
       for (const m of data.memories) state.memories.set(m.id, m);
-      let changed = 0; const seenItems = []; const wasFullPull = !syncWatermark;
+      let changed = 0; const seenItems = []; let wasFullPull = !syncWatermark;
       if (!syncWatermark) {
         knownRemote.clear();   // full paginated pull is authoritative
         let page = firstPage, loaded = 0;
@@ -658,6 +673,31 @@
           if (page.watermark) syncWatermark = page.watermark; break; }
           page = await api("/api/items/page?limit=500&since=" +
             encodeURIComponent(page.next_cursor));
+        }
+        /* Convergence: delta assumes the local catalog survived intact.
+           It may not have — merged entries were once memory-only (a
+           pull-only device kept only items it had touched: catalog=6
+           vs total=100, checks 6 vs 133), and iOS can evict IndexedDB.
+           Normal growth is already filled by the delta above; if the
+           catalog still provably holds fewer shared entries than the
+           server total, delta can never converge, so full-pull once.
+           Runs on poll too: a diverged device heals without a reload. */
+        const sharedHeld = [...knownRemote].filter(h => state.catalog.has(h)).length;
+        if (serverTotal > 0 && sharedHeld < serverTotal) {
+          beacon("sync-converge-full-pull",
+            "catalog=" + state.catalog.size + " sharedHeld=" + sharedHeld +
+            " known=" + knownRemote.size + " total=" + serverTotal, true);
+          let page = await api("/api/items/page?limit=500");
+          for (;;) {
+            changed += mergeItems(page.items);
+            seenItems.push(...page.items);
+            if (page.total != null) serverTotal = page.total;
+            if (page.watermark) syncWatermark = page.watermark;
+            if (!page.next_cursor) break;
+            page = await api("/api/items/page?limit=500&cursor=" +
+              encodeURIComponent(page.next_cursor));
+          }
+          wasFullPull = true;
         }
       }
       // Purge local entries the server no longer has (full pull only):
@@ -826,7 +866,7 @@
     }
     return urls;
   }
-  /* ---------- background upload REVERTED (28 Dec 2026, the owner) ----------
+  /* ---------- background upload REVERTED (28 Dec 2026, Andrew) ----------
      Foreground-only upload. Background Fetch + service worker caused
      splash hangs / update reloads and never proved itself on device.
      Worker upload-proxy + token endpoints stay dormant (no client

@@ -4611,6 +4611,22 @@ async function clearStoredVideos(){
    are only in this tab), but their tags/scores/notes are reset, so nothing
    silently re-saves a cleared entry; tagging one again re-adds it openly. */
 window.ArkPilePurgeEntries=h=>deleteLibraryEntries(h,false);
+/* Bulk-persist catalog entries merged from the shared pile, chunked
+   through the same write queue as every other catalog write. Without
+   this, a device that only pulls (never adds) loses the whole shared
+   catalog on reload and delta sync never brings it back. */
+window.ArkPileCatalogPutMany=async entries=>{
+  const list=(entries||[]).filter(e=>e&&e.hash);
+  list.forEach(e=>state.catalog.set(e.hash,e));
+  for(let i=0;i<list.length;i+=500){
+    const chunk=list.slice(i,i+500);
+    await idbTx("catalog","readwrite",tx=>{
+      const store=tx.objectStore("catalog");
+      chunk.forEach(e=>store.put(e));
+    });
+  }
+  return list.length;
+};
 async function deleteLibraryEntries(hashes,all){
   const hashSet=new Set(hashes);
   const previewHashes=all?Array.from(state.previews.keys())
