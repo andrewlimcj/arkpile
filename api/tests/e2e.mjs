@@ -1560,7 +1560,7 @@ async function main() {
       await chrome.evaluate(`document.querySelector('.ready-pile-card').scrollIntoView({block:"start"})`);
       await new Promise(r=>setTimeout(r,500)); await shot("storage-send-review.png");
       // Tile button: manual item -> Needs pile, out of Ready/Promote.
-      await chrome.evaluate(`document.querySelector('[data-ready-review]').click()`);
+      await chrome.evaluate(`document.querySelectorAll('[data-ready-review]')[1].click()`); // tiles date-desc: [1] is manual sendback0
       await new Promise(r=>setTimeout(r,600));
       const mid = await chrome.evaluate(`(() => { const c=pileCounts();
         const row=[...state.catalog.values()].find(r=>r.reviewRequested);
