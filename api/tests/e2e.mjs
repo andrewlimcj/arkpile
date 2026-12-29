@@ -1847,7 +1847,7 @@ async function main() {
         "background learning did not land "+JSON.stringify(out));
       assert(out.calls.length===1&&out.calls[0].includes("original"),
         "tiny face should read original only "+JSON.stringify(out));
-      assert(/learning in background|Small face/.test(out.toastAtTag),"progress toast "+JSON.stringify(out));
+      assert(/learning .*in the background|Small face/i.test(out.toastAtTag),"progress toast "+JSON.stringify(out));
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "tag "+out.tagMs+"ms instant, sheet closed, tiny face original-only, learned in background";
@@ -1894,6 +1894,87 @@ async function main() {
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "large face: preview low-quality -> fresh presigned original -> learned";
+    });
+
+    await test("single uncertain face: people chip names it + learns, multi unchanged (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      const out = await chrome.evaluate(`(async () => {
+        setPeople(["Kid","Tot","Parent"]); refreshChildren(); state.learnFromTags=true;
+        const refs=loadRefs(); refs.Kid=[]; refs.Tot=[]; refs.Parent=[]; saveRefs(refs);
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        const h="8".padStart(64,"0");
+        const svg="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/><circle cx="200" cy="190" r="70" fill="#f2c9a0"/></svg>');
+        window.__arkpileSharedPreviews.set(h,svg);
+        window.__arkpileSharedOriginals=new Map([[h,"https://example.invalid/original.jpg"]]);
+        state.catalog.set(h,{hash:h,name:"pool.jpg",size:1000,type:"image/jpeg",date:"2026-12-24T00:00:00Z",people:[],autoPeople:[],faceBoxes:[],notes:"",status:"staging"});
+        const item={id:"s1",hash:h,name:"pool.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+          date:new Date("2026-12-24T00:00:00Z"),people:[],autoPeople:[],peopleSource:"auto",faceChecked:false,
+          faceResults:[{desc:null,box:{x:.38,y:.30,w:.24,h:.20},label:"too-close",
+            between:["Kid","Tot"],manual:false,score:.8,learnedId:"",learnedPerson:""}],
+          burstId:"",fav:false,del:false,keeper:0,notes:"",url:svg};
+        state.items=[item]; state.queueIds=["s1"]; state.idx=0; state.queueLabel="Faces";
+        state.selectedFaceIdx=-1; renderWhoGrid(); gotoStep("tag");
+        const hint=document.querySelector("#who-question")?.innerText||"";
+        const labelBefore=[...document.querySelectorAll('#preview .face-tag-label')].map(e=>e.textContent);
+        let calls=0; const realDesc=descriptorForNormBox;
+        descriptorForNormBox=async(source,box)=>{calls++;
+          await new Promise(r=>setTimeout(r,300));
+          return {desc:Array.from({length:128},(_,i)=>Math.sin(i+calls*7)*0.08),
+            score:.85,quality:.8,normBox:box,canvas:null};};
+        const t0=performance.now();
+        document.querySelector('#who-grid [data-who="Tot"]').click();
+        const chipMs=Math.round(performance.now()-t0);
+        const labelNow=item.faceResults[0].label, peopleNow=[...item.people];
+        const domLabels=[...document.querySelectorAll('#preview .face-tag-label')].map(e=>e.textContent);
+        const refsAtChip=loadRefs().Tot.length;
+        await new Promise(r=>setTimeout(r,1000));
+        const refsAfter=loadRefs().Tot.length, learnedId=item.faceResults[0].learnedId||"";
+        /* multi-uncertain: chip must NOT guess which face */
+        const multi={id:"s2",hash:"7".padStart(64,"0"),name:"multi.jpg",date:new Date(),people:[],
+          autoPeople:[],peopleSource:"auto",faceChecked:false,notes:"",
+          faceResults:[
+            {desc:null,box:{x:.2,y:.3,w:.15,h:.15},label:"too-close",between:["Kid","Tot"],manual:false},
+            {desc:null,box:{x:.6,y:.3,w:.15,h:.15},label:"unmatched",between:[],manual:false}]};
+        state.items=[multi]; state.queueIds=["s2"]; state.idx=0;
+        togglePerson(multi,"Kid");
+        const multiOut={people:[...multi.people],selection:[...(multi._selection||[])],
+          labels:multi.faceResults.map(f=>f.label)};
+        /* already the only tagged person + sole uncertain face: chip names
+           the face instead of toggling the person off */
+        const solo={id:"s3",hash:"6".padStart(64,"0"),name:"solo.jpg",date:new Date(),people:["Tot"],
+          _selection:["Tot"],autoPeople:[],peopleSource:"manual",faceChecked:false,notes:"",
+          faceResults:[{desc:null,box:{x:.38,y:.3,w:.24,h:.2},label:"too-close",
+            between:["Kid","Tot"],manual:false,score:.8,learnedId:"",learnedPerson:""}]};
+        state.items=[solo]; state.queueIds=["s3"]; state.idx=0;
+        togglePerson(solo,"Tot");
+        const soloOut={people:[...solo.people],label:solo.faceResults[0].label};
+        await new Promise(r=>setTimeout(r,800));
+        descriptorForNormBox=realDesc;
+        state.items=[item]; state.queueIds=["s1"]; state.idx=0; renderTag();
+        document.querySelector("#toast").style.display="none";
+        return {hint,labelBefore,chipMs,labelNow,peopleNow,domLabels,refsAtChip,refsAfter,
+          learnedId,multiOut,soloOut,toast:document.querySelector("#toast").textContent};
+      })()`);
+      await shot("storage-single-face-chip.png");
+      assert(/names the face/.test(out.hint),"hint copy "+JSON.stringify(out));
+      assert(out.labelBefore.join()==="Kid or Tot?","seed label "+JSON.stringify(out));
+      assert(out.chipMs<400&&out.labelNow==="Tot"&&out.peopleNow.join()==="Tot"&&out.domLabels.includes("Tot"),
+        "chip did not name sole face instantly "+JSON.stringify(out));
+      assert(out.refsAtChip===0&&out.refsAfter===1&&out.learnedId,
+        "background learning did not land "+JSON.stringify(out));
+      assert(out.multiOut.people.length===0&&out.multiOut.selection.join()==="Kid"&&
+        out.multiOut.labels.join()==="too-close,unmatched",
+        "multi-uncertain behaviour changed "+JSON.stringify(out));
+      assert(out.soloOut.people.join()==="Tot"&&out.soloOut.label==="Tot",
+        "already-tagged chip toggled off instead of naming "+JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "chip named sole face in "+out.chipMs+"ms, learned in background, multi-uncertain unchanged, screenshot storage-single-face-chip.png";
     });
 
     await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {

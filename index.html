@@ -6540,7 +6540,7 @@ function renderTag(direction){
   }else if(autoPeople.length&&uncertainCount&&!item.faceChecked){
     panel='<div class="autotag-panel">'+
       '<p class="small"><b>⚠ '+uncertainCount+' face'+(uncertainCount===1?"":"s")+' to check</b> '+
-      '<span class="muted">— tap the dashed box, or ✕ if not a face.</span></p>'+
+      '<span class="muted">— '+(uncertainCount===1?"tap who it is below and that names the face":"tap a dashed box to name it")+', or ✕ if not a face.</span></p>'+
       dismissAllUnknownHTML(item,"data-dismiss-all-unknown")+'</div>';
   }else if(suggestionDiffers){
     panel='<div class="suggestion"><p><b>Probably '+esc(suggested.join(" + "))+'?</b></p>'+
@@ -6548,7 +6548,7 @@ function renderTag(direction){
       '<div class="row" style="margin-top:10px"><button class="btn small-btn primary" id="btn-confirm-suggestion">Yes — tag '+esc(suggested.join(" + "))+'</button>'+
       '<button class="btn small-btn" id="btn-dismiss-suggestion">Not quite</button></div></div>';
   }else if(uncertainCount&&!item.faceChecked){
-    panel='<div class="suggestion"><p class="small"><b>⚠ Face to check</b> <span class="muted">— tap the dashed box, or ✕ if not a face.</span></p>'+
+    panel='<div class="suggestion"><p class="small"><b>⚠ Face to check</b> <span class="muted">— tap who it is below and that names the face, or ✕ if not a face.</span></p>'+
       dismissAllUnknownHTML(item,"data-dismiss-all-unknown")+'</div>';
   }else if(item.faceCheckFailed){
     panel=item.isVideo
@@ -6768,10 +6768,31 @@ function captureTagNotes(item){
   const el=$("#notes-input");
   if(el&&currentItem()===item)item.notes=el.value.trim();
 }
+/* Exactly one uncertain face: a people-chip tap can name that face
+   directly — no need to tap the dashed box first (Andrew, single-face
+   pool photo). Two or more uncertain faces stay ambiguous, so chip
+   behaviour there is unchanged. */
+function soleUncertainFace(item){
+  const results=faceResultsOf(item);
+  const uncertain=results.map((face,idx)=>({face,idx}))
+    .filter(x=>x.face.label==="too-close"||x.face.label==="unmatched");
+  return uncertain.length===1?uncertain[0]:null;
+}
 function togglePerson(item,person){
   if(state.tagLock||!PEOPLE.includes(person))return;
-  captureTagNotes(item);
   if(!Array.isArray(item._selection))item._selection=peopleOf(item);
+  const sole=soleUncertainFace(item);
+  /* Assign when adding the person, or when they are already tagged but
+     the sole uncertain face is still unnamed (tapping their pressed
+     chip names the face instead of toggling them off; removing one of
+     several tagged people keeps the old toggle path). A staged-but-
+     unsaved selection still toggles off as before. correctFace saves
+     the tag instantly, labels the box, and learns in the background. */
+  const taggedPeople=peopleOf(item);
+  if(sole&&(!item._selection.includes(person)||
+      (taggedPeople.length===1&&taggedPeople[0]===person)))
+    return correctFace(item,sole.idx,person);
+  captureTagNotes(item);
   const wasTagged=hasPeople(item);
   const previous=peopleOf(item);
   item._selection=item._selection.includes(person)
@@ -11758,6 +11779,13 @@ function renderViewer(direction){
   card.querySelectorAll("[data-viewer-person]").forEach(b=>b.addEventListener("click",()=>{
     const person=b.dataset.viewerPerson;
     const current=peopleOf(row);
+    /* One uncertain face: adding a person (or tapping an already-tagged
+       person's chip) names that face directly and learns in the
+       background, same as Tag — no box tap needed first. Removing a
+       person when others remain tagged keeps the old toggle path. */
+    const soleViewer=soleUncertainFace(viewerFaces);
+    if(soleViewer&&(!current.includes(person)||current.length===1))
+      return correctViewerFace(row,batch,soleViewer.idx,person);
     pushViewerUndo(row);
     row.people=current.includes(person)?current.filter(p=>p!==person):cleanPeople(current.concat(person));
     if(batch&&batch.isVideo&&batch.videoFrames&&batch.videoFrames.length){
@@ -13994,7 +14022,7 @@ function afterTag(){
         "<small>Tap a box or chip to correct.</small>";
     }else{
       q.innerHTML=(uncertain||(needsPeople(item)&&!isNoPeople(item))?"Who’s in this one?":"Looks right?")+
-        (uncertain?"<small>Tap a dashed box to name it, or ✕ if not a face.</small>":"");
+        (uncertain?"<small>"+(uncertain===1?"Tap who’s in it below — that names the face.":"Tap a dashed box to name it.")+" ✕ if not a face.</small>":"");
     }
   }
   decorateWhoButtons(document);
