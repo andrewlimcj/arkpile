@@ -162,9 +162,18 @@ async function launchChrome() {
 }
 
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
+function d1Id() {
+  if (process.env.ARKPILE_D1_DATABASE_ID) return process.env.ARKPILE_D1_DATABASE_ID;
+  try {
+    const m = readFileSync(join(API_DIR, ".env.local"), "utf8")
+      .match(/^ARKPILE_D1_DATABASE_ID=(.+)$/m);
+    if (m) return m[1].trim();
+  } catch {}
+  throw new Error("ARKPILE_D1_DATABASE_ID not set (env or ../.env.local)");
+}
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/<your-d1-database-id>/query", JSON.stringify({ sql })],
+    `/d1/database/${d1Id()}/query`, JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -947,7 +956,7 @@ async function main() {
       chrome.consoleErrors.length = 0;
       await chrome.evaluate(`(() => {
         if (!PEOPLE.includes("Kid")) PEOPLE.push("Kid");
-        state.birthdates = { Kid: "2023-01-09" }; refreshChildren();
+        state.birthdates = { Kid: "2023-01-15" }; refreshChildren();
         state.catalog.clear();
         for (let i=0;i<60;i++){const h=String(i).padStart(64,"0");
           state.catalog.set(h,{hash:h,name:"age"+i+".jpg",size:200000,type:"image/jpeg",
@@ -970,7 +979,7 @@ async function main() {
       chrome.consoleErrors.length = 0;
       await chrome.evaluate(`(() => {
         for (const n of ["Kid","Tot"]) if (!PEOPLE.includes(n)) PEOPLE.push(n);
-        state.birthdates = { Kid: "2023-01-09", Tot: "2026-01-26" }; refreshChildren();
+        state.birthdates = { Kid: "2023-01-15", Tot: "2026-02-02" }; refreshChildren();
         state.catalog.clear();
         for (let i=0;i<4;i++){const h=String(i).padStart(64,"0");
           state.catalog.set(h,{hash:h,name:"age"+i+".jpg",size:200000,type:"image/jpeg",
@@ -1003,7 +1012,7 @@ async function main() {
       chrome.consoleErrors.length = 0;
       await chrome.evaluate(`(() => {
         for (const n of ["Kid","Tot"]) if (!PEOPLE.includes(n)) PEOPLE.push(n);
-        state.birthdates = { Kid: "2023-01-09", Tot: "2026-01-26" }; refreshChildren();
+        state.birthdates = { Kid: "2023-01-15", Tot: "2026-02-02" }; refreshChildren();
         window.__arkpileSharedPreviews = new Map();
         state.catalog.clear(); state.memories.clear();
         for (let i=0;i<100;i++){const h=String(i).padStart(64,"0");
@@ -1144,7 +1153,7 @@ async function main() {
         try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
       await chrome.evaluate(`(() => {
         setPeople(["Kid","Tot","Parent"]);
-        state.birthdates={Kid:"2023-01-09",Tot:"2026-01-26"}; refreshChildren();
+        state.birthdates={Kid:"2023-01-15",Tot:"2026-02-02"}; refreshChildren();
         window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
         for(let i=0;i<100;i++){const h=String(i).padStart(64,"0");const hue=(i*47)%360;
           window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/><circle cx="200" cy="140" r="70" fill="hsl('+((hue+90)%360)+',70%,75%)"/></svg>'));
@@ -1275,7 +1284,7 @@ async function main() {
       const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
         try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
       await chrome.evaluate(`(() => {
-        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-09",Tot:"2026-01-26"}; refreshChildren();
+        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-15",Tot:"2026-02-02"}; refreshChildren();
         window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
         for(let i=0;i<30;i++){const h=String(700+i).padStart(64,"0");const hue=(i*47)%360;
           window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/></svg>'));
@@ -1348,7 +1357,7 @@ async function main() {
       const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
         try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
       await chrome.evaluate(`(() => {
-        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-09",Tot:"2026-01-26"}; refreshChildren();
+        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-15",Tot:"2026-02-02"}; refreshChildren();
         window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
         for(let i=0;i<100;i++){const h=String(900+i).padStart(64,"0");const hue=(i*47)%360;
           window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/></svg>'));
