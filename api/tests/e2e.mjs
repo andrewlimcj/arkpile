@@ -1267,7 +1267,7 @@ async function main() {
       await new Promise(r=>setTimeout(r,800)); await shot("storage-library.png");
       const lib = await chrome.evaluate(`({tiles:document.querySelectorAll('#lib-list .tile').length,
         sorting:document.querySelector('#still-sorting')?.innerText||""})`);
-      assert(lib.tiles===10 && /Still sorting \\(20\\)/.test(lib.sorting),
+      assert(lib.tiles===10 && /Still sorting \(20\)/.test(lib.sorting),
         "library promoted-only "+JSON.stringify(lib));
       await chrome.evaluate(`document.querySelector('[data-nav="search"]').click();
         const i=document.querySelector('#search-input');i.value="Kid";i.dispatchEvent(new Event("input",{bubbles:true}));`);
@@ -1284,6 +1284,15 @@ async function main() {
         return {ready:c.ready.length,auto:c.autoreview.length,promoted:c.promoted.length}; })()`);
       assert(counts.ready===10 && counts.auto===10 && counts.promoted===10,
         "eligibility counts "+JSON.stringify(counts));
+      await chrome.evaluate(`state.catalog.forEach(r=>{r.status="staging";});
+        document.querySelector('[data-nav="memories"]').click(); renderAgeRow(promotedRows());`);
+      await new Promise(r=>setTimeout(r,600)); await shot("storage-memories-empty.png");
+      const ageEmpty = await chrome.evaluate(`(() => { const el=document.querySelector('#age-cards .age-line');
+        return {text:el?.innerText||"",w:Math.round(el?.getBoundingClientRect().width||0),
+          wrapW:Math.round(document.querySelector('#age-cards')?.getBoundingClientRect().width||0)}; })()`);
+      assert(/promoted photos appear here after Promote/.test(ageEmpty.text) &&
+        !/add a birthdate/.test(ageEmpty.text) && ageEmpty.w>=ageEmpty.wrapW-40,
+        "age empty state "+JSON.stringify(ageEmpty));
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "Library/Search 10 promoted, Still sorting (20), ready10/auto-excluded10/promoted10, screenshots storage-*.png";

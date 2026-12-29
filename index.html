@@ -2510,8 +2510,8 @@ input,select,textarea{background:var(--surface);color:var(--ink)}}
 .examples-row{display:flex;flex-wrap:wrap;gap:8px;margin:0 16px}
 .ex-chip{font-size:var(--t15);font-weight:600;padding:11px 16px;min-height:44px}
 #btn-new-memory{min-height:44px;padding:11px 18px}
-.age-line{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r16);padding:16px 18px;margin:0 16px;font-size:var(--t15)}
-.age-line span{color:var(--muted);font-size:var(--t13)}
+.age-line{display:flex;flex:1 1 auto;width:100%;min-width:0;align-items:center;gap:12px;white-space:nowrap;background:var(--surface);border:1px solid var(--line);border-radius:var(--r16);padding:16px 18px;margin:0 16px;font-size:var(--t15)}
+.age-line span{color:var(--muted);font-size:var(--t13);overflow:hidden;text-overflow:ellipsis}
 .age-line .chev{margin-left:auto;color:var(--muted);font-size:var(--t20)}
 
 /* UI-F viewer */
@@ -9878,7 +9878,7 @@ function renderAgeCards(rows){
   if(!CHILDREN.length){
     if(sigAgeCards!=="none"||!wrap.children.length){
       sigAgeCards="none";wrap.dataset.ageOwner="cards";
-      wrap.innerHTML='<div class="age-line"><strong>Growing up</strong><span>add a birthdate to start age timelines</span><span class="chev" aria-hidden="true">›</span></div>';
+      wrap.innerHTML='<div class="age-line"><strong>Growing up</strong><span>'+(CHILDREN.length?"promoted photos appear here after Promote":"add a birthdate to start age timelines")+'</span></div>';
     }
     return;
   }
@@ -9908,7 +9908,7 @@ function renderAgeCards(rows){
       '<span class="memory-sub">'+(total
         ?total+" item"+(total===1?"":"s")+" · "+buckets.length+" age month"+(buckets.length===1?"":"s")+
           " · latest "+esc(latest.label)+" · "+esc(currentAgeText(child))
-        :"No tagged photos yet · "+esc(currentAgeText(child)))+'</span></span></button>';
+        :"No promoted photos yet · "+esc(currentAgeText(child)))+'</span></span></button>';
   }).join("")+'</div>';
   wrap.querySelectorAll("[data-open-age]").forEach(b=>b.addEventListener("click",()=>{
     openAgeTimeline(b.dataset.openAge);
@@ -12862,7 +12862,7 @@ function renderAgeRow(rows){
   if(sig===sigAgeRow&&wrap.children.length&&wrap.dataset.ageOwner==="row")return;
   sigAgeRow=sig;wrap.dataset.ageOwner="row";
   if(!shown.length){
-    wrap.innerHTML='<div class="age-line"><strong>Growing up</strong><span>add a birthdate to start age timelines</span><span class="chev" aria-hidden="true">›</span></div>';
+    wrap.innerHTML='<div class="age-line"><strong>Growing up</strong><span>'+(CHILDREN.length?"promoted photos appear here after Promote":"add a birthdate to start age timelines")+'</span></div>';
     return;
   }
   /* Clear timeline entries first ("growing up"), then month cards */
