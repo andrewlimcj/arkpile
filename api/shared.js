@@ -48,12 +48,15 @@
   css.textContent = `
     #shared-bar{min-width:118px;justify-content:center;animation:sharedFade .45s ease both;position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;z-index:9000;cursor:pointer;
       display:flex;gap:6px;align-items:center;background:rgba(255,250,238,.94);border:1px solid #e2d5b8;
-      border-radius:999px;padding:5px 6px 5px 12px;font:600 12.5px/1.2 system-ui,sans-serif;color:#3d3627;
+      border-radius:999px;padding:5px 6px 5px 12px;font:600 13px/1.2 inherit;color:#3d3627;
       box-shadow:0 4px 18px rgba(61,54,39,.16);backdrop-filter:blur(6px)}
-    #shared-bar button{border:0;border-radius:999px;background:#3e7c59;color:#fff;font:700 12px system-ui;
+    #shared-bar button{border:0;border-radius:999px;background:#3e7c59;color:#fff;font:700 12px inherit;
       padding:6px 10px;cursor:pointer}
     #shared-bar button.ghost{background:transparent;color:#3e7c59}
     #shared-bar:not(.open) button{display:none}
+    #shared-bar.open{flex-direction:column;align-items:stretch;border-radius:20px;padding:14px;min-width:220px}
+    #shared-bar.open button{display:block;width:100%;padding:12px 14px;font-size:15px;text-align:left}
+    #shared-bar.open #sh-refs{background:#3e7c59;color:#fff}
     #shared-bar .dot{width:8px;height:8px;border-radius:50%;background:#3e7c59;flex:none}
     #shared-bar .dot.busy{background:#d99a3d;animation:sharedPulse 1s infinite alternate}
     @keyframes sharedFade{from{opacity:0}to{opacity:1}}
@@ -85,16 +88,16 @@
     #shared-statusbar.failed .fill{background:rgba(181,69,47,.14);width:100%}
     #shared-statusbar .label{position:relative;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     #shared-statusbar button{position:relative;pointer-events:auto;border:0;border-radius:999px;
-      background:#b5452f;color:#fff;font:700 12px system-ui;padding:5px 11px;cursor:pointer;flex:none}
+      background:#b5452f;color:#fff;font:700 12px inherit;padding:5px 11px;cursor:pointer;flex:none}
     #shared-statusbar button.dismiss{background:transparent;color:#6b6250;font-size:15px;
       line-height:1;padding:6px 7px;margin:-4px -8px -4px -4px}
     .mock-pill{visibility:hidden}
     .shared-phone-only{position:absolute;left:6px;bottom:6px;z-index:3;background:rgba(61,54,39,.88);
-      color:#fff8e8;border-radius:999px;padding:3px 8px;font:700 10.5px system-ui,sans-serif;pointer-events:none}
+      color:#fff8e8;border-radius:999px;padding:3px 8px;font:700 12px inherit;pointer-events:none}
     .tile-media{position:relative}
-    #viewer-sync-state{font:600 12.5px system-ui,sans-serif;color:#3e7c59;margin-top:2px}
+    #viewer-sync-state{font:600 13px inherit;color:#3e7c59;margin-top:2px}
     #viewer-sync-state.local-only{color:#b5452f}
-    #lib-sync-count{font:600 12.5px system-ui,sans-serif;color:#6b6250;margin:6px 2px}
+    #lib-sync-count{font:600 13px inherit;color:#6b6250;margin:6px 2px}
     @media (prefers-reduced-motion:reduce){#shared-bar{animation:none}#shared-bar .dot.busy{animation:none}
       #shared-statusbar .fill{transition:none}}`;
   document.head.appendChild(css);
@@ -466,17 +469,18 @@
     bar.id = "shared-bar";
     bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${syncCountLabel()}</span>
       <span id="sh-version" style="opacity:.65;font-size:12px"></span>
-      <button id="sh-activity" class="ghost">Activity</button><button id="sh-refs" title="Sync face reference photos">Faces</button>
+      <button id="sh-activity" class="ghost">Activity</button><button id="sh-refs" title="Sync face reference photos">Faces — enrol &amp; sync</button>
       ${me.is_admin ? '<button id="sh-invite-btn" class="ghost">Invite</button>' : ""}
       <button id="sh-out" class="ghost">Sign out</button>`;
     document.body.appendChild(bar);
-    bar.onclick = e => { if (e.target === bar || e.target.id === "shared-status" || e.target.id === "shared-dot") bar.classList.toggle("open"); };
+    bar.setAttribute("role","button"); bar.setAttribute("aria-haspopup","true"); bar.setAttribute("aria-expanded","false"); bar.title="Activity, Faces, Invite, Sign out";
+    bar.onclick = e => { if (e.target.closest("button")) return; const open = bar.classList.toggle("open"); bar.setAttribute("aria-expanded", String(open)); };
     bar.querySelector("#sh-refs").onclick = syncRefs;
     bar.querySelector("#sh-activity").onclick = async () => {
       let panel = $s("#sh-activity-panel");
       if (!panel) { panel = document.createElement("div"); panel.id = "sh-activity-panel";
         panel.setAttribute("role","dialog"); panel.setAttribute("aria-label","Activity and sync");
-        panel.style.cssText = "position:fixed;left:12px;right:12px;top:64px;z-index:9001;background:#fffdf7;color:#2b2620;border:1px solid #e2d5b8;border-radius:16px;padding:16px;box-shadow:0 12px 32px rgba(61,54,39,.22);max-height:60vh;overflow:auto;overscroll-behavior:contain;font:14px system-ui";
+        panel.style.cssText = "position:fixed;left:12px;right:12px;top:64px;z-index:9001;background:#fffdf7;color:#2b2620;border:1px solid #e2d5b8;border-radius:16px;padding:16px;box-shadow:0 12px 32px rgba(61,54,39,.22);max-height:60vh;overflow:auto;overscroll-behavior:contain;font:15px inherit";
         document.body.appendChild(panel); }
       panel.style.display = "block";
       panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Faces: " + (localStorage.getItem("arkpile_faces_synced_at") ? "last synced " + new Date(localStorage.getItem("arkpile_faces_synced_at")).toLocaleString() : "not synced yet on this device") + "</p><p>Loading…</p>";
