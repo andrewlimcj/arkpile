@@ -6,17 +6,17 @@ ACCOUNT=os.environ.get("CLOUDFLARE_ACCOUNT_ID","<your-cloudflare-account-id>");S
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a):raise RuntimeError("redirect refused")
 import json as _j
-_w=open("/home/hatch/workspace/arkpile-api/worker.js").read()
-_s=open("/home/hatch/workspace/arkpile-api/shared.js").read()
-_sw=open("/home/hatch/workspace/arkpile-api/sw.js").read()
+_w=open("./worker.js").read()
+_s=open("./shared.js").read()
+_sw=open("./sw.js").read()
 import base64 as _b64
 def _icon(name):
-    return _j.dumps(_b64.b64encode(open(f"/home/hatch/workspace/ts-spaces/family-photo-sorter/assets/{name}","rb").read()).decode())
+    return _j.dumps(_b64.b64encode(open(f"../assets/{name}","rb").read()).decode())
 code=(_w.replace("__SHARED_JS__",_j.dumps(_s)).replace("__SW_JS__",_j.dumps(_sw))
         .replace("__ICON_192_B64__",_icon("icon-192.png"))
         .replace("__ICON_512_B64__",_icon("icon-512.png"))
         .replace("__APPLE_ICON_B64__",_icon("apple-touch-icon.png"))).encode()
-metadata={"main_module":"worker.js","compatibility_date":"2026-11-30","bindings":[{"name":"DB","id":os.environ.get("ARKPILE_D1_DATABASE_ID","<your-d1-database-id>"),"type":"d1"}],"keep_bindings":["secret_text"]}
+metadata={"main_module":"worker.js","compatibility_date":"2026-11-30","bindings":[{"name":"DB","id":os.environ.get("ARKPILE_D1_DATABASE_ID","<your-d1-database-id>"),"type":"d1"}],"keep_bindings":["secret_text"],"triggers":{"crons":["17 16 * * *"]}}
 boundary="----muse"+uuid.uuid4().hex
 def part(name,filename,ctype,data):
     head=f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\""

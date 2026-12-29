@@ -551,6 +551,8 @@
         people: clean.people, noPeople: clean.noPeople, fav: clean.fav, del: clean.del,
         keeper: clean.keeper, notes: clean.notes, peopleSource: clean.peopleSource,
         autoPeople: clean.autoPeople, faceChecked: clean.faceChecked,
+        status: clean.status, archiveKey: clean.archiveKey, promotedAt: clean.promotedAt,
+        rejectKey: clean.rejectKey, rejectedAt: clean.rejectedAt,
         url: item.original_url || item.preview_url || local.url,
       });
     }
@@ -1578,6 +1580,102 @@
         () => reconcileOrphans()); }
   }
 
+  /* Reference-delete propagation: clearing refs here deletes the S3
+     crops + tombstones them; other devices drop them on next sync. */
+  window.__arkpileDeleteRefs = async ids => {
+    for (const id of ids || []) {
+      try { await api("/api/refs/" + encodeURIComponent(id), { method: "DELETE" }); } catch (e) {}
+    }
+    if (ids && ids.length) banner("Face references deleted from shared pile ✓", 3500);
+  };
+
+  /* ---------- Phase 2: Promote to Glacier + rejects ---------- */
+  let promoteBusy = false;
+  async function renderSharedPromote() {
+    const host = document.querySelector("#shared-promote");
+    if (!host || !me) return;
+    let preview = null, rejects = [];
+    try { preview = await api("/api/promote/preview"); } catch (e) {}
+    try { rejects = (await api("/api/rejects")).rejects || []; } catch (e) {}
+    const c = (typeof pileCounts === "function") ? pileCounts() : { ready: [], autoreview: [], del: [] };
+    const eligible = preview ? preview.eligible : c.ready.length;
+    const unreviewed = preview ? preview.unreviewed_auto : c.autoreview.length;
+    const promoted = preview ? preview.promoted : 0;
+    host.innerHTML =
+      '<div class="shared-promote-card" id="shared-promote-card">' +
+      '<h3>Promote to archive</h3>' +
+      '<p class="small muted">' + eligible + ' reviewed &amp; settled ready · ' +
+      unreviewed + ' auto-tagged not reviewed (excluded — may be incorrect) · ' +
+      promoted + ' promoted ✓</p>' +
+      '<p class="small muted">Originals move staging → Glacier Instant Retrieval ' +
+      'archive/Year/Year-Month. Previews stay Standard for instant Library. ' +
+      'Library, Memories and Search show promoted only.</p>' +
+      '<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">' +
+      '<button class="btn primary" id="btn-shared-promote"' + (eligible && !promoteBusy ? "" : " disabled") + '>' +
+      (promoteBusy ? "Promoting…" : "Promote " + eligible + " ready item" + (eligible === 1 ? "" : "s")) + '</button>' +
+      '<button class="btn" id="btn-shared-manifest">Write manifest</button>' +
+      (c.del && c.del.length
+        ? '<button class="btn" id="btn-shared-rejects-move">Move ' + c.del.length +
+          ' delete-marked to rejects (90 days)</button>' : "") +
+      '</div><div id="shared-promote-status" aria-live="polite" style="margin-top:8px"></div>' +
+      (rejects.length
+        ? '<h4 style="margin:14px 0 4px">Rejects — rescue within 90 days</h4>' +
+          rejects.map(r => {
+            const days = r.expires_at
+              ? Math.max(0, Math.ceil((new Date(r.expires_at) - Date.now()) / 864e5)) : 90;
+            return '<div class="reject-row">' +
+              (r.preview_url ? '<img src="' + r.preview_url + '" alt="">' : "") +
+              '<span style="flex:1"><b>' + String(r.name || r.filename || "photo").replace(/</g, "&lt;") + '</b>' +
+              '<br><span class="small muted">expires in ' + days + ' days</span></span>' +
+              '<button class="btn small-btn" data-rescue="' + r.hash + '">Rescue</button></div>';
+          }).join("")
+        : '<p class="small muted" style="margin-top:10px">No rejects waiting.</p>') +
+      '</div>';
+    const status = host.querySelector("#shared-promote-status");
+    const promoteBtn = host.querySelector("#btn-shared-promote");
+    if (promoteBtn) promoteBtn.onclick = async () => {
+      promoteBusy = true; renderSharedPromote();
+      try {
+        const out = await api("/api/promote", { method: "POST", body: "{}" });
+        banner("Promoted " + out.promoted + " to Glacier ✓" +
+          (out.unreviewed_auto ? " · " + out.unreviewed_auto + " unreviewed auto-tags excluded" : ""), 6000);
+        await pull(false).catch(() => {});
+      } catch (e) { banner("Promote failed — " + friendly(e), 6000); }
+      promoteBusy = false; renderSharedPromote();
+      try { renderLibrary(true); renderPiles(); } catch (e) {}
+    };
+    const manBtn = host.querySelector("#btn-shared-manifest");
+    if (manBtn) manBtn.onclick = async () => {
+      manBtn.disabled = true; if (status) status.textContent = "Writing manifest…";
+      try {
+        const out = await api("/api/manifest", { method: "POST", body: "{}" });
+        if (status) status.textContent = "Manifest written ✓ " + out.count +
+          " items (" + out.promoted + " promoted) — manifest/catalog.json + .csv";
+      } catch (e) { if (status) status.textContent = "Manifest failed — " + friendly(e); }
+      manBtn.disabled = false;
+    };
+    const moveBtn = host.querySelector("#btn-shared-rejects-move");
+    if (moveBtn) moveBtn.onclick = async () => {
+      moveBtn.disabled = true;
+      try {
+        const out = await api("/api/rejects/move", { method: "POST", body: "{}" });
+        banner("Moved " + out.moved + " to rejects — rescue within 90 days", 5000);
+        await pull(false).catch(() => {});
+      } catch (e) { banner("Rejects move failed — " + friendly(e), 5000); }
+      renderSharedPromote();
+    };
+    host.querySelectorAll("[data-rescue]").forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api("/api/items/" + b.dataset.rescue + "/rescue", { method: "POST", body: "{}" });
+        banner("Rescued back to Sort ✓", 4000);
+        await pull(false).catch(() => {});
+      } catch (e) { banner("Rescue failed — " + friendly(e), 5000); }
+      renderSharedPromote();
+    });
+  }
+  window.__arkpileRenderSharedPromote = renderSharedPromote;
+
   /* ---------- face reference sync (D2) ---------- */
   async function syncRefs() {
     try {
@@ -1586,6 +1684,17 @@
       const data = await api("/api/bootstrap");
       const serverIds = new Set(data.refs.map(r => r.id));
       const refs = loadRefs();
+      const deletedIds = new Set(data.deleted_ref_ids || []);
+      if (deletedIds.size) {
+        let dropped = 0;
+        for (const person of Object.keys(refs)) {
+          const before = (refs[person] || []).length;
+          refs[person] = (refs[person] || []).filter(r => !r.id || !deletedIds.has(r.id));
+          dropped += before - refs[person].length;
+        }
+        if (dropped) { saveRefs(refs); try { renderFaceRefs(); } catch (e) {}
+          banner(dropped + " deleted face reference" + (dropped === 1 ? "" : "s") + " removed ✓", 3500); }
+      }
       let uploaded = 0, downloaded = 0, failed = 0, repaired = 0;
       const skippedNoThumb = {};   // person -> count, reported, never silent
       // A thumb-less reference (e.g. thumbs stripped by an old storage-quota

@@ -2667,6 +2667,11 @@ html.arkpile-shared-known #panel-tag .flow-head{padding-top:56px}
 #tag-strip .thumb .status-dot.done{background:#3e7c59}
 #tag-strip .thumb .status-dot.open{background:#d99a3d}
 #tag-strip .thumb .status-dot.reject{background:#b5452f}
+.still-sorting-btn{display:block;width:calc(100% - 32px);margin:10px 16px 0;padding:12px 16px;border:1px solid var(--line,#e3d5b8);border-radius:16px;background:var(--card,#fffdf6);font:600 14px "Public Sans",sans-serif;color:var(--ink,#3d3627);text-align:left;cursor:pointer}
+.shared-promote-card{margin:14px 16px 0;padding:16px;border-radius:20px;background:var(--card,#fffdf6);border:1px solid var(--line,#e3d5b8)}
+.shared-promote-card h3{margin:0 0 6px}
+.reject-row{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line,#eee2c8)}
+.reject-row img{width:44px;height:44px;object-fit:cover;border-radius:10px}
 </style>
 
 </head>
@@ -2703,6 +2708,7 @@ html.arkpile-shared-known #panel-tag .flow-head{padding-top:56px}
       <div class="people-chips" id="people-chips" role="group" aria-label="Filter by person"></div>
       <p id="lib-sync-count" aria-live="polite"></p>
       <div class="active-filters" id="active-filters" role="status" aria-label="Active library filters"></div>
+      <div id="still-sorting"></div>
       <div id="spotlight"></div>
       <div id="lib-stats" hidden></div>
       <div class="lib-search-row" hidden>
@@ -3020,6 +3026,7 @@ html.arkpile-shared-known #panel-tag .flow-head{padding-top:56px}
         <span class="mock-pill">ON THIS DEVICE</span>
       </div>
       <div class="note-card" style="margin-top:14px"><span class="ic" aria-hidden="true">✓</span><span>Copies filed <b>Year / Month</b> + CSV list. Rejects and duplicates left out. Originals stay put.</span></div>
+      <div id="shared-promote"></div>
       <div id="export-remembered"></div>
       <div class="summary-grid" id="export-summary"></div>
       <div id="export-stats" class="stats"></div>
@@ -3575,6 +3582,17 @@ function needsAutoReview(x){
     autoPeopleOf(x).length>0&&x.peopleSource==="auto"&&!x.autoReviewed;
 }
 function isManuallyTagged(x){return x&&(x.peopleSource==="manual"||x.peopleSource==="mixed");}
+/* Storage strategy (Andrew, 29 Dec): Sort is the inbox (staging);
+   Library / Memories / Search show Promoted only — empty until
+   Promote. Promote eligibility = reviewed/settled only: unreviewed
+   auto-tags may be incorrect and never promote. */
+function isPromoted(x){return !!x&&(x.status==="archived"||!!x.promotedAt);}
+function promoteEligible(x){
+  return !!x&&!isPromoted(x)&&x.status!=="rejected"&&peopleSettled(x)&&
+    !x.del&&!x.isDupExtra&&!isBurstReject(x)&&!needsAutoReview(x)&&!needsCheck(x);
+}
+function promotedRows(){return Array.from(state.catalog.values()).filter(isPromoted);}
+function stillSortingCount(){return Array.from(state.catalog.values()).filter(x=>!isPromoted(x)&&x.status!=="rejected").length;}
 function faceLabelText(f){
   if(PEOPLE.includes(f.label))return f.label;
   if(f.label==="too-close")return (f.between&&f.between.length?f.between.join(" or "):"Who")+"?";
@@ -4648,6 +4666,11 @@ function sanitizeCatalogEntry(r){
     posterTime:(r.posterTime!=null&&isFinite(Number(r.posterTime)))?Number(r.posterTime):null,
     aspect:(Number(r.aspect)>0&&isFinite(Number(r.aspect)))?Math.min(4,Math.max(0.25,Number(r.aspect))):null,
     updated:String(r.updated||""),
+    status:["staging","archived","rejected"].includes(r.status)?r.status:"staging",
+    archiveKey:String(r.archive_key||r.archiveKey||""),
+    promotedAt:String(r.promoted_at||r.promotedAt||""),
+    rejectKey:String(r.reject_key||r.rejectKey||""),
+    rejectedAt:String(r.rejected_at||r.rejectedAt||""),
   };
 }
 function catalogEntryFor(item){
@@ -4668,6 +4691,9 @@ function catalogEntryFor(item){
     size:item.size,type:item.type,aspect:(item.aspect>0&&isFinite(item.aspect))?Math.round(item.aspect*1000)/1000:null,
     duration:(item.duration!=null&&isFinite(item.duration))?item.duration:null,
     posterTime:(item.posterTime!=null&&isFinite(item.posterTime))?item.posterTime:null,
+    status:item.status||"staging",archive_key:item.archiveKey||"",
+    promoted_at:item.promotedAt||"",reject_key:item.rejectKey||"",
+    rejected_at:item.rejectedAt||"",
     updated:new Date().toISOString()};
 }
 function saveItem(item){if(item.hash)catalogPut(catalogEntryFor(item));}
@@ -4880,6 +4906,8 @@ function catalogItemFromRow(row){
     dismissedFaces:dismissedFacesOf(row),
     duration:(row.duration!=null?row.duration:null),
     posterTime:(row.posterTime!=null?row.posterTime:null),
+    status:row.status||"staging",archiveKey:row.archiveKey||"",
+    promotedAt:row.promotedAt||"",rejectKey:row.rejectKey||"",rejectedAt:row.rejectedAt||"",
     videoFrames:null,selectedFrameIdx:0,posterFrameIdx:0,
     keyframeThumb:"",videoUncertainCount:0,videoCheckError:"",
     dupCount:1,isDupExtra:false,
@@ -5083,7 +5111,8 @@ function pileCounts(){
        Library count before and after a reload */
     favourites:it.filter(x=>x.fav&&!x.isDupExtra),
     del:it.filter(x=>x.del&&!x.isDupExtra),
-    ready:it.filter(x=>peopleSettled(x)&&!x.del&&!x.isDupExtra&&!isBurstReject(x)),
+    ready:it.filter(promoteEligible),
+    promoted:it.filter(isPromoted),
     total:new Set(it.map(x=>x.hash)).size,
     batchCount:state.items.filter(x=>x.file).length,
     libraryCount:state.catalog.size,
@@ -5162,7 +5191,7 @@ function renderPiles(){
      desc:"Mark only — originals never deleted."},
     {key:"ready",label:"Ready to export",icon:"✅",count:c.ready.length,collection:true,
      disabled:!c.ready.length,
-     desc:"Tagged and kept"+
+     desc:"Reviewed & settled — safe to promote"+
        (c.burstRejects.length?" ("+c.burstRejects.length+" reject"+(c.burstRejects.length===1?"":"s")+" excluded)":"")},
   ];
   /* The empty state (and the CSS that hides the pile rows with it) is
@@ -5269,7 +5298,7 @@ function updateSteps(){
   const c=pileCounts();
   const actionable=checksTotal(c);
   $("#step-add-sub").textContent=c.batchCount?c.batchCount+" in batch"
-    :c.libraryCount?c.libraryCount+" in Library":"photos & videos";
+    :c.promoted.length?c.promoted.length+" promoted":"photos & videos";
   $("#step-piles-sub").textContent=!c.total?"what needs you"
     :actionable?actionable+" need"+(actionable===1?"s":"")+" you":"all sorted ✓";
   const tagged=pileUniverse().filter(peopleSettled).length;
@@ -8658,7 +8687,9 @@ function clearPersonRefs(person,btn){
     return;
   }
   if(btn)delete btn.dataset.armed;
-  const refs=loadRefs();refs[person]=[];saveRefs(refs);
+  const refs=loadRefs();const clearedIds=(refs[person]||[]).map(r=>r.id).filter(Boolean);
+  refs[person]=[];saveRefs(refs);
+  if(window.__arkpileDeleteRefs)window.__arkpileDeleteRefs(clearedIds).catch(()=>{});
   state.items.forEach(it=>{
     if(it.faceResults)it.faceResults=it.faceResults.map(f=>
       f.manual?f:Object.assign({},f,{label:"unmatched",between:[]}));
@@ -8981,8 +9012,16 @@ function renderLibrary(force){
   if(!force&&sig===__libSig&&document.querySelector(".lib-grid .tile"))return;
   __libSig=sig;
   const sort=$("#lib-sort")?$("#lib-sort").value:"new";
-  const rows=Array.from(state.catalog.values()).sort((a,b)=>
+  const rows=promotedRows().sort((a,b)=>
     sort==="old"?(a.date||"").localeCompare(b.date||""):(b.date||"").localeCompare(a.date||""));
+  const sortingN=stillSortingCount();
+  const sortBanner=$("#still-sorting");
+  if(sortBanner){
+    sortBanner.innerHTML=sortingN
+      ?'<button type="button" class="still-sorting-btn" id="btn-still-sorting">Still sorting ('+sortingN+') — in Sort, not Library yet →</button>':"";
+    const sb=$("#btn-still-sorting");
+    if(sb)sb.addEventListener("click",()=>{showScreen("sort");gotoStep("piles");});
+  }
   const stats=[
     [rows.length,"in library","__all"],
     ...PEOPLE.map(person=>[rows.filter(r=>peopleOf(r).includes(person)).length,person,person]),
@@ -9024,6 +9063,18 @@ function renderLibrary(force){
   const importBtn=$("#btn-catalog-import");if(importBtn)importBtn.disabled=state.libraryBusy;
   const exportBtn=$("#btn-catalog-export");if(exportBtn)exportBtn.disabled=state.libraryBusy;
   $("#lib-empty").classList.toggle("hidden",rows.length>0);
+  if(!rows.length){
+    const eh=$("#lib-empty h3"),ep=$("#lib-empty p"),eb=$("#btn-lib-add");
+    if(state.catalog.size&&sortingN){
+      if(eh)eh.textContent="Nothing promoted yet";
+      if(ep)ep.textContent="Library shows promoted photos only. "+sortingN+" still sorting in Sort — review, then Promote.";
+      if(eb)eb.textContent="Go to Sort";
+    }else{
+      if(eh)eh.textContent="Nothing in the library yet";
+      if(ep)ep.textContent="Add photos to start. Everything stays on this device.";
+      if(eb)eb.textContent="Add photos";
+    }
+  }
   $("#btn-lib-clear-search").classList.toggle("hidden",!($("#lib-search").value||"").trim());
   const libStatus=$("#lib-status");
   if(libStatus&&!state.catalogWarned){
@@ -9524,7 +9575,7 @@ function ageBucketRangeText(child,months){
 }
 function ageBucketsFor(child,rows){
   const map=new Map();
-  (rows||Array.from(state.catalog.values())).forEach(row=>{
+  (rows||promotedRows()).forEach(row=>{
     const months=ageMonthsForRow(child,row);
     if(months==null)return;
     if(!map.has(months))map.set(months,[]);
@@ -9579,7 +9630,7 @@ function memoriesForHash(hash){
     .sort((a,b)=>a.name.localeCompare(b.name));
 }
 function memoryMembers(mem){
-  return mem.memberHashes.map(h=>state.catalog.get(h)).filter(Boolean)
+  return mem.memberHashes.map(h=>state.catalog.get(h)).filter(r=>r&&isPromoted(r))
     .sort((a,b)=>(a.date||"").localeCompare(b.date||""));
 }
 function memoryMissingCount(mem){
@@ -11550,7 +11601,7 @@ function exportSelection(){
   const includeRejects=$("#include-burst-rejects")&&$("#include-burst-rejects").checked;
   /* copies need the original file in this session; resumed Library
      placeholders have previews/tags only and are never copied */
-  return state.items.filter(it=>it.file&&!it.del&&!it.isDupExtra&&
+  return state.items.filter(it=>it.file&&!it.del&&!it.isDupExtra&&!needsAutoReview(it)&&
     (includeRejects||!isBurstReject(it))&&(peopleSettled(it)||includeUntagged));
 }
 /* D6: copies are filed Year / Month only — people live in the catalog
@@ -11578,7 +11629,8 @@ function exportPathsFor(sel){
 }
 function renderExport(){
   const c=pileCounts();const sel=exportSelection();
-  const stats=[[sel.length,"copies to export"],[c.ready.length,"tagged & kept"],
+  const stats=[[sel.length,"copies to export"],[c.ready.length,"ready to promote (reviewed)"],
+    [c.autoreview.length,"auto-tags NOT reviewed (excluded)"],[c.promoted.length,"promoted ✓"],
     [c.needs.length,"need people / check"],[c.del.length,"delete-marked (left out)"],
     [state.items.filter(x=>x.isDupExtra).length,"extra duplicate"+(state.items.filter(x=>x.isDupExtra).length===1?"":"s")+" (left out)"],
     [c.burstRejects.length,"burst reject"+(c.burstRejects.length===1?"":"s")+" (left out)"],
@@ -11631,6 +11683,7 @@ function renderExport(){
   else if(sel.length&&c.burstRejects.length&&!state.exportBusy)
     $("#export-status").innerHTML='<p class="small muted"><b>'+c.burstRejects.length+' burst reject'+(c.burstRejects.length===1?"":"s")+' left out</b> (in the CSV).</p>';
   bindGoto($("#export-status"));
+  if(window.__arkpileRenderSharedPromote)window.__arkpileRenderSharedPromote().catch(()=>{});
 }
 function setExportBusy(busy,btn,label){
   state.exportBusy=busy;
@@ -11691,6 +11744,8 @@ async function exportToFolder(){
       status.innerHTML=statusLine("Copying "+(i+1)+" of "+sel.length+" — "+item.name,Math.round((i+1)/sel.length*100));
     }
     state.lastExport={written};
+    sel.forEach(it=>{it.status="archived";it.promotedAt=new Date().toISOString();saveItem(it);});
+    renderLibrary();
     setExportBusy(false,$("#btn-export-folder"));
     status.innerHTML="";
     exportDone('<p><b>Done — '+written.length+' cop'+(written.length===1?"y":"ies")+' written.</b> <span class="muted">Originals untouched.</span></p>'+
@@ -11796,6 +11851,8 @@ async function exportZip(){
       status.innerHTML=statusLine("Packing copies… "+Math.round(frac*100)+"%",frac*100);
     });
     downloadBlob(blob,"arkpile-photos.zip");
+    sel.forEach(it=>{it.status="archived";it.promotedAt=new Date().toISOString();saveItem(it);});
+    renderLibrary();
     setExportBusy(false,$("#btn-export-zip"));
     status.innerHTML="";
     exportDone('<p><b>✓ ZIP downloaded</b> <span class="muted">'+sel.length+' copies + CSV. Originals untouched.</span></p>');
@@ -12307,7 +12364,7 @@ function init(){
   });
   $$("[data-clear-library]").forEach(b=>b.addEventListener("click",openClearLibraryConfirm));
   $("#btn-lib-add").addEventListener("click",()=>{
-    $("#tab-sort").click();gotoStep("add");
+    $("#tab-sort").click();gotoStep(stillSortingCount()&&!promotedRows().length?"piles":"add");
   });
   $("#btn-catalog-export").addEventListener("click",exportCatalogJSON);
   $("#btn-catalog-import").addEventListener("click",()=>$("#input-catalog").click());
@@ -12429,7 +12486,7 @@ const VIEWS={sort:"#view-sort",library:"#view-library",memories:"#view-memories"
 let currentScreen="library",lastMain="library",suppressPilesOnce=false;const scrollMemory={};
 let activeCollection=null; /* named smart collection currently filtering Library */
 let sigChips="",sigSpot="",sigAgeRow="",sigSmart="",sigSearchHome="";
-const catalogRows=()=>Array.from(state.catalog.values());
+const catalogRows=()=>promotedRows(); /* Search/Memories: promoted only */
 const plural=(n,w)=>n+" "+w+(n===1?"":"s");
 function coverImg(row,icon,focal){
   const p=row?previewFor(row.hash):null;
@@ -12990,10 +13047,10 @@ function renderSearchResults(){
   if(line)line.querySelectorAll("[data-parsed-remove]").forEach(b=>b.addEventListener("click",()=>{
     const input=$("#search-input");input.value=input.value.replace(new RegExp(b.dataset.parsedRemove.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"i"),"").replace(/\s+/g," ").trim();renderSearchResults();}));
   if(!rows.length){
-    const untagged=catalogRows().filter(r=>needsPeople(r)&&!isNoPeople(r)&&!isBurstReject(r)).length;
+    const untagged=stillSortingCount();
     box.innerHTML='<div class="empty search-empty"><h3>No matches for “'+esc(q)+'”</h3>'+
       '<p class="muted">'+(untagged
-        ?plural(untagged,"item")+" still need people — untagged photos only match by date or filename."
+        ?plural(untagged,"item")+" still sorting — Search shows promoted photos only."
         :"Try fewer words — every word must match.")+'</p>'+
       '<p class="search-empty-actions"><button class="btn primary" id="search-zero-clear">Clear search</button>'+
       (untagged?'<button class="btn" id="search-zero-tag">Tag '+plural(untagged,"item")+' →</button>':"")+

@@ -164,11 +164,12 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/6655cf23-bac2-4485-af34-93d3003b85cf/query", JSON.stringify({ sql })],
+    "/d1/database/<your-d1-database-id>/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
 async function cleanup() {
+  try { await api("/api/manifest", { method: "POST", body: "{}" }); } catch {}
   for (const key of testKeys) {
     try {
       execFileSync(join(homedir(), ".local/bin/aws"),
@@ -470,6 +471,101 @@ async function main() {
     return "ref synced with presigned crop URL";
   });
 
+
+  /* ----- Phase 2: promote / rejects / manifest / ref-delete ----- */
+  const h5 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "5auto")]));
+  testHashes.push(h5); testKeys.push(`staging/${h5}/e2e-auto.jpg`);
+  const h6 = sha256(Buffer.concat([media.jpg, Buffer.from(RUN + "6rej")]));
+  testHashes.push(h6); testKeys.push(`staging/${h6}/e2e-reject.jpg`, `rejects/${h6}/e2e-reject.jpg`);
+  async function seedItem(hash, name, extra) {
+    const p = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method: "PUT", key: `staging/${hash}/${name}` }) });
+    const put = await fetch(p.body.url, { method: "PUT", body: media.jpg,
+      headers: { "Content-Type": "image/jpeg" } });
+    assert(put.ok, "seed PUT " + put.status);
+    const c = await api("/api/items", { method: "POST", body: JSON.stringify({
+      hash, entry: entryFor(hash, name, { date: "2026-12-20T00:00:00Z", ...extra }),
+      staging_key: `staging/${hash}/${name}` }) });
+    assert(c.status === 200, JSON.stringify(c.body));
+  }
+  await test("promote: unreviewed auto-tags excluded, reviewed -> Glacier IR idempotent", async () => {
+    await seedItem(h5, "e2e-auto.jpg", { people: ["E2EPerson"], autoPeople: ["E2EPerson"],
+      peopleSource: "auto", autoReviewed: false });
+    const preview = await api("/api/promote/preview");
+    assert(preview.body.unreviewed_auto >= 1, "preview unreviewed " + JSON.stringify(preview.body));
+    const blocked = await api("/api/promote", { method: "POST",
+      body: JSON.stringify({ hashes: [h5] }) });
+    assert(blocked.body.promoted === 0 && blocked.body.unreviewed_auto === 1,
+      "unreviewed auto promoted: " + JSON.stringify(blocked.body).slice(0, 250));
+    // h1 is manual/settled: promote it (restore drill item).
+    await api(`/api/items/${h1}`, { method: "PUT", body: JSON.stringify({
+      entry: entryFor(h1, "e2e-photo.jpg", { date: "2026-12-20T00:00:00Z",
+        people: ["E2EPerson"], peopleSource: "manual", autoReviewed: true }) }) });
+    const out = await api("/api/promote", { method: "POST",
+      body: JSON.stringify({ hashes: [h1] }) });
+    assert(out.body.promoted === 1, "promote h1 " + JSON.stringify(out.body).slice(0, 300));
+    const res = out.body.results[0];
+    assert(/^archive\/2026\/2026-12\//.test(res.archive_key), "archive key " + res.archive_key);
+    assert(res.storage_class === "GLACIER_IR", "storage class " + res.storage_class);
+    testKeys.push(res.archive_key);
+    const again = await api("/api/promote", { method: "POST",
+      body: JSON.stringify({ hashes: [h1] }) });
+    assert(again.body.already === 1 && again.body.promoted === 0,
+      "promote not idempotent " + JSON.stringify(again.body).slice(0, 200));
+    const b = await api("/api/bootstrap");
+    const item = b.body.items.find(i => i.hash === h1);
+    assert(item.status === "archived" && item.archive_key === res.archive_key && item.preview_url,
+      "bootstrap promoted state " + JSON.stringify(item).slice(0, 250));
+    // Restore drill: presigned GET of archive original returns exact bytes.
+    const g = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method: "GET", key: res.archive_key }) });
+    const got = Buffer.from(await (await fetch(g.body.url)).arrayBuffer());
+    assert(got.equals(media.jpg), "restore drill bytes differ " + got.length + " vs " + media.jpg.length);
+    return "auto excluded, h1 Glacier IR " + res.archive_key + ", idempotent, restore bytes exact";
+  });
+  await test("rejects 90d move + rescue", async () => {
+    await seedItem(h6, "e2e-reject.jpg", { people: ["E2EPerson"], peopleSource: "manual", del: true });
+    const mv = await api("/api/rejects/move", { method: "POST",
+      body: JSON.stringify({ hashes: [h6] }) });
+    assert(mv.body.moved === 1, JSON.stringify(mv.body).slice(0, 250));
+    const list = await api("/api/rejects");
+    const rej = list.body.rejects.find(r => r.hash === h6);
+    assert(rej && rej.expires_at, "reject missing/expiry " + JSON.stringify(list.body).slice(0, 200));
+    const days = (new Date(rej.expires_at) - Date.now()) / 864e5;
+    assert(days > 89 && days <= 90.1, "expiry days " + days);
+    const rescue = await api(`/api/items/${h6}/rescue`, { method: "POST", body: "{}" });
+    assert(rescue.body.ok && rescue.body.staging_key, JSON.stringify(rescue.body));
+    const list2 = await api("/api/rejects");
+    assert(!list2.body.rejects.some(r => r.hash === h6), "rescued still in rejects");
+    return "moved, expires ~90d, rescued to staging";
+  });
+  await test("manifest JSON+CSV in bucket", async () => {
+    const out = await api("/api/manifest", { method: "POST", body: "{}" });
+    assert(out.body.ok && out.body.count >= 1 && out.body.promoted >= 1,
+      JSON.stringify(out.body).slice(0, 200));
+    for (const key of ["manifest/catalog.json", "manifest/catalog.csv"]) {
+      const g = await api("/api/presign", { method: "POST",
+        body: JSON.stringify({ method: "GET", key }) });
+      const r = await fetch(g.body.url);
+      assert(r.ok, key + " GET " + r.status);
+      const text = await r.text();
+      assert(text.includes(h1), key + " missing promoted hash");
+    }
+    return "manifest count=" + out.body.count + " promoted=" + out.body.promoted;
+  });
+  await test("reference delete propagates (S3 crop + tombstone)", async () => {
+    const del = await api("/api/refs/" + refId, { method: "DELETE" });
+    assert(del.body.ok, JSON.stringify(del.body));
+    const b = await api("/api/bootstrap");
+    assert(!b.body.refs.some(r => r.id === refId), "deleted ref still in bootstrap");
+    assert((b.body.deleted_ref_ids || []).includes(refId), "tombstone missing");
+    const g = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method: "GET", key: `face-references/E2EPerson/${refId}.jpg` }) });
+    const r = await fetch(g.body.url);
+    assert(r.status === 404, "ref crop still in S3: " + r.status);
+    return "crop deleted, tombstone in bootstrap";
+  });
+
   await test("stall watchdog + stale BG cleanup + boot watchdog (code paths)", async () => {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
@@ -751,8 +847,10 @@ async function main() {
         "[...document.querySelectorAll('button')].find(b=>/Library/.test(b.innerText))?.click()");
       await new Promise(r => setTimeout(r, 3000));
       const tiles = await chrome.evaluate("document.querySelectorAll('.lib-grid .tile').length");
-      assert(tiles >= files.length, `only ${tiles} library tiles for ${files.length} files`);
-      return `${files.length} files added, ${tiles} library tiles`;
+      const sorting = await chrome.evaluate("document.querySelector('#still-sorting')?.innerText||''");
+      assert(tiles === 0 && /Still sorting/.test(sorting),
+        `library not promoted-only: tiles=${tiles} sorting=${sorting}`);
+      return `${files.length} files added, Library promoted-only (0 tiles, ${sorting})`;
     });
     await test("batch Add 15 mixed files + visibility toggle", async () => {
       await chrome.navigate(LOCAL + "/pages");
@@ -787,10 +885,10 @@ async function main() {
       await chrome.evaluate(
         "[...document.querySelectorAll('button')].find(b=>/Library/.test(b.innerText))?.click()");
       const tilesOk = await chrome.waitFor(
-        "document.querySelectorAll('.lib-grid .tile').length >= 15", 30000);
+        "/Still sorting/.test(document.querySelector('#still-sorting')?.innerText||'')", 30000);
       const tiles = await chrome.evaluate("document.querySelectorAll('.lib-grid .tile').length");
-      assert(tilesOk, `only ${tiles} tiles after 15-file batch`);
-      return `15 mixed files added, ${tiles} library tiles, visibility toggle survived`;
+      assert(tilesOk && tiles === 0, `library not promoted-only after batch: tiles=${tiles}`);
+      return `15 mixed files added, Library promoted-only + Still sorting, visibility toggle survived`;
     });
     await test("cold boot seeded 157 catalog/165 previews/25 videos, blob caps", async () => {
       await chrome.navigate(LOCAL + "/pages");
@@ -802,7 +900,7 @@ async function main() {
           const blob=new Blob([new Uint8Array(500000)],{type:"image/jpeg"});
           for(let i=0;i<165;i++){const h=String(i).padStart(64,"0");
             if(i<157)tx.objectStore("catalog").put({hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
-              captured:"2026-12-01T00:00:00Z",people:[],faceBoxes:[]});
+              date:"2026-12-01T00:00:00Z",people:[],faceBoxes:[],status:"archived",status:"archived"});
             tx.objectStore("previews").put({hash:h,blob,size:blob.size});
             if(i<25)tx.objectStore("videos").put({hash:h,blob:new Blob([new Uint8Array(5000000)],{type:"video/mp4"}),size:5000000});
           }
@@ -849,7 +947,7 @@ async function main() {
         state.catalog.clear();
         for (let i=0;i<60;i++){const h=String(i).padStart(64,"0");
           state.catalog.set(h,{hash:h,name:"age"+i+".jpg",size:200000,type:"image/jpeg",
-            date:"2026-12-20T00:00:00Z",people:["Kid"],faceBoxes:[]});}
+            date:"2026-12-20T00:00:00Z",people:["Kid"],faceBoxes:[],status:"archived"});}
         document.querySelector('[data-nav="search"]').click();
         const inp=document.querySelector("#search-input");
         inp.value="Kid 3y 11m"; inp.dispatchEvent(new Event("input",{bubbles:true}));
@@ -872,7 +970,7 @@ async function main() {
         state.catalog.clear();
         for (let i=0;i<4;i++){const h=String(i).padStart(64,"0");
           state.catalog.set(h,{hash:h,name:"age"+i+".jpg",size:200000,type:"image/jpeg",
-            date:"2026-12-20T00:00:00Z",people:[i%2?"Tot":"Kid"],faceBoxes:[]});}
+            date:"2026-12-20T00:00:00Z",people:[i%2?"Tot":"Kid"],faceBoxes:[],status:"archived"});}
         
         document.querySelector('[data-nav="memories"]').click();
       })()`);
@@ -908,7 +1006,7 @@ async function main() {
           const hue=(i*47)%360;
           window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/><circle cx="200" cy="140" r="70" fill="hsl('+((hue+90)%360)+',70%,75%)"/></svg>'));
           state.catalog.set(h,{hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
-            date:i<50?"2026-11-20T00:00:00Z":"2026-12-20T00:00:00Z",people:i%2?["Tot","Kid"]:["Kid","Tot"],faceBoxes:[]});}
+            date:i<50?"2026-11-20T00:00:00Z":"2026-12-20T00:00:00Z",people:i%2?["Tot","Kid"]:["Kid","Tot"],faceBoxes:[],status:"archived"});}
         sigAgeRow=""; sigAgeCards=""; sigMemShelf=""; sigSmart="";
         document.querySelector('[data-nav="memories"]').click();
       })()`);
@@ -985,7 +1083,7 @@ async function main() {
         const px = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
         state.catalog.clear();
         for (let i=0;i<157;i++){const h=String(i).padStart(64,"0");
-          state.catalog.set(h,{hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",date:"2026-12-01T00:00:00Z",people:[],faceBoxes:[]});
+          state.catalog.set(h,{hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",date:"2026-12-01T00:00:00Z",people:[],faceBoxes:[],status:"archived"});
           window.__arkpileSharedPreviews.set(h, px);}
         state.libShown = 60; renderLibrary(true);
       })()`);
@@ -1048,7 +1146,7 @@ async function main() {
           window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/><circle cx="200" cy="140" r="70" fill="hsl('+((hue+90)%360)+',70%,75%)"/></svg>'));
           state.catalog.set(h,{hash:h,name:"seed"+i+".jpg",size:200000,type:"image/jpeg",
             date:i<50?"2026-11-20T00:00:00Z":"2026-12-20T00:00:00Z",
-            people:i<60?["Kid"]:["Tot"],autoPeople:[],faceBoxes:[],notes:""});}
+            people:i<60?["Kid"]:["Tot"],autoPeople:[],faceBoxes:[],notes:"",status:"archived"});}
         state.items=[...state.catalog.values()].slice(0,43).map((r,i)=>({id:"f"+i,hash:r.hash,name:r.name,size:1000,
           type:"image/jpeg",isVideo:false,isHeic:false,date:new Date(r.date),people:[],autoPeople:[],
           faceBoxes:[],faceResults:[{box:{x:.38,y:.08,w:.24,h:.16},label:"unmatched",between:[]}],
@@ -1143,6 +1241,52 @@ async function main() {
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "sort/add/tag/library/search/viewer/memory/enrol proof screenshots flow-*.png";
+    });
+
+    await test("promoted-only Library/Search/Memories + Still sorting (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-09",Tot:"2026-01-26"}; refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        for(let i=0;i<30;i++){const h=String(700+i).padStart(64,"0");const hue=(i*47)%360;
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+hue+',65%,55%)"/></svg>'));
+          state.catalog.set(h,{hash:h,name:"mix"+i+".jpg",size:200000,type:"image/jpeg",
+            date:"2026-12-20T00:00:00Z",people:["Kid"],autoPeople:i>=20?["Kid"]:[],peopleSource:i>=20?"auto":"manual",
+            autoReviewed:i<20,faceBoxes:[],notes:"",status:i<10?"archived":"staging"});}
+        state.items=[...state.catalog.values()].map((r,i)=>({id:"m"+i,hash:r.hash,name:r.name,size:1000,
+          type:"image/jpeg",isVideo:false,isHeic:false,date:new Date(r.date),people:r.people,autoPeople:r.autoPeople,
+          peopleSource:r.peopleSource,autoReviewed:r.autoReviewed,faceBoxes:[],faceResults:[],
+          fav:false,del:false,keeper:0,notes:"",url:"",status:r.status}));
+        document.querySelector('[data-nav="library"]').click(); renderLibrary(true);
+      })()`);
+      await new Promise(r=>setTimeout(r,800)); await shot("storage-library.png");
+      const lib = await chrome.evaluate(`({tiles:document.querySelectorAll('#lib-list .tile').length,
+        sorting:document.querySelector('#still-sorting')?.innerText||""})`);
+      assert(lib.tiles===10 && /Still sorting \\(20\\)/.test(lib.sorting),
+        "library promoted-only "+JSON.stringify(lib));
+      await chrome.evaluate(`document.querySelector('[data-nav="search"]').click();
+        const i=document.querySelector('#search-input');i.value="Kid";i.dispatchEvent(new Event("input",{bubbles:true}));`);
+      await new Promise(r=>setTimeout(r,700));
+      const search = await chrome.evaluate(`({tiles:document.querySelectorAll('#search-results .tile').length,
+        line:document.querySelector('#search-results-line')?.innerText||""})`);
+      assert(search.tiles===10, "search promoted-only "+JSON.stringify(search));
+      await chrome.evaluate(`document.querySelector('[data-nav="sort"]').click();gotoStep("export");`);
+      await new Promise(r=>setTimeout(r,800)); await shot("storage-promote.png");
+      const exp = await chrome.evaluate(`document.querySelector('#panel-export')?.innerText||""`);
+      assert(/ready to promote \\(reviewed\\)/.test(exp) && /auto-tags NOT reviewed \\(excluded\\)/.test(exp),
+        "promote counts missing: "+exp.slice(0,400));
+      const counts = await chrome.evaluate(`(() => { const c=pileCounts();
+        return {ready:c.ready.length,auto:c.autoreview.length,promoted:c.promoted.length}; })()`);
+      assert(counts.ready===10 && counts.auto===10 && counts.promoted===10,
+        "eligibility counts "+JSON.stringify(counts));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "Library/Search 10 promoted, Still sorting (20), ready10/auto-excluded10/promoted10, screenshots storage-*.png";
     });
   } catch (e) {
     record("browser suite launch", false, e.message);

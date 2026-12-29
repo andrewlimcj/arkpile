@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-29-flowfix8";
+const APP_VERSION = "2026-12-29-storage1";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -94,23 +94,47 @@ async function presign(env, method, key, expires = 900, extra = {}) {
 }
 /* Signed S3 request from the Worker itself (list/head only — photo
    bytes still travel phone <-> S3 directly). */
-async function s3SignedFetch(env, method, key, query = {}) {
+async function s3SignedFetch(env, method, key, query = {}, opts = {}) {
   const now = new Date(), amz = now.toISOString().replace(/[:-]|\.\d{3}/g, ""), date = amz.slice(0, 8);
   const scope = `${date}/${REGION}/s3/aws4_request`;
   const qs = Object.keys(query).sort()
     .map(n => `${encodeURIComponent(n)}=${encodeURIComponent(query[n])}`).join("&");
   const canonPath = key ? "/" + key.split("/").map(encodeURIComponent).join("/") : "/";
-  const payloadHash = await sha256hex("");
-  const canon = `${method}\n${canonPath}\n${qs}\nhost:${S3_HOST}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amz}\n\nhost;x-amz-content-sha256;x-amz-date\n${payloadHash}`;
+  const body = opts.body || "";
+  const payloadHash = await sha256hex(body);
+  const extra = {};
+  for (const [k, v] of Object.entries(opts.headers || {})) extra[k.toLowerCase()] = String(v).trim();
+  const headers = { host: S3_HOST, "x-amz-content-sha256": payloadHash, "x-amz-date": amz, ...extra };
+  const names = Object.keys(headers).sort();
+  const canon = `${method}\n${canonPath}\n${qs}\n` +
+    names.map(n => `${n}:${headers[n]}\n`).join("") + `\n${names.join(";")}\n${payloadHash}`;
   const sts = `AWS4-HMAC-SHA256\n${amz}\n${scope}\n${await sha256hex(canon)}`;
   const sig = hex(await hmac(await signingKey(env, date), sts));
+  const { host, ...sendHeaders } = headers;
   return fetch(`https://${S3_HOST}${canonPath}${qs ? "?" + qs : ""}`, {
-    method,
-    headers: {
-      "x-amz-date": amz, "x-amz-content-sha256": payloadHash,
-      Authorization: `AWS4-HMAC-SHA256 Credential=${env.AWS_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}`,
-    },
+    method, ...(body ? { body } : {}),
+    headers: { ...sendHeaders,
+      Authorization: `AWS4-HMAC-SHA256 Credential=${env.AWS_ACCESS_KEY_ID}/${scope}, SignedHeaders=${names.join(";")}, Signature=${sig}` },
   });
+}
+const s3Head = (env, key) => s3SignedFetch(env, "HEAD", key);
+const s3Delete = (env, key) => s3SignedFetch(env, "DELETE", key);
+async function s3Copy(env, srcKey, dstKey, storageClass) {
+  const headers = {
+    "x-amz-copy-source": `/${BUCKET}/` + srcKey.split("/").map(encodeURIComponent).join("/"),
+    "x-amz-metadata-directive": "COPY",
+  };
+  if (storageClass) headers["x-amz-storage-class"] = storageClass;
+  const r = await s3SignedFetch(env, "PUT", dstKey, {}, { headers });
+  const text = await r.text().catch(() => "");
+  if (!r.ok || /<Error>/.test(text)) throw new Error("s3 copy " + r.status + " " + text.slice(0, 160));
+  return r;
+}
+async function s3PutText(env, key, text, contentType) {
+  const r = await s3SignedFetch(env, "PUT", key, {}, { body: text,
+    headers: { "content-type": contentType } });
+  if (!r.ok) throw new Error("s3 put " + key + " " + r.status);
+  return r;
 }
 /* First staging object key for a hash, or "" — lets the client recover
    originals that landed before their catalog row was created. */
@@ -344,6 +368,14 @@ async function event(env, hash, actor, action, detail) {
 let indexesReadyAt=0;
 async function ensureIndexes(env){
   if(Date.now()-indexesReadyAt<3600e3)return;
+  try {
+    const cols = await env.DB.prepare("PRAGMA table_info(items)").all();
+    const have = new Set((cols.results || []).map(c => c.name));
+    for (const [name, type] of [["archive_key","TEXT"],["promoted_at","TEXT"],
+        ["reject_key","TEXT"],["rejected_at","TEXT"],["entry_json","TEXT"],
+        ["staging_key","TEXT"],["preview_key","TEXT"],["added_by","TEXT"],["added_at","TEXT"]])
+      if (!have.has(name)) await env.DB.prepare(`ALTER TABLE items ADD COLUMN ${name} ${type}`).run();
+  } catch (e) {}
   await env.DB.batch([
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_captured ON items(captured_at,hash)"),
@@ -356,13 +388,17 @@ function entryFromRow(row) {
   let entry = {};
   try { entry = JSON.parse(row.entry_json || "{}"); } catch (e) {}
   return { ...entry, hash: row.hash, version: row.version, added_by: row.added_by || "",
-    staging_key: row.staging_key || "", preview_key: row.preview_key || "", status: row.status || "staging" };
+    staging_key: row.staging_key || "", preview_key: row.preview_key || "",
+    archive_key: row.archive_key || "", status: row.status || "staging",
+    promoted_at: row.promoted_at || "", reject_key: row.reject_key || "",
+    rejected_at: row.rejected_at || "" };
 }
 async function itemPayload(env, row) {
   const e = entryFromRow(row);
   if (row.preview_key) e.preview_url = await presign(env, "GET", row.preview_key, 3600);
   const isVideo = /^video\//.test(row.media_type || "") || /\.(mov|mp4|m4v|webm|3gp)$/i.test(row.filename || "");
-  if (isVideo && row.staging_key) e.original_url = await presign(env, "GET", row.staging_key, 3600);
+  const originalKey = row.archive_key || row.staging_key;
+  if (isVideo && originalKey) e.original_url = await presign(env, "GET", originalKey, 3600);
   return e;
 }
 async function upsertItem(env, user, body, isCreate) {
@@ -376,7 +412,7 @@ async function upsertItem(env, user, body, isCreate) {
   });
   const existing = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
   if (!existing && !isCreate) return err("item not found", 404); // edits never create rows
-  if (isCreate && (!existing || !existing.staging_key)) {
+  if (isCreate && (!existing || (!existing.staging_key && !existing.archive_key))) {
     // Row creation requires a verified original in staging.
     const sk = String(body.staging_key || "");
     if (!sk || !KEY_RE.test(sk) || !sk.startsWith(`staging/${hash}/`))
@@ -388,7 +424,7 @@ async function upsertItem(env, user, body, isCreate) {
     }
     if (found !== sk) return err("original not in staging", 409);
   }
-  if (existing && isCreate && existing.staging_key) {
+  if (existing && isCreate && (existing.staging_key || existing.archive_key)) {
     await event(env, hash, user.name, "also_added", {});
     return json({ ok: true, deduped: true, item: await itemPayload(env, existing) });
   }
@@ -452,6 +488,125 @@ async function upsertItem(env, user, body, isCreate) {
   await event(env, hash, user.name, isCreate ? "added" : "updated", { people });
   const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
   return json({ ok: true, deduped: false, item: await itemPayload(env, row) });
+}
+
+
+/* ---------- Phase 2: promote / manifest / rejects ---------- */
+function promoteEligibility(row) {
+  let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
+  const people = Array.isArray(e.people) ? e.people : [];
+  const autoPeople = (Array.isArray(e.autoPeople) ? e.autoPeople : []).filter(x => people.includes(x));
+  const unreviewedAuto = autoPeople.length > 0 && e.peopleSource === "auto" && !e.autoReviewed;
+  const uncertain = Array.isArray(e.faceBoxes) && e.faceBoxes.some(f =>
+    f && (f.label === "too-close" || f.label === "unmatched")) && !e.faceChecked;
+  const burstReject = !!(e.burstGroup && e.burstReviewed === true && !e.fav);
+  const settled = people.length > 0 || !!e.noPeople;
+  const reasons = [];
+  if (row.status === "archived" && row.archive_key) reasons.push("already promoted");
+  if (row.status === "rejected") reasons.push("in rejects");
+  if (!row.staging_key && !(row.status === "archived" && row.archive_key)) reasons.push("no staging original");
+  if (!settled) reasons.push("needs people");
+  if (unreviewedAuto) reasons.push("auto-tags not reviewed");
+  if (uncertain) reasons.push("uncertain face to check");
+  if (e.del || row.delete_marked) reasons.push("delete-marked");
+  if (burstReject) reasons.push("burst reject");
+  return { eligible: reasons.length === 0, reasons, unreviewedAuto };
+}
+function archiveKeyFor(row) {
+  const d = new Date(row.captured_at || row.added_at || Date.now());
+  const yyyy = isNaN(d) ? "undated" : String(d.getUTCFullYear());
+  const mm = isNaN(d) ? "00" : String(d.getUTCMonth() + 1).padStart(2, "0");
+  const name = String(row.filename || (row.hash + ".jpg")).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
+  return `archive/${yyyy}/${yyyy}-${mm}/${row.hash.slice(0, 12)}-${name}`;
+}
+async function promoteOne(env, user, row) {
+  if (row.status === "archived" && row.archive_key) {
+    const head = await s3Head(env, row.archive_key);
+    if (head.ok) return { hash: row.hash, ok: true, already: true, archive_key: row.archive_key,
+      storage_class: head.headers.get("x-amz-storage-class") || "STANDARD" };
+  }
+  const elig = promoteEligibility(row);
+  if (!elig.eligible) return { hash: row.hash, ok: false, reasons: elig.reasons };
+  const dst = row.archive_key || archiveKeyFor(row);
+  const existingHead = await s3Head(env, dst);
+  if (!existingHead.ok) await s3Copy(env, row.staging_key, dst, "GLACIER_IR");
+  const head = await s3Head(env, dst);
+  if (!head.ok) throw new Error("archive verify failed " + head.status);
+  const storageClass = head.headers.get("x-amz-storage-class") || "";
+  if (storageClass !== "GLACIER_IR") throw new Error("archive storage class " + (storageClass || "STANDARD"));
+  const now = nowISO();
+  await env.DB.prepare(`UPDATE items SET status='archived',archive_key=?,promoted_at=?,
+      staging_key='',version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
+    .bind(dst, now, user ? user.name : "manifest-cron", now, row.hash).run();
+  if (row.staging_key) await s3Delete(env, row.staging_key).catch(() => {});
+  await event(env, row.hash, user ? user.name : "system", "promoted", { archive_key: dst });
+  return { hash: row.hash, ok: true, already: false, archive_key: dst, storage_class: storageClass };
+}
+async function buildManifest(env, actor) {
+  await ensureIndexes(env);
+  const rows = (await env.DB.prepare("SELECT * FROM items ORDER BY captured_at,hash").all()).results || [];
+  const items = rows.map(r => {
+    let e = {}; try { e = JSON.parse(r.entry_json || "{}"); } catch (_) {}
+    return { hash: r.hash, filename: r.filename || "", media_type: r.media_type || "",
+      captured_at: r.captured_at || "", size_bytes: r.size_bytes || 0,
+      people: Array.isArray(e.people) ? e.people : [], no_people: !!e.noPeople,
+      favourite: !!r.favourite, delete_marked: !!r.delete_marked,
+      caption: r.caption || "", status: r.status || "staging",
+      staging_key: r.staging_key || "", archive_key: r.archive_key || "",
+      preview_key: r.preview_key || "", reject_key: r.reject_key || "",
+      promoted_at: r.promoted_at || "", rejected_at: r.rejected_at || "",
+      added_by: r.added_by || "", version: r.version };
+  });
+  const generated = nowISO();
+  const doc = { app: "ArkPile", generated_at: generated, count: items.length,
+    promoted: items.filter(i => i.status === "archived").length, items };
+  const cell = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+  const head = ["hash","filename","captured_at","people","status","archive_key","preview_key","size_bytes","favourite","caption"];
+  const csv = [head.join(",")].concat(items.map(i => [i.hash, i.filename, i.captured_at,
+    i.people.join("; "), i.status, i.archive_key, i.preview_key, i.size_bytes,
+    i.favourite ? "yes" : "no", i.caption].map(cell).join(","))).join("\r\n") + "\r\n";
+  await s3PutText(env, "manifest/catalog.json", JSON.stringify(doc, null, 2), "application/json");
+  await s3PutText(env, "manifest/catalog.csv", csv, "text/csv");
+  await event(env, "", actor || "system", "manifest_written", { count: items.length });
+  return { ok: true, generated_at: generated, count: items.length, promoted: doc.promoted,
+    keys: ["manifest/catalog.json", "manifest/catalog.csv"] };
+}
+async function moveToRejects(env, user, row) {
+  if (row.status === "rejected" && row.reject_key)
+    return { hash: row.hash, ok: true, already: true, reject_key: row.reject_key, rejected_at: row.rejected_at };
+  if (row.status === "archived") return { hash: row.hash, ok: false, reasons: ["already promoted — archive is never deleted"] };
+  if (!row.staging_key) return { hash: row.hash, ok: false, reasons: ["no staging original"] };
+  const name = String(row.filename || (row.hash + ".jpg")).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
+  const dst = `rejects/${row.hash}/${name}`;
+  const head = await s3Head(env, dst);
+  if (!head.ok) await s3Copy(env, row.staging_key, dst, null);
+  const now = nowISO();
+  let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
+  e.del = true;
+  await env.DB.prepare(`UPDATE items SET status='rejected',reject_key=?,rejected_at=?,
+      staging_key='',delete_marked=1,entry_json=?,version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
+    .bind(dst, now, JSON.stringify(e), user.name, now, row.hash).run();
+  await s3Delete(env, row.staging_key).catch(() => {});
+  await event(env, row.hash, user.name, "rejected", { reject_key: dst });
+  return { hash: row.hash, ok: true, reject_key: dst, rejected_at: now,
+    expires_at: new Date(Date.now() + 90 * 864e5).toISOString() };
+}
+async function rescueReject(env, user, row) {
+  if (row.status !== "rejected" || !row.reject_key)
+    return { hash: row.hash, ok: false, reasons: ["not in rejects"] };
+  const name = String(row.filename || (row.hash + ".jpg")).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
+  const dst = `staging/${row.hash}/${name}`;
+  const head = await s3Head(env, dst);
+  if (!head.ok) await s3Copy(env, row.reject_key, dst, null);
+  let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
+  e.del = false;
+  const now = nowISO();
+  await env.DB.prepare(`UPDATE items SET status='staging',staging_key=?,reject_key='',
+      rejected_at=NULL,delete_marked=0,entry_json=?,version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
+    .bind(dst, JSON.stringify(e), user.name, now, row.hash).run();
+  await s3Delete(env, row.reject_key).catch(() => {});
+  await event(env, row.hash, user.name, "rescued", {});
+  return { hash: row.hash, ok: true, staging_key: dst };
 }
 
 /* ---------- app serving ---------- */
@@ -557,6 +712,9 @@ async function serveApp(req, env, ctx) {
 
 /* ---------- router ---------- */
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(buildManifest(env, "nightly-cron").catch(() => {}));
+  },
   async fetch(req, env, ctx) {
     const u = new URL(req.url);
     const path = u.pathname;
@@ -583,7 +741,8 @@ export default {
       if (path === "/health") {
         const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first();
         const users = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
-        return json({ ok: true, service: "arkpile-api", phase: 1, items: r.n, users: users.n,
+        const promoted = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE status='archived' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first().catch(() => ({ n: 0 }));
+        return json({ ok: true, service: "arkpile-api", phase: 2, items: r.n, promoted: promoted.n, users: users.n,
           aws_secrets_set: !!(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY), version: APP_VERSION });
       }
       if (!path.startsWith("/api/")) return err("not found", 404);
@@ -818,7 +977,7 @@ export default {
         const all = rows.results || [];
         const page = all.slice(0, limit);
         const last = page[page.length - 1];
-        const wm = await env.DB.prepare("SELECT MAX(updated_at) AS wm, SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
+        const wm = await env.DB.prepare("SELECT MAX(updated_at) AS wm, SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
         return json({
           items: await Promise.all(page.map(r => itemPayload(env, r))),
           next_cursor: all.length > limit && last
@@ -845,15 +1004,15 @@ export default {
       if (path === "/api/previews/missing" && req.method === "GET") {
         const limit = Math.min(500, Math.max(1, Number(u.searchParams.get("limit")) || 200));
         const [rows, tot] = await Promise.all([
-          env.DB.prepare("SELECT * FROM items WHERE staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='') ORDER BY captured_at DESC LIMIT ?").bind(limit).all(),
-          env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='')").first(),
+          env.DB.prepare("SELECT * FROM items WHERE ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='') ORDER BY captured_at DESC LIMIT ?").bind(limit).all(),
+          env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='')").first(),
         ]);
         return json({ items: await Promise.all((rows.results||[]).map(r=>itemPayload(env,r))), total_missing: (tot&&tot.n)||0 });
       }
       if (path === "/api/aggregates" && req.method === "GET") {
         await ensureIndexes(env);
         const [tot, byPerson, piles] = await Promise.all([
-          env.DB.prepare("SELECT SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n, SUM(favourite) AS fav, SUM(delete_marked) AS del, MAX(updated_at) AS wm FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first(),
+          env.DB.prepare("SELECT SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n, SUM(favourite) AS fav, SUM(delete_marked) AS del, MAX(updated_at) AS wm FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first(),
           env.DB.prepare("SELECT person, COUNT(*) AS n FROM item_people WHERE removed_at IS NULL GROUP BY person").all(),
           env.DB.prepare(`SELECT
             SUM(CASE WHEN people='[]' THEN 1 ELSE 0 END) AS no_people,
@@ -883,15 +1042,16 @@ export default {
         return json({ items: await Promise.all((rows.results || []).map(r => itemPayload(env, r))) });
       }
       if (path === "/api/bootstrap") {
-        const [people, items, memories, refs, activity] = await Promise.all([
+        const [people, items, memories, refs, deletedRefs, activity] = await Promise.all([
           env.DB.prepare("SELECT name,birthdate FROM people ORDER BY sort_order").all(),
           u.searchParams.get("lite") ? Promise.resolve({ results: [] })
             : env.DB.prepare("SELECT * FROM items ORDER BY captured_at").all(),
           env.DB.prepare("SELECT * FROM memories").all(),
           env.DB.prepare("SELECT * FROM face_refs WHERE deleted_at IS NULL").all(),
+          env.DB.prepare("SELECT id FROM face_refs WHERE deleted_at IS NOT NULL").all(),
           env.DB.prepare("SELECT hash,actor,action,created_at FROM events ORDER BY id DESC LIMIT 30").all(),
         ]);
-        const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN staging_key IS NOT NULL AND staging_key<>'' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
+        const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
         return json({
           user, total: totalRow ? totalRow.n : 0,
           people: (people.results || []).filter(p => !["too-close","unmatched","not-family","family","unknown"].includes(String(p.name).toLowerCase())).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),
@@ -906,6 +1066,7 @@ export default {
             id: r.id, person: r.person, src: r.src, added_by: r.added_by,
             url: await presign(env, "GET", r.s3_key, 3600),
           }))),
+          deleted_ref_ids: (deletedRefs.results || []).map(r => r.id),
           activity: activity.results || [],
           lite: !!u.searchParams.get("lite"),
         });
@@ -959,9 +1120,9 @@ export default {
         const hashes = (Array.isArray(body.hashes) ? body.hashes : []).filter(h => HASH_RE.test(h)).slice(0, 500);
         if (!hashes.length) return json({ existing: [], staging: {} });
         const ph = hashes.map(() => "?").join(",");
-        const rows = await env.DB.prepare(`SELECT hash,staging_key FROM items WHERE hash IN (${ph})`).bind(...hashes).all();
-        const existing = (rows.results || []).filter(r => r.staging_key).map(r => r.hash);
-        const missing_staging = (rows.results || []).filter(r => !r.staging_key).map(r => r.hash);
+        const rows = await env.DB.prepare(`SELECT hash,staging_key,archive_key FROM items WHERE hash IN (${ph})`).bind(...hashes).all();
+        const existing = (rows.results || []).filter(r => r.staging_key || r.archive_key).map(r => r.hash);
+        const missing_staging = (rows.results || []).filter(r => !r.staging_key && !r.archive_key).map(r => r.hash);
         // Orphan recovery: originals in staging with no catalog row yet.
         const staging = {};
         if (body.check_staging) {
@@ -989,6 +1150,83 @@ export default {
       if (path === "/api/items" && req.method === "POST") return upsertItem(env, user, body, true);
       const itemMatch = path.match(/^\/api\/items\/([a-f0-9]{64})$/);
       if (itemMatch && req.method === "PUT") return upsertItem(env, user, { ...body, hash: itemMatch[1] }, false);
+
+      if (path === "/api/promote" && req.method === "POST") {
+        await ensureIndexes(env);
+        const wanted = Array.isArray(body.hashes)
+          ? body.hashes.filter(h => HASH_RE.test(h)).slice(0, 500) : null;
+        let rows;
+        if (wanted && wanted.length) {
+          const ph = wanted.map(() => "?").join(",");
+          rows = (await env.DB.prepare(`SELECT * FROM items WHERE hash IN (${ph})`).bind(...wanted).all()).results || [];
+        } else {
+          rows = (await env.DB.prepare(
+            "SELECT * FROM items WHERE status IS NULL OR status='staging' ORDER BY captured_at LIMIT 500").all()).results || [];
+        }
+        const results = [];
+        for (const row of rows) {
+          try { results.push(await promoteOne(env, user, row)); }
+          catch (e) { results.push({ hash: row.hash, ok: false, reasons: [String(e.message || e).slice(0, 160)] }); }
+        }
+        const promoted = results.filter(r => r.ok && !r.already).length;
+        const already = results.filter(r => r.ok && r.already).length;
+        const skipped = results.filter(r => !r.ok);
+        let manifest = null;
+        if (promoted) manifest = await buildManifest(env, user.name).catch(e => ({ error: String(e.message || e) }));
+        return json({ ok: true, promoted, already, skipped: skipped.length,
+          unreviewed_auto: skipped.filter(r => (r.reasons || []).includes("auto-tags not reviewed")).length,
+          results, manifest });
+      }
+      if (path === "/api/promote/preview" && req.method === "GET") {
+        await ensureIndexes(env);
+        const rows = (await env.DB.prepare(
+          "SELECT * FROM items WHERE status IS NULL OR status='staging'").all()).results || [];
+        let eligible = 0, unreviewedAuto = 0;
+        for (const r of rows) { const e = promoteEligibility(r);
+          if (e.eligible) eligible++; if (e.unreviewedAuto) unreviewedAuto++; }
+        const arch = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE status='archived'").first();
+        return json({ eligible, unreviewed_auto: unreviewedAuto,
+          staging: rows.length, promoted: arch ? arch.n : 0 });
+      }
+      if (path === "/api/manifest" && req.method === "POST") {
+        return json(await buildManifest(env, user.name));
+      }
+      if (path === "/api/rejects" && req.method === "GET") {
+        await ensureIndexes(env);
+        const rows = (await env.DB.prepare(
+          "SELECT * FROM items WHERE status='rejected' ORDER BY rejected_at").all()).results || [];
+        return json({ rejects: await Promise.all(rows.map(async r => ({
+          ...(await itemPayload(env, r)),
+          expires_at: r.rejected_at
+            ? new Date(new Date(r.rejected_at).getTime() + 90 * 864e5).toISOString() : "",
+        }))) });
+      }
+      if (path === "/api/rejects/move" && req.method === "POST") {
+        await ensureIndexes(env);
+        const wanted = Array.isArray(body.hashes)
+          ? body.hashes.filter(h => HASH_RE.test(h)).slice(0, 500) : null;
+        let rows;
+        if (wanted && wanted.length) {
+          const ph = wanted.map(() => "?").join(",");
+          rows = (await env.DB.prepare(`SELECT * FROM items WHERE hash IN (${ph})`).bind(...wanted).all()).results || [];
+        } else {
+          rows = (await env.DB.prepare(
+            "SELECT * FROM items WHERE delete_marked=1 AND (status IS NULL OR status='staging') LIMIT 500").all()).results || [];
+        }
+        const results = [];
+        for (const row of rows) {
+          try { results.push(await moveToRejects(env, user, row)); }
+          catch (e) { results.push({ hash: row.hash, ok: false, reasons: [String(e.message || e).slice(0, 160)] }); }
+        }
+        return json({ ok: true, moved: results.filter(r => r.ok && !r.already).length, results });
+      }
+      const rescueMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/rescue$/);
+      if (rescueMatch && req.method === "POST") {
+        await ensureIndexes(env);
+        const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(rescueMatch[1]).first();
+        if (!row) return err("item not found", 404);
+        return json(await rescueReject(env, user, row));
+      }
       if (path === "/api/people" && req.method === "PUT") {
         const people = (Array.isArray(body.people) ? body.people : []).slice(0, 8)
           .filter(p => p && typeof p.name === "string" && p.name.trim() && !["too-close","unmatched","not-family","family","unknown"].includes(p.name.trim().toLowerCase()));
@@ -1029,9 +1267,12 @@ export default {
       }
       const refMatch = path.match(/^\/api\/refs\/([A-Za-z0-9\-]+)$/);
       if (refMatch && req.method === "DELETE") {
+        const ref = await env.DB.prepare("SELECT * FROM face_refs WHERE id=?").bind(refMatch[1]).first();
+        if (ref && ref.s3_key) await s3Delete(env, ref.s3_key).catch(() => {});
         await env.DB.prepare("UPDATE face_refs SET deleted_at=? WHERE id=?")
           .bind(nowISO(), refMatch[1]).run();
-        return json({ ok: true });
+        await event(env, "", user.name, "ref_deleted", { id: refMatch[1] });
+        return json({ ok: true, deleted: refMatch[1] });
       }
       return err("not found", 404);
     } catch (e) {
