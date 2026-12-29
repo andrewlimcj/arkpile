@@ -1253,9 +1253,12 @@ export default {
         /* Range passthrough so shared clips stream/seek in Tag and
            Viewer from staging/archive — no re-add, no full download. */
         const range = req.headers.get("range") || "";
-        const r = await s3SignedFetch(env, "GET", key, {},
-          range ? { headers: { range } } : {});
-        if (!r.ok && r.status !== 206) return err("bytes unavailable", 502);
+        /* Signed-header Range gets rejected by S3; a presigned GET
+           (host-signed only) accepts an unsigned Range header. */
+        const r = range
+          ? await fetch(await presign(env, "GET", key, 300), { headers: { range } })
+          : await s3SignedFetch(env, "GET", key);
+        if (!r.ok && r.status !== 206) return err("bytes unavailable upstream " + r.status, 502);
         const ext = String(row.filename || "").split(".").pop().toLowerCase();
         const fallbackType = kind === "original"
           ? ({ mp4: "video/mp4", mov: "video/quicktime", m4v: "video/x-m4v",
