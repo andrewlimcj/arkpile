@@ -5349,7 +5349,7 @@ function renderCollection(kind,keepScroll){
     '<span class="row">'+(state.undoStack.length?'<button class="btn small-btn" id="collection-undo">↩ Undo</button>':"")+
     '<button class="btn small-btn ghost" id="collection-close">Close</button></span></div>'+
     '<p class="small muted" style="margin-top:6px">'+note+'</p>'+
-    (kind==="del"?'<button class="btn danger" id="collection-delete-all" style="margin:10px 0 4px;min-height:44px">Delete all '+items.length+' rejects permanently</button>':"")+
+    (kind==="del"?'<button class="btn danger" id="collection-delete-all" style="margin:10px 16px 4px;min-height:44px">Delete all '+items.length+' rejects permanently</button>':"")+
     '<div class="collection-grid">'+items.map(it=>
       '<div class="burst-card'+(kind==="favourites"?" is-keeper":" is-reject")+'">'+
       '<button class="burst-photo" data-collection-open="'+esc(it.hash)+'" aria-label="View '+esc(it.name)+' big">'+

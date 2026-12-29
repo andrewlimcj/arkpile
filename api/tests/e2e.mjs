@@ -1666,9 +1666,9 @@ async function main() {
       const btn = await chrome.evaluate(`(() => { const b=document.querySelector('#collection-delete-all');
         if(!b) return {present:false};
         const r=b.getBoundingClientRect();
-        return {present:true,text:b.textContent,h:Math.round(r.height),
+        return {present:true,text:b.textContent,h:Math.round(r.height),left:Math.round(r.left),
           tiles:document.querySelectorAll('#collection-view .burst-card').length}; })()`);
-      assert(btn.present && /Delete all 2 rejects permanently/.test(btn.text) && btn.h>=44 && btn.tiles===2,
+      assert(btn.present && /Delete all 2 rejects permanently/.test(btn.text) && btn.h>=44 && btn.left===16 && btn.tiles===2,
         "delete-all btn "+JSON.stringify(btn));
       await chrome.evaluate(`document.querySelector('#collection-delete-all').scrollIntoView({block:"center"})`);
       await new Promise(r=>setTimeout(r,500)); await shot("storage-delete-rejects.png");
