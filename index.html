@@ -8810,6 +8810,7 @@ async function analyseBatch(manual){
       targets.length?done/targets.length*100:null));
   };
   const elapsedTimer=setInterval(()=>{if(state.faceBusy&&lastProgressLabel)progress(lastProgressLabel);},1000);
+  progress("Checking faces\u2026");
   try{
     for(const item of targets){
       if(state.faceCancelRequested){cancelled=true;break;}
