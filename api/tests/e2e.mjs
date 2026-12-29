@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/<your-d1-database-id>/query", JSON.stringify({ sql })],
+    "/d1/database/6655cf23-bac2-4485-af34-93d3003b85cf/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -1183,6 +1183,16 @@ async function main() {
         label:document.querySelector('.face-tag-label')?.textContent||""})`);
       assert(/^Faces · 1 of 43$/.test(tag.count)&&tag.burst&&tag.burstOpen===false&&tag.label==="Not sure?",
         "tag one-job wrong "+JSON.stringify(tag));
+      await chrome.evaluate(`document.querySelector('#burst-box .burst-details').open=true;
+        document.querySelector('#burst-box').scrollIntoView({block:"start"});`);
+      await new Promise(r=>setTimeout(r,500)); await shot("tag-burst.png");
+      const burstGeo = await chrome.evaluate(`(() => { const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return{left:Math.round(b.left),right:Math.round(b.right),top:Math.round(b.top)}};
+        return {card:r('#burst-box .burst-details'),strip:r('#tag-strip'),heads:(document.querySelector('#burst-box').innerText.match(/Burst of/g)||[]).length,
+        innerBg:getComputedStyle(document.querySelector('#burst-box .suggestion')).backgroundColor,
+        scrollPad:getComputedStyle(document.documentElement).scrollPaddingTop}; })()`);
+      assert(burstGeo.heads===1 && burstGeo.card.left===16 && burstGeo.card.right===374 &&
+        burstGeo.strip.left===0 && /rgba\(0, 0, 0, 0\)|transparent/.test(burstGeo.innerBg) && burstGeo.scrollPad==="76px",
+        "tag burst alignment "+JSON.stringify(burstGeo));
       // 4 Library scroll restoration
       await chrome.evaluate(`document.querySelector('[data-nav="library"]').click();`);
       await new Promise(r=>setTimeout(r,600));

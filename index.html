@@ -2683,6 +2683,21 @@ html.arkpile-shared-known #panel-tag .flow-head{padding-top:56px}
 }
 .person-chip{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .people-chips,.filter-chips{display:flex;flex-wrap:wrap;min-width:0}
+
+/* Tag alignment (storage7): one burst card, uniform 16px rhythm, chip-safe */
+html{scroll-padding-top:76px}
+#panel-tag .suggestion,#panel-tag .autotag-panel,#panel-tag .burst-details{scroll-margin-top:76px}
+#burst-box{margin:14px 16px 0}
+#burst-box .burst-details{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:16px}
+#burst-box .burst-details>summary{padding:0;font-size:15px;line-height:1.35;list-style-position:outside}
+#burst-box .suggestion{margin:10px 0 0;padding:0;border:0;background:transparent;border-radius:0}
+#burst-box .suggestion>p{margin:0}
+#burst-box .burst-strip{gap:10px;padding:14px 0 0}
+#burst-box .burst-item{display:flex;flex-direction:column;gap:8px}
+#burst-box .burst-item button{width:100%;min-height:40px;margin:0}
+#burst-box #btn-review-bursts{margin-top:2px}
+#tag-strip{padding:14px 16px 18px;scroll-padding-inline:16px}
+#panel-tag .meta,#panel-tag #tag-memories{margin-inline:16px}
 </style>
 
 </head>
@@ -3593,7 +3608,7 @@ function needsAutoReview(x){
     autoPeopleOf(x).length>0&&x.peopleSource==="auto"&&!x.autoReviewed;
 }
 function isManuallyTagged(x){return x&&(x.peopleSource==="manual"||x.peopleSource==="mixed");}
-/* Storage strategy (Andrew, 29 Dec): Sort is the inbox (staging);
+/* Storage strategy: Sort is the inbox (staging);
    Library / Memories / Search show Promoted only — empty until
    Promote. Promote eligibility = reviewed/settled only: unreviewed
    auto-tags may be incorrect and never promote. */
@@ -6329,11 +6344,10 @@ function renderTag(direction){
   if(item.burstId){
     const mates=burstMates(item);
     const reviewed=burstGroupReviewed(mates);
-    burstBox.innerHTML='<div class="suggestion tooclose" style="margin-top:14px"><p class="small"><b>Burst of '+mates.length+
-      (reviewed?" — done ✓":" — to review")+'</b> <span class="muted">'+
-      (reviewed?"Unstarred = left out of export."
+    burstBox.innerHTML='<div class="suggestion tooclose"><p class="small muted">'+
+      (reviewed?"Done ✓ · Unstarred = left out of export."
         :"Star the keeper(s). Unstarred = left out of export.")+
-      '</span></p>'+
+      '</p>'+
       '<div class="burst-strip">'+mates.map(m=>
         '<div class="burst-item">'+thumbHTML(m)+
         '<button class="btn small-btn toggle" data-burst-keep="'+m.id+'" aria-pressed="'+!!m.fav+'">'+(m.fav?"★ Keeper":"☆ Star keeper")+'</button></div>'
