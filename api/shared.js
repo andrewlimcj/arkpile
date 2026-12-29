@@ -59,17 +59,17 @@
     @keyframes sharedFade{from{opacity:0}to{opacity:1}}
     @keyframes sharedPulse{from{opacity:.4}to{opacity:1}}
     #shared-overlay{position:fixed;inset:0;z-index:10000;background:#f7f2e7;display:flex;
-      align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif}
+      align-items:center;justify-content:center;padding:20px;font-family:inherit}
     #shared-overlay .card{background:#fffdf6;border:1px solid #e2d5b8;border-radius:20px;max-width:380px;
       width:100%;padding:28px 24px;box-shadow:0 12px 40px rgba(61,54,39,.14);text-align:center}
-    #shared-overlay h1{font-size:26px;margin:0 0 4px;color:#3d3627}
-    #shared-overlay p{color:#6b6250;font-size:14.5px;line-height:1.45}
+    #shared-overlay h1{font-size:24px;margin:0 0 4px;color:#3d3627}
+    #shared-overlay p{color:#6b6250;font-size:15px;line-height:1.45}
     #shared-overlay button{width:100%;border:0;border-radius:12px;background:#3e7c59;color:#fff;
       font:700 16px system-ui;padding:14px;cursor:pointer;margin-top:10px}
     #shared-overlay button.secondary{background:#efe6cf;color:#3d3627}
     #shared-overlay input{width:100%;box-sizing:border-box;border:1.5px solid #d8c9a3;border-radius:12px;
-      padding:13px;font-size:16px;text-align:center;letter-spacing:2px;text-transform:uppercase;margin-top:14px}
-    #shared-overlay .err{color:#b5452f;min-height:20px;font-size:13.5px}
+      padding:13px;font-size:15px;text-align:center;letter-spacing:2px;text-transform:uppercase;margin-top:14px}
+    #shared-overlay .err{color:#b5452f;min-height:20px;font-size:13px}
     #shared-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 142px);
       z-index:9000;background:#3d3627;color:#fff8e8;border-radius:12px;padding:10px 16px;
       font:600 13.5px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:92vw;text-align:center}
@@ -408,7 +408,7 @@
       <input id="sh-invite" placeholder="Invite code" autocomplete="one-time-code">
       <button id="sh-register" class="secondary">First time? Use invite code</button>
       <p class="err" id="sh-err"></p>
-      <p style="font-size:12.5px">Shared pile: originals, previews and tags sync to your private bucket.
+      <p style="font-size:13px">Shared pile: originals, previews and tags sync to your private bucket.
       Face data stays on this device.</p></div>`;
     document.body.appendChild(ov);
     const errEl = ov.querySelector("#sh-err");
@@ -465,7 +465,7 @@
     const bar = document.createElement("div");
     bar.id = "shared-bar";
     bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${syncCountLabel()}</span>
-      <span id="sh-version" style="opacity:.65;font-size:11px"></span>
+      <span id="sh-version" style="opacity:.65;font-size:12px"></span>
       <button id="sh-activity" class="ghost">Activity</button><button id="sh-refs" title="Sync face reference photos">Faces</button>
       ${me.is_admin ? '<button id="sh-invite-btn" class="ghost">Invite</button>' : ""}
       <button id="sh-out" class="ghost">Sign out</button>`;
