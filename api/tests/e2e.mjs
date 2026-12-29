@@ -521,6 +521,10 @@ async function main() {
       body: JSON.stringify({ method: "GET", key: res.archive_key }) });
     const got = Buffer.from(await (await fetch(g.body.url)).arrayBuffer());
     assert(got.equals(media.jpg), "restore drill bytes differ " + got.length + " vs " + media.jpg.length);
+    const dl = (await api(`/api/items/${h1}/download`)).body;
+    assert(dl.storage === "archive" && /response-content-disposition=attachment/.test(decodeURIComponent(dl.url)), "download url " + JSON.stringify(dl).slice(0,200));
+    const dlBytes = Buffer.from(await (await fetch(dl.url)).arrayBuffer());
+    assert(dlBytes.equals(media.jpg), "download bytes differ");
     return "auto excluded, h1 Glacier IR " + res.archive_key + ", idempotent, restore bytes exact";
   });
   await test("rejects 90d move + rescue", async () => {
@@ -1224,7 +1228,7 @@ async function main() {
       const viewer = await chrome.evaluate(`({actions:document.querySelector('.action-row')?.innerText||"",
         boxes:document.querySelector('#viewer-toggle-boxes')?.textContent||""})`);
       assert(/People/.test(viewer.actions)&&/Caption/.test(viewer.actions)&&/Memory/.test(viewer.actions)&&
-        /Favourite/.test(viewer.actions)&&/Boxes (on|off)/.test(viewer.boxes),"viewer row "+JSON.stringify(viewer));
+        /Favourite/.test(viewer.actions)&&/Download/.test(viewer.actions)&&/Boxes (on|off)/.test(viewer.boxes),"viewer row "+JSON.stringify(viewer));
       const vgeo = await chrome.evaluate(`(() => { const bs=[...document.querySelectorAll('#viewer .action-row button')];
         const r=bs.map(b=>b.getBoundingClientRect()); const head=document.querySelector('#viewer .viewer-head>div');
         const lab=document.querySelector('#viewer .face-tag-label'); const stage=document.querySelector('#viewer .photo-stage');
@@ -1233,8 +1237,13 @@ async function main() {
           headPad:getComputedStyle(head).paddingRight,
           labelTop:lab?Math.round(lab.getBoundingClientRect().top):null,
           stageTop:stage?Math.round(stage.getBoundingClientRect().top):null}; })()`);
-      assert(vgeo.n===5 && Math.max(...vgeo.w)-Math.min(...vgeo.w)<=2 && Math.max(...vgeo.h)-Math.min(...vgeo.h)<=2,
+      assert(vgeo.n===6 && Math.max(...vgeo.w)-Math.min(...vgeo.w)<=2 && Math.max(...vgeo.h)-Math.min(...vgeo.h)<=2,
         "viewer actions unequal "+JSON.stringify(vgeo));
+      const vnav = await chrome.evaluate(`({nav:getComputedStyle(document.querySelector('.bottom-nav')).display,
+        pos:getComputedStyle(document.querySelector('#viewer .action-row')).position,
+        bottom:Math.round(innerHeight-document.querySelector('#viewer .action-row').getBoundingClientRect().bottom),
+        dl:!!document.querySelector('#viewer-download')})`);
+      assert(vnav.nav==="none"&&vnav.pos==="fixed"&&vnav.bottom>=0&&vnav.bottom<40&&vnav.dl,"viewer nav/sticky "+JSON.stringify(vnav));
       assert(vgeo.labelTop===null || vgeo.labelTop>=vgeo.stageTop-2,"viewer label clipped "+JSON.stringify(vgeo));
       await chrome.evaluate("closeViewer()");
       // 9 Memories create order

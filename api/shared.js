@@ -360,6 +360,15 @@
     if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
     return data;
   }
+  /* Viewer Download original: fresh presigned GET (archive after
+     Promote, else staging) with attachment disposition. */
+  window.__arkpileDownloadOriginal = async hash => {
+    const out = await api("/api/items/" + hash + "/download");
+    const a = document.createElement("a");
+    a.href = out.url; a.download = out.filename || ""; a.rel = "noopener";
+    document.body.appendChild(a); a.click(); a.remove();
+    return out;
+  };
   /* Client diagnostic beacon: upload stage reached, visible server-side
      in upload_log (kind=diag) so a hang is diagnosable without the phone.
      Fire-and-forget, throttled, never blocks or throws. */
@@ -817,7 +826,7 @@
     }
     return urls;
   }
-  /* ---------- background upload REVERTED (28 Dec 2026) ----------
+  /* ---------- background upload REVERTED (28 Dec 2026, the owner) ----------
      Foreground-only upload. Background Fetch + service worker caused
      splash hangs / update reloads and never proved itself on device.
      Worker upload-proxy + token endpoints stay dormant (no client

@@ -2725,6 +2725,14 @@ html{scroll-padding-top:76px}
 .lib-grid{padding:0 16px;box-sizing:border-box}
 .spot-row .spot:only-child,.spot-row .spot-card:only-child{width:calc(100vw - 32px);max-width:398px}
 @media(min-width:700px){.spot-row .spot:only-child,.spot-row .spot-card:only-child{width:398px}}
+/* Viewer (storage11): bottom nav hidden, sticky action row + Download */
+body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
+#viewer .action-row{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:95;width:min(398px,calc(100vw - 32px));grid-template-columns:repeat(6,1fr);gap:6px;margin:0;padding:8px;background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:20px;box-shadow:0 12px 32px rgba(60,40,20,.22);box-sizing:border-box}
+#viewer .action-row button{min-height:60px;padding:8px 0;font-size:11.5px;letter-spacing:-.2px;white-space:nowrap}
+#viewer .viewer-bottom{padding-bottom:118px}
+#viewer .viewer-extra{padding-bottom:118px}
+@media(min-width:1024px){#viewer .action-row{width:min(640px,calc(100vw - 32px))}}
+
 </style>
 
 </head>
@@ -13857,6 +13865,26 @@ function afterViewer(){
     const capBtn=document.createElement("button");capBtn.type="button";capBtn.innerHTML='<span class="act-ic">✎</span><span>Caption</span>';
     capBtn.addEventListener("click",()=>{const cb=card.querySelector("#viewer-caption-block");if(cb)cb.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});const ta=card.querySelector("#viewer-notes");if(ta)ta.focus();});
     actions.insertBefore(capBtn,infoBtn);
+    const dlBtn=document.createElement("button");dlBtn.type="button";dlBtn.id="viewer-download";
+    dlBtn.innerHTML='<span class="act-ic">↓</span><span>Download</span>';
+    dlBtn.setAttribute("aria-label","Download original");
+    dlBtn.addEventListener("click",async()=>{
+      const r=viewerRow();if(!r)return;
+      dlBtn.disabled=true;
+      try{
+        if(window.__arkpileDownloadOriginal)await window.__arkpileDownloadOriginal(r.hash);
+        else{
+          const b=state.items.find(x=>x.hash===r.hash);
+          const href=(b&&b.file)?URL.createObjectURL(b.file):(b&&b.url)||previewFor(r.hash);
+          if(!href)throw new Error("Original not on this device — sign in to shared pile");
+          const a=document.createElement("a");a.href=href;a.download=r.name||"arkpile-original";
+          document.body.appendChild(a);a.click();a.remove();
+        }
+        toast("Downloading original ↓");
+      }catch(e){toast("Download failed — "+(e&&e.message||e));}
+      finally{dlBtn.disabled=false;}
+    });
+    actions.insertBefore(dlBtn,infoBtn);
     bottom.appendChild(actions);
     const mediaImg=card.querySelector("#viewer-media img");
     if(mediaImg&&!mediaImg.dataset.chromeBound){mediaImg.dataset.chromeBound="1";

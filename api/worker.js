@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-29-storage10";
+const APP_VERSION = "2026-12-29-storage11";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -397,8 +397,8 @@ async function itemPayload(env, row) {
   const e = entryFromRow(row);
   if (row.preview_key) e.preview_url = await presign(env, "GET", row.preview_key, 3600);
   const isVideo = /^video\//.test(row.media_type || "") || /\.(mov|mp4|m4v|webm|3gp)$/i.test(row.filename || "");
-  const originalKey = row.archive_key || row.staging_key;
-  if (isVideo && originalKey) e.original_url = await presign(env, "GET", originalKey, 3600);
+  const originalKey = row.archive_key || row.staging_key || row.reject_key;
+  if (originalKey) e.original_url = await presign(env, "GET", originalKey, 3600);
   return e;
 }
 async function upsertItem(env, user, body, isCreate) {
@@ -637,7 +637,7 @@ async function serveApp(req, env, ctx) {
   ].join("; ");
   /* Branded boot loading screen, cold boot only: shown from first
      paint with a minimum ~900ms display + fade-out, so boot feels
-     calm instead of flickery . Reset/hint appear only after
+     calm instead of flickery (the owner). Reset/hint appear only after
      a 4s stall. Reduced-motion gets a static version. */
   const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';"
     + "window.__arkpileBeacon=function(stage,detail){try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({stage:String(stage||'').slice(0,40),detail:String(detail||'').slice(0,260)})}).catch(function(){})}catch(e){}};"
@@ -1146,6 +1146,18 @@ export default {
           .bind(key, user.name, nowISO(), previewMatch[1]).run();
         if (!r.meta || !r.meta.changes) return err("item not found", 404);
         return json({ ok: true });
+      }
+      const downloadMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/download$/);
+      if (downloadMatch && req.method === "GET") {
+        const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(downloadMatch[1]).first();
+        if (!row) return err("item not found", 404);
+        const key = row.archive_key || row.staging_key || row.reject_key;
+        if (!key) return err("original not in shared pile", 404);
+        const filename = String(row.filename || "arkpile-original").replace(/["\r\n]/g, "_");
+        const url = await presign(env, "GET", key, 3600, {
+          "response-content-disposition": `attachment; filename="${filename}"` });
+        return json({ ok: true, url, filename,
+          storage: row.archive_key ? "archive" : row.reject_key && key === row.reject_key ? "rejects" : "staging" });
       }
       if (path === "/api/items" && req.method === "POST") return upsertItem(env, user, body, true);
       const itemMatch = path.match(/^\/api\/items\/([a-f0-9]{64})$/);
