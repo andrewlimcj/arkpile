@@ -5775,7 +5775,7 @@ function applyFaceLearning(face,choice,wantLearn,meta,undoEntry){
   const summary={learned:false,reason:"",count:0};
   if(face.learnedId&&face.learnedPerson&&face.learnedPerson!==choice){
     const refs=loadRefs();
-    const oldRef=refs[face.learnedPerson].find(r=>r.id===face.learnedId);
+    const oldRef=(refs[face.learnedPerson]||[]).find(r=>r.id===face.learnedId);
     if(oldRef&&undoEntry)undoEntry.removedRef={person:face.learnedPerson,ref:oldRef};
     removeReferenceById(face.learnedPerson,face.learnedId);
     face.learnedId="";face.learnedPerson="";
@@ -5783,7 +5783,7 @@ function applyFaceLearning(face,choice,wantLearn,meta,undoEntry){
   if(!PEOPLE.includes(choice)){
     if(face.learnedId&&face.learnedPerson){
       const refs=loadRefs();
-      const oldRef=refs[face.learnedPerson].find(r=>r.id===face.learnedId);
+      const oldRef=(refs[face.learnedPerson]||[]).find(r=>r.id===face.learnedId);
       if(oldRef&&undoEntry)undoEntry.removedRef={person:face.learnedPerson,ref:oldRef};
       removeReferenceById(face.learnedPerson,face.learnedId);
       face.learnedId="";face.learnedPerson="";
@@ -5830,9 +5830,16 @@ async function readFaceForLearning(panel,choice,work,timeoutMs){
         :"Reading that face so it can be remembered as "+choice+"… "+sec+"s";},1000);
   }
   try{
-    return await Promise.race([work(),new Promise(res=>setTimeout(()=>res(null),timeoutMs||10000))]);
+    /* work() may reject after the timeout wins (or throw inside the
+       face model): swallow it here so it can never surface as an
+       unhandled rejection / snag toast — the tag applies either way. */
+    const workP=Promise.resolve().then(work).catch(()=>null);
+    return await Promise.race([workP,new Promise(res=>setTimeout(()=>res(null),timeoutMs||10000))]);
   }catch(e){return null;}
-  finally{if(timer)clearInterval(timer);if(panel)panel.querySelectorAll("button").forEach(b=>{b.disabled=false;});}
+  finally{if(timer)clearInterval(timer);
+    if(panel)panel.querySelectorAll("button").forEach(b=>{b.disabled=false;});
+    const live=document.querySelector("#face-picker-panel");
+    if(live&&live!==panel)live.querySelectorAll("button").forEach(b=>{b.disabled=false;});}
 }
 async function correctFace(item,idx,choice){
   if(choice==="not-a-face")return dismissFace(item,idx);
@@ -5867,9 +5874,11 @@ async function correctFace(item,idx,choice){
     if(PEOPLE.includes(old)&&!results.some(f=>f.label===old)&&autoPeopleOf(item).includes(old))
       people=people.filter(person=>person!==old);
   }
-  const summary=applyFaceLearning(face,choice,wantLearn,
+  let summary={learned:false,reason:"",count:0};
+  try{summary=applyFaceLearning(face,choice,wantLearn,
     {name:item.name+" (tagged by you)",box:face.box,score:face.score,
-     source:item.isVideo?(face.frameThumb||item.keyframeThumb||""):(item.file||item.url)},undoEntry);
+     source:item.isVideo?(face.frameThumb||item.keyframeThumb||""):(item.file||previewFor(item.hash)||item.url)},undoEntry);
+  }catch(e){/* learning is best-effort; the tag below still saves */}
   item.faceResults=results;
   if(item.isVideo)refreshVideoAfterManual(item,item.selectedFrameIdx||0);
   item.people=people;item._selection=people.slice();
@@ -7263,6 +7272,20 @@ async function enrolSkipMessage(file,e){
    mobile webview out of memory; the model works at ~512px anyway. */
 async function imageToCanvas(source,maxDim){
   let bmp=null,url=null,img=null;
+  /* Shared previews/originals are presigned cross-origin (S3) URLs.
+     Loading one into an <img> without CORS taints the canvas, and the
+     face model's WebGL upload then throws "Tainted canvases may not be
+     loaded" (texSubImage2D) — tagging hung behind "Still reading" and
+     the snag toast fired. Fetch the bytes instead (bucket CORS + CSP
+     connect-src both allow it) so the canvas stays clean; fall back to
+     a CORS-mode img, then a plain img (display-grade, detect may fail
+     soft) rather than failing the tag. */
+  if(typeof source==="string"&&/^https?:\/\//i.test(source)){
+    try{
+      const r=await fetch(source,{mode:"cors",credentials:"omit"});
+      if(r.ok)source=await r.blob();
+    }catch(e){/* CORS-mode img fallback below */}
+  }
   if(typeof createImageBitmap==="function"&&source instanceof Blob){
     try{bmp=await createImageBitmap(source,{imageOrientation:"from-image"});}
     catch(e){try{bmp=await createImageBitmap(source);}catch(e2){bmp=null;}}
@@ -7270,14 +7293,24 @@ async function imageToCanvas(source,maxDim){
   img=bmp;
   if(!img){
     url=typeof source==="string"?source:URL.createObjectURL(source);
-    img=new Image();img.src=url;
+    img=new Image();
+    if(/^https?:\/\//i.test(url))img.crossOrigin="anonymous";
+    img.src=url;
     try{
       await img.decode(); /* throws for HEIC where the browser can't decode it */
     }catch(nativeError){
+      if(img.crossOrigin&&/^https?:\/\//i.test(url)){
+        /* CORS-mode load refused (no ACAO): plain load still gives a
+           canvas for display/thumbs; face detect on it fails soft. */
+        try{const plain=new Image();plain.src=url;await plain.decode();img=plain;}
+        catch(e2){img=null;}
+        if(!img)throw nativeError;
+      }else{
       if(url&&typeof source!=="string")URL.revokeObjectURL(url);
       if(source instanceof Blob&&await shouldTryHeicDecoder(source))
         return heicToCanvas(source,maxDim);
       throw nativeError;
+      }
     }
   }
   const w=img.naturalWidth||img.width,h=img.naturalHeight||img.height;
@@ -7513,14 +7546,18 @@ async function detectFacesInCanvas(canvas,opts){
     };
   };
   if(mode==="single"){
-    /* A hand-drawn crop: one careful pass, tiny as backup. */
-    let results=await faceapi.detectAllFaces(canvas,
+    /* A hand-drawn crop: one careful pass, tiny as backup. A detector
+       throw (e.g. tainted canvas WebGL upload) is "no faces read",
+       never an unhandled rejection / snag toast. */
+    let results=[];
+    try{results=await faceapi.detectAllFaces(canvas,
       new faceapi.SsdMobilenetv1Options({minConfidence:0.26}))
-      .withFaceLandmarks().withFaceDescriptors();
-    if(!results.length&&tinyDetectorReady)
-      results=await faceapi.detectAllFaces(canvas,
+      .withFaceLandmarks().withFaceDescriptors();}catch(e){results=[];}
+    if(!results.length&&tinyDetectorReady){
+      try{results=await faceapi.detectAllFaces(canvas,
         new faceapi.TinyFaceDetectorOptions({inputSize:416,scoreThreshold:0.28}))
-        .withFaceLandmarks().withFaceDescriptors();
+        .withFaceLandmarks().withFaceDescriptors();}catch(e){results=[];}
+    }
     return finish(results.map(r=>{const b=r.detection.box;
       return{desc:Array.from(r.descriptor),score:r.detection.score,
         quality:landmarkQuality(r.landmarks,{x:b.x,y:b.y,w:b.width,h:b.height}),
@@ -7537,8 +7574,10 @@ async function detectFacesInCanvas(canvas,opts){
     });
   };
   if(onStage)onStage(mode==="video"?"Checking this video frame…":"Finding faces — scanning the whole photo…");
-  collect(await faceapi.detectAllFaces(canvas,
+  try{collect(await faceapi.detectAllFaces(canvas,
     new faceapi.SsdMobilenetv1Options({minConfidence:mode==="video"?0.24:0.28})),"ssd");
+  }catch(e){/* tainted/unreadable canvas: tiny passes below also fail
+    soft, result is simply no faces — never a snag toast */}
   if(tinyDetectorReady){
     try{
       collect(await faceapi.detectAllFaces(canvas,
@@ -11144,8 +11183,10 @@ async function correctViewerFace(row,batch,idx,choice){
     if(PEOPLE.includes(old)&&!results.some(f=>f.label===old)&&autoPeopleOf(row).includes(old))
       people=people.filter(person=>person!==old);
   }
-  const summary=applyFaceLearning(face,choice,wantLearn,
+  let summary={learned:false,reason:"",count:0};
+  try{summary=applyFaceLearning(face,choice,wantLearn,
     {name:row.name+" (tagged by you)",box:face.box,score:face.score,source},undoEntry);
+  }catch(e){/* learning is best-effort; the tag below still saves */}
   row.people=people;
   if(batch&&batch.isVideo&&batch.videoFrames&&batch.videoFrames.length){
     const frame=batch.videoFrames[batch.selectedFrameIdx||0];

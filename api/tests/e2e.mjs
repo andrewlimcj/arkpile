@@ -1718,6 +1718,43 @@ async function main() {
       return "sheet fixed in viewport, duplicate chips hidden, labels clear X, learning timeout, chips synced";
     });
 
+    await test("tainted canvas learning: cross-origin preview untainted + tag applies on learning failure (seeded)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const out = await chrome.evaluate(`(async () => {
+        /* Presigned S3 preview = cross-origin https. Stub fetch to return
+           image bytes (bucket CORS in prod) and prove imageToCanvas
+           yields an UNTAINTED canvas (toDataURL would throw if tainted,
+           which is what broke WebGL face learning: texSubImage2D). */
+        const svg='<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#7fb3d5"/></svg>';
+        const realFetch=window.fetch; let fetched="";
+        window.fetch=async (u,o)=>{ fetched=String(u);
+          return new Response(new Blob([svg],{type:"image/svg+xml"}),{status:200}); };
+        let canvasOk=false, dataUrlOk=false;
+        try{ const c=await imageToCanvas("https://arkpile-family-archive.s3.ap-southeast-1.amazonaws.com/previews/x.jpg?sig=1",800);
+          canvasOk=c.width===400&&c.height===300;
+          try{ dataUrlOk=c.toDataURL("image/jpeg").startsWith("data:image/jpeg"); }catch(e){}
+        } finally { window.fetch=realFetch; }
+        /* Learning work rejecting (tainted-canvas style) must return null
+           fast, re-enable buttons, and never reject. */
+        const panel=document.createElement("div"); panel.id="face-picker-panel";
+        panel.innerHTML="<button>Tot</button>"; document.body.appendChild(panel);
+        const t0=Date.now();
+        const v=await readFaceForLearning(panel,"Tot",async()=>{
+          throw new Error("Failed to execute 'texSubImage2D': Tainted canvases may not be loaded");},10000);
+        const ms=Date.now()-t0;
+        const btnEnabled=!panel.querySelector("button").disabled;
+        panel.remove();
+        return {fetched:/s3/.test(fetched),canvasOk,dataUrlOk,v,ms,btnEnabled};
+      })()`);
+      assert(out.fetched&&out.canvasOk&&out.dataUrlOk,"cross-origin preview canvas tainted "+JSON.stringify(out));
+      assert(out.v===null&&out.ms<3000&&out.btnEnabled,"learning failure not soft "+JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "cross-origin preview fetched to untainted canvas; learning rejection soft, buttons re-enabled";
+    });
+
     await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);

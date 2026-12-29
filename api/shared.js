@@ -137,6 +137,9 @@
         (me || localStorage.getItem("arkpile_session_known"))) return;
     /* Single error surface: banner only, no duplicate Retry status bar. */
     try { beacon("client-error", label + ": " + msg); } catch (e) {}
+    /* Face-learning on a tainted canvas fails soft by design (tag still
+       saves); never alarm with the snag banner for it. */
+    if (/texSubImage2D|Tainted canvas/i.test(msg)) return;
     try { banner("ArkPile hit a snag — photos are safe; refresh to retry", 9000); } catch (e) {}
   }
   window.addEventListener("error", e => reportError("error", e.error || e.message));
