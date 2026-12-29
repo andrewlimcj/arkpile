@@ -6431,41 +6431,31 @@ function startMissedFaceDraw(opts){
       }
       const rememberEl=panel.querySelector("#missed-remember-face");
       const rememberTicked=!!(rememberEl&&rememberEl.checked);
-      panel.querySelectorAll("button,input").forEach(el=>{el.disabled=true;});
-      const st=panel.querySelector(".missed-status");
-      st.innerHTML='<p class="small status-line" style="margin-top:10px">'+spinnerHTML+
-        '<span>Checking that face and saving your tag…</span></p>';
       const chosenBox=Object.assign({},box);
-      try{await opts.onPick(chosenBox,choice,rememberTicked);}
-      finally{cleanup();}
+      /* Instant: close the panel first (Cancel is never disabled behind a
+         spinner), save the tag synchronously, learn in the background.
+         Descriptor extraction has no place blocking this tap — it hung
+         Andrew at "Checking that face…" (storage31, tainted canvas). */
+      cleanup();
+      try{const r=opts.onPick(chosenBox,choice,rememberTicked);
+        if(r&&r.catch)r.catch(()=>{});}catch(e){}
     });
   });
   return true;
 }
 
-async function addMissedFaceToItem(item,drawnBox,choice,rememberTicked){
+function addMissedFaceToItem(item,drawnBox,choice,rememberTicked){
   captureTagNotes(item);
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||rememberTicked);
-  let desc=null,score=0,box=drawnBox;
   const frame=item.isVideo&&item.videoFrames?item.videoFrames[item.selectedFrameIdx||0]:null;
-  if(PEOPLE.includes(choice)){
-    try{
-      const found=item.isVideo
-        ?await descriptorForVideoBox(item,drawnBox,frame?frame.time:item.posterTime)
-        :await descriptorForNormBox(item.file||item.url,drawnBox);
-      if(found){desc=found.desc;score=found.score;box=found.normBox;}
-    }catch(e){/* the drawn box and tag still save; learning reports why not */}
-  }
   const undoEntry=pushUndo(item);
-  const face={desc,box,label:PEOPLE.includes(choice)?choice:"not-family",between:[],
-    manual:true,drawn:true,score,learnedId:"",learnedPerson:"",
+  const face={desc:null,box:drawnBox,label:PEOPLE.includes(choice)?choice:"not-family",between:[],
+    manual:true,drawn:true,score:0,learnedId:"",learnedPerson:"",
     frameTime:frame?frame.time:(item.posterTime!=null?item.posterTime:null),
     frameThumb:frame?frame.thumb:(item.keyframeThumb||"")};
   item.dismissedFaces=dismissedFacesOf(item)
     .filter(d=>!dismissedMatch(face.box,frame?frame.time:null,d));
-  const summary=applyFaceLearning(face,choice,wantLearn,
-    {name:item.name+" (missed face tagged by you)",box:face.box,score,
-     source:item.isVideo?(face.frameThumb||""):(item.file||item.url)},undoEntry);
+  const summary={learned:false,reason:"",count:0};
   item.faceResults=faceResultsOf(item).concat(face);
   if(frame)frame.faces=item.faceResults;
   if(item.isVideo)refreshVideoAfterManual(item,item.selectedFrameIdx||0);
@@ -6478,13 +6468,16 @@ async function addMissedFaceToItem(item,drawnBox,choice,rememberTicked){
   if(!hasUncertainFace(item)){item.faceChecked=true;item.suggestionNote="";}
   item.suggestedPeople=[];
   saveItem(item);
-  const recheck=summary.learned?recheckBatchAfterLearning():null;
   updateSteps();renderLibrary();renderTag();
   toast((PEOPLE.includes(choice)
       ?"✓ Added "+choice+"'s face — tagged "+peopleOf(item).join(" + ")
       :"Marked that face not family")+
-    learnToastSuffix(summary,choice,recheck),
-    summary.learned||(recheck&&recheck.newly)?5600:3400);
+    (wantLearn?" · 🧠 learning in background…":""),3400);
+  if(wantLearn)learnFaceInBackground({learnItem:item,face,choice,undoEntry,
+    meta:{name:item.name+" (missed face tagged by you)",
+      source:item.isVideo?(face.frameThumb||""):(item.file||previewFor(item.hash)||item.url)},
+    stillValid:()=>face.label===choice,
+    onDone:()=>{saveItem(item);updateSteps();renderLibrary();renderTag();}});
 }
 
 
@@ -11554,30 +11547,20 @@ async function correctViewerFace(row,batch,idx,choice){
       }
       row.updated=new Date().toISOString();saveViewerRow(row);renderLibrary();}});
 }
-async function addMissedFaceToViewer(row,batch,drawnBox,choice,rememberTicked){
+function addMissedFaceToViewer(row,batch,drawnBox,choice,rememberTicked){
   const wantLearn=PEOPLE.includes(choice)&&(state.learnFromTags||rememberTicked);
   const frame=batch&&batch.isVideo&&batch.videoFrames?batch.videoFrames[batch.selectedFrameIdx||0]:null;
   const source=batch&&batch.isVideo?(frame?frame.thumb:(batch.keyframeThumb||""))
     :batch?(batch.file||previewFor(row.hash)||batch.url):previewFor(row.hash);
-  let desc=null,score=0,box=drawnBox;
-  if(PEOPLE.includes(choice)&&(source||(batch&&batch.isVideo))){
-    try{
-      const found=batch&&batch.isVideo
-        ?await descriptorForVideoBox(batch,drawnBox,frame?frame.time:row.posterTime)
-        :await descriptorForNormBox(source,drawnBox);
-      if(found){desc=found.desc;score=found.score;box=found.normBox;}
-    }catch(e){/* drawn box and tag still save */}
-  }
   const undoEntry=pushViewerUndo(row);
-  const face={desc,box,label:PEOPLE.includes(choice)?choice:"not-family",between:[],
-    manual:true,drawn:true,score,learnedId:"",learnedPerson:"",
+  const face={desc:null,box:drawnBox,label:PEOPLE.includes(choice)?choice:"not-family",between:[],
+    manual:true,drawn:true,score:0,learnedId:"",learnedPerson:"",
     frameTime:frame?frame.time:(row.posterTime!=null?row.posterTime:null),
     frameThumb:frame?frame.thumb:(batch&&batch.keyframeThumb?batch.keyframeThumb:"")};
   row.dismissedFaces=dismissedFacesOf(row)
     .filter(d=>!dismissedMatch(face.box,frame?frame.time:row.posterTime,d));
   if(batch)batch.dismissedFaces=row.dismissedFaces;
-  const summary=applyFaceLearning(face,choice,wantLearn,
-    {name:row.name+" (missed face tagged by you)",box:face.box,score,source},undoEntry);
+  const summary={learned:false,reason:"",count:0};
   const results=(batch&&batch.faceResults?cloneFaceResults(batch):faceResultsOf(row)).concat(face);
   if(batch&&batch.isVideo&&batch.videoFrames&&batch.videoFrames.length){
     if(frame)frame.faces=results;
@@ -11595,17 +11578,27 @@ async function addMissedFaceToViewer(row,batch,drawnBox,choice,rememberTicked){
   row.who=legacyWhoFor(row.people,row.legacyFamily);
   row.updated=new Date().toISOString();
   saveViewerRow(row);
-  if(batch&&desc){
-    const bf=faceResultsOf(batch).find(f=>f.drawn&&boxOverlapCoeff(f.box,face.box)>0.55);
-    if(bf){bf.desc=desc;bf.score=score;}
-  }
-  const recheck=summary.learned?recheckBatchAfterLearning():null;
   renderViewer();renderLibrary();
   toast((PEOPLE.includes(choice)
       ?"✓ Added "+choice+"'s face — tagged "+peopleOf(row).join(" + ")
       :"Marked that face not family")+
-    learnToastSuffix(summary,choice,recheck),
-    summary.learned||(recheck&&recheck.newly)?5600:3400);
+    (wantLearn?" · 🧠 learning in background…":""),3400);
+  if(wantLearn)learnFaceInBackground({
+    learnItem:batch||{hash:row.hash,name:row.name,url:previewFor(row.hash)},
+    face,choice,undoEntry,
+    meta:{name:row.name+" (missed face tagged by you)",source},
+    stillValid:()=>peopleOf(row).includes(choice),
+    onDone:()=>{
+      const res2=(batch&&batch.faceResults?cloneFaceResults(batch):faceResultsOf(row));
+      const bf=res2.find(f=>f.drawn&&boxOverlapCoeff(f.box,face.box)>0.55);
+      if(bf){bf.desc=face.desc;bf.score=face.score;bf.box=face.box;
+        bf.learnedId=face.learnedId;bf.learnedPerson=face.learnedPerson;}
+      if(batch&&batch.isVideo&&batch.videoFrames&&batch.videoFrames.length){
+        const fr=batch.videoFrames[batch.selectedFrameIdx||0];
+        if(fr)fr.faces=res2;
+        batch.faceResults=res2;row.faceBoxes=faceBoxesForSave(batch);
+      }else row.faceBoxes=faceBoxesForSave({faceResults:res2});
+      row.updated=new Date().toISOString();saveViewerRow(row);renderLibrary();}});
 }
 function renderViewer(direction){
   const row=viewerRow();

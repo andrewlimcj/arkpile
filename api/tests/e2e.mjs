@@ -2135,18 +2135,29 @@ async function main() {
         const br2=boxAfter.getBoundingClientRect();
         const moved=Math.abs(br2.left-br.left)>5;
         let calls=0; const realDesc=descriptorForNormBox;
+        /* slow descriptor read must NOT block the tag (storage31 hang) */
         descriptorForNormBox=async(source,box)=>{calls++;
+          await new Promise(r2=>setTimeout(r2,700));
           return {desc:Array.from({length:128},(_,i)=>Math.sin(i+3)*0.08),score:.85,quality:.8,normBox:box,canvas:null};};
+        const cancelBtn=document.querySelector('[data-missed-choice="cancel"]');
+        const cancelEnabled=!!cancelBtn&&!cancelBtn.disabled;
+        const t0=Date.now();
         document.querySelector('[data-missed-choice="Tot"]').click();
-        await new Promise(r2=>setTimeout(r2,900));
+        const instantMs=Date.now()-t0;
+        const instantPeople=[...item.people];
+        const instantPanelGone=!document.querySelector("#missed-face-panel");
+        await new Promise(r2=>setTimeout(r2,1600));
         descriptorForNormBox=realDesc;
         return {visible1,overlay:!!overlayAfter,tapCx:Math.round(tapCx*100)/100,moved,
+          cancelEnabled,instantMs,instantPeople,instantPanelGone,
           people:[...item.people],faces:item.faceResults.map(f=>({label:f.label,drawn:!!f.drawn,manual:!!f.manual})),
           refs:loadRefs().Tot.length,calls,panelGone:!document.querySelector("#missed-face-panel")};
       })()`);
       await shot("storage-draw-missed.png");
       assert(out.visible1&&out.overlay,"default box/overlay not visible after re-render "+JSON.stringify(out));
       assert(out.tapCx>0.55&&out.moved,"tap place/drag failed "+JSON.stringify(out));
+      assert(out.cancelEnabled&&out.instantMs<400&&out.instantPeople.join()==="Tot"&&out.instantPanelGone,
+        "drawn tag not instant / cancel disabled "+JSON.stringify(out));
       assert(out.people.join()==="Tot"&&out.faces.length===1&&out.faces[0].label==="Tot"&&out.faces[0].drawn&&out.refs===1&&out.panelGone,
         "assign/learn failed "+JSON.stringify(out));
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
