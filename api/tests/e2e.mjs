@@ -2089,6 +2089,71 @@ async function main() {
       return "no preview/no url -> Loading -> original shown (naturalWidth "+out.recovered.natural+"), fail -> Retry photo, screenshot tag-no-preview-fetch.png";
     });
 
+
+    await test("draw missed face: visible box, survives re-render, tap/drag, assign+learn (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      const out = await chrome.evaluate(`(async () => {
+        setPeople(["Kid","Tot","Parent"]); refreshChildren(); state.learnFromTags=true;
+        const refs=loadRefs(); refs.Kid=[]; refs.Tot=[]; refs.Parent=[]; saveRefs(refs);
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        const h="9".padStart(64,"0");
+        const svg="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/><circle cx="290" cy="200" r="55" fill="#f2c9a0"/></svg>');
+        window.__arkpileSharedPreviews.set(h,svg);
+        state.catalog.set(h,{hash:h,name:"missed.jpg",size:1000,type:"image/jpeg",date:"2026-12-24T00:00:00Z",people:[],autoPeople:[],faceBoxes:[],notes:"",status:"staging"});
+        const item={id:"m1",hash:h,name:"missed.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+          date:new Date("2026-12-24T00:00:00Z"),people:[],autoPeople:[],peopleSource:"manual",faceChecked:false,
+          faceResults:[],burstId:"",fav:false,del:false,keeper:0,notes:"",url:svg};
+        state.items=[item]; state.queueIds=["m1"]; state.idx=0; state.queueLabel="Faces";
+        state.selectedFaceIdx=-1; renderWhoGrid(); document.querySelector('[data-nav="sort"]').click(); gotoStep("tag");
+        await new Promise(r=>setTimeout(r,400));
+        document.querySelector("#btn-missed-action").click();
+        await new Promise(r=>setTimeout(r,300));
+        const box1=document.querySelector(".missed-box");
+        const visible1=!!box1&&!box1.classList.contains("hidden")&&box1.getBoundingClientRect().width>30;
+        /* sync-style re-render wipes stage innerHTML: overlay must reattach */
+        renderTag(); await new Promise(r=>setTimeout(r,200));
+        const overlayAfter=document.querySelector("#preview .draw-overlay");
+        const boxAfter=document.querySelector("#preview .missed-box");
+        const stage=document.querySelector("#preview .photo-stage");
+        const r=stage.getBoundingClientRect();
+        const ptr=(type,x,y)=>overlayAfter.dispatchEvent(new PointerEvent(type,{pointerId:7,pointerType:"touch",isPrimary:true,clientX:x,clientY:y,bubbles:true,cancelable:true}));
+        /* tap right side where face is */
+        ptr("pointerdown",r.left+r.width*.72,r.top+r.height*.4);
+        ptr("pointerup",r.left+r.width*.72,r.top+r.height*.4);
+        await new Promise(r2=>setTimeout(r2,150));
+        const br=boxAfter.getBoundingClientRect();
+        const tapCx=(br.left+br.width/2-r.left)/r.width;
+        /* drag box a little */
+        ptr("pointerdown",br.left+br.width/2,br.top+br.height/2);
+        ptr("pointermove",br.left+br.width/2-20,br.top+br.height/2+10);
+        ptr("pointerup",br.left+br.width/2-20,br.top+br.height/2+10);
+        const br2=boxAfter.getBoundingClientRect();
+        const moved=Math.abs(br2.left-br.left)>5;
+        let calls=0; const realDesc=descriptorForNormBox;
+        descriptorForNormBox=async(source,box)=>{calls++;
+          return {desc:Array.from({length:128},(_,i)=>Math.sin(i+3)*0.08),score:.85,quality:.8,normBox:box,canvas:null};};
+        document.querySelector('[data-missed-choice="Tot"]').click();
+        await new Promise(r2=>setTimeout(r2,900));
+        descriptorForNormBox=realDesc;
+        return {visible1,overlay:!!overlayAfter,tapCx:Math.round(tapCx*100)/100,moved,
+          people:[...item.people],faces:item.faceResults.map(f=>({label:f.label,drawn:!!f.drawn,manual:!!f.manual})),
+          refs:loadRefs().Tot.length,calls,panelGone:!document.querySelector("#missed-face-panel")};
+      })()`);
+      await shot("storage-draw-missed.png");
+      assert(out.visible1&&out.overlay,"default box/overlay not visible after re-render "+JSON.stringify(out));
+      assert(out.tapCx>0.55&&out.moved,"tap place/drag failed "+JSON.stringify(out));
+      assert(out.people.join()==="Tot"&&out.faces.length===1&&out.faces[0].label==="Tot"&&out.faces[0].drawn&&out.refs===1&&out.panelGone,
+        "assign/learn failed "+JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "box visible, reattached after renderTag, tap+drag, Tot assigned+learned, screenshot storage-draw-missed.png";
+    });
+
     await test("delete all rejects pile: confirm count + local purge (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);

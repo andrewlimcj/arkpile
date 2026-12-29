@@ -1431,7 +1431,9 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .face-box-remove.flip-x{transform:translate(-130%,-70%)}
 .face-box-remove.flip-y{transform:translate(30%,30%)}
 .face-box-remove.flip-x.flip-y{transform:translate(-130%,30%)}
-.draw-overlay{position:absolute;inset:0;z-index:6;cursor:crosshair;touch-action:none;background:rgba(10,10,8,.18)}
+.draw-overlay{position:absolute;inset:0;z-index:20;cursor:crosshair;touch-action:none;background:rgba(10,10,8,.18)}
+.missed-panel{margin-bottom:118px}
+.missed-box{border-width:3px}
 .missed-box{position:absolute;border:2px dashed #ffd98a;border-radius:12px;background:rgba(255,217,138,.14);
   box-shadow:var(--sh1);pointer-events:none}
 .missed-box .missed-handle{position:absolute;right:-16px;bottom:-16px;width:40px;height:40px;border-radius:50%;
@@ -6283,7 +6285,7 @@ function cancelMissedFaceDraw(){
 }
 function startMissedFaceDraw(opts){
   cancelMissedFaceDraw();
-  const stage=opts.stageEl;
+  let stage=opts.stageEl;
   if(!stage)return false;
   if(!state.showBoxes){
     /* turn boxes on without re-rendering (that would detach the stage) */
@@ -6319,7 +6321,7 @@ function startMissedFaceDraw(opts){
     '<div class="missed-status" aria-live="polite"></div>'+
     '<p style="margin-top:10px"><button class="btn small-btn ghost" data-missed-choice="cancel">Cancel</button></p>';
   opts.panelAnchorEl.insertAdjacentElement("afterend",panel);
-  panel.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"nearest"});
+  stage.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});
 
   let box=null; /* {x,y,w,h} fractions */
   const clampBox=()=>{
@@ -6354,6 +6356,9 @@ function startMissedFaceDraw(opts){
     const w=0.22,h=Math.min(0.6,w*(r.width/Math.max(1,r.height))*1.22);
     return{x:pt.x-w/2,y:pt.y-h/2,w,h};
   };
+  box=defaultBoxAt({x:.5,y:.42});updateUI();
+  const statusEl=panel.querySelector(".missed-status");
+  if(statusEl)statusEl.innerHTML='<p class="small" style="margin-top:10px"><b>Box placed</b> <span class="muted">— drag it onto the face, resize with the corner or slider, then pick who it is. Or tap/drag on the photo to redraw.</span></p>';
   let drag=null;
   overlay.addEventListener("pointerdown",e=>{
     e.preventDefault();e.stopPropagation();
@@ -6392,15 +6397,28 @@ function startMissedFaceDraw(opts){
   };
   overlay.addEventListener("pointerup",endDrag);
   overlay.addEventListener("pointercancel",endDrag);
+  const winMove=e=>{if(drag&&e.target!==overlay&&!overlay.contains(e.target))overlay.dispatchEvent(new PointerEvent("pointermove",{pointerId:e.pointerId,pointerType:e.pointerType,clientX:e.clientX,clientY:e.clientY,bubbles:false,cancelable:true}));};
+  const winUp=e=>{if(drag)endDrag(e);};
+  window.addEventListener("pointermove",winMove,{passive:false});
+  window.addEventListener("pointerup",winUp);
+  window.addEventListener("pointercancel",winUp);
   /* keep viewer swipe-navigation out of drawing */
   ["touchstart","touchmove","touchend"].forEach(t=>
     overlay.addEventListener(t,e=>e.stopPropagation(),{passive:true}));
 
   const cleanup=()=>{
+    window.removeEventListener("pointermove",winMove);
+    window.removeEventListener("pointerup",winUp);
+    window.removeEventListener("pointercancel",winUp);
     overlay.remove();panel.remove();
     if(state.missedDraw&&state.missedDraw.cleanup===cleanup)state.missedDraw=null;
   };
-  state.missedDraw={cleanup,ownerKey:opts.ownerKey||""};
+  const reattach=(newStage,newAnchor)=>{
+    if(newStage&&overlay.parentNode!==newStage){stage=newStage;stage.appendChild(overlay);updateUI();}
+    if(newAnchor&&panel.parentNode&&panel.previousElementSibling!==newAnchor)
+      newAnchor.insertAdjacentElement("afterend",panel);
+  };
+  state.missedDraw={cleanup,reattach,ownerKey:opts.ownerKey||""};
   panel.querySelectorAll("[data-missed-choice]").forEach(btn=>{
     btn.addEventListener("click",async()=>{
       const choice=btn.dataset.missedChoice;
@@ -6631,6 +6649,9 @@ function renderTag(direction){
   bindVideoFullscreen(prev);
   syncEnlargedVideoState();
 
+  if(state.missedDraw&&state.missedDraw.ownerKey==="tag:"+item.id&&state.missedDraw.reattach)
+    state.missedDraw.reattach($("#video-keyframes .photo-stage")||$("#preview .photo-stage"),
+      item.isVideo?$("#video-keyframes"):$("#preview"));
   const kf=$("#video-keyframes");
   if(kf){kf.innerHTML=videoKeyframesHTML(item);bindVideoKeyframes(item);bindTagFaceBoxes(item);}
   const pills=[];
@@ -11882,6 +11903,10 @@ function renderViewer(direction){
       panelAnchorEl:stage.closest(".keyframe-area")||$("#viewer-media"),ownerKey:"viewer:"+row.hash,
       onPick:(box,choice,rememberTicked)=>addMissedFaceToViewer(row,batch,box,choice,rememberTicked)});
   });
+  if(state.missedDraw&&state.missedDraw.ownerKey==="viewer:"+row.hash&&state.missedDraw.reattach){
+    const st2=card.querySelector(".keyframe-stage .photo-stage")||card.querySelector("#viewer-media .photo-stage");
+    if(st2)state.missedDraw.reattach(st2,st2.closest(".keyframe-area")||$("#viewer-media"));
+  }
   const viewerUndoBtn=$("#viewer-undo");
   if(viewerUndoBtn)viewerUndoBtn.addEventListener("click",()=>{
     const u=state.viewerUndo.pop();

@@ -685,7 +685,7 @@
       " want=" + want.length + " catalog=" + state.catalog.size, true);
     if (resolved) {
       try { renderLibrary(true);
-        if (typeof renderTag === "function" && typeof currentItem === "function" && currentItem()) renderTag();
+        if (!(typeof state!=="undefined"&&state.missedDraw) && typeof renderTag === "function" && typeof currentItem === "function" && currentItem()) renderTag();
         if (typeof renderViewer === "function" && state.viewerIdx >= 0) renderViewer();
       } catch (e) { beacon("tag-preview-render-fail", friendly(e), true); }
     }
@@ -818,7 +818,7 @@
         " videos=" + state.videos.size, !!first);
       if (changed || first) {
         window.__arkpileBootStage = "render";
-        try { renderLibrary(true); renderPiles(); updateSteps(); if (typeof renderTag === 'function' && typeof currentItem === 'function' && currentItem()) renderTag(); if (typeof renderViewer === 'function' && state.viewerIdx >= 0) renderViewer(); if (typeof renderMemoriesShelf === 'function') renderMemoriesShelf();
+        try { renderLibrary(true); renderPiles(); updateSteps(); if (!(typeof state!=='undefined'&&state.missedDraw) && typeof renderTag === 'function' && typeof currentItem === 'function' && currentItem()) renderTag(); if (!(typeof state!=='undefined'&&state.missedDraw) && typeof renderViewer === 'function' && state.viewerIdx >= 0) renderViewer(); if (typeof renderMemoriesShelf === 'function') renderMemoriesShelf();
           beacon("render-done", "tiles=" + document.querySelectorAll(".lib-grid .tile").length, !!first);
         } catch (e) { beacon("render-fail", friendly(e), true); }
         window.__arkpileBootStage = "render-done";
