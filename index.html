@@ -2652,6 +2652,21 @@ section>h2,section>h3{margin-top:26px;margin-bottom:12px}
 #tag-strip .thumb{flex:0 0 52px}
 html.arkpile-shared-known #panel-tag .flow-head{padding-top:56px}
 .caption-disclosure{scroll-margin-top:72px}
+
+/* existing-flows gaps (flowfix7): People card, sticky Tag nav, filmstrip dots */
+.people-card{display:flex;align-items:center;gap:12px;width:100%;margin-top:14px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:16px;text-align:left;cursor:pointer}
+.people-card .people-ic{width:40px;height:40px;flex:none;display:grid;place-items:center;border-radius:12px;background:var(--terra-soft);color:var(--terra);font-size:20px}
+.people-card .people-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.people-card .people-txt b{font-size:15px}
+.people-card .people-txt small{font-size:13px;color:var(--muted)}
+.people-card .chev{font-size:20px;color:var(--muted)}
+#panel-tag .tag-nav{position:sticky;bottom:152px;z-index:6}
+#panel-tag .tag-secondary{position:sticky;bottom:96px;z-index:6}
+#panel-tag .tag-nav button,#panel-tag .tag-secondary button{box-shadow:0 6px 18px rgba(61,54,39,.14)}
+#tag-strip .thumb .status-dot{position:absolute;left:4px;top:4px;width:9px;height:9px;border-radius:50%;border:1.5px solid #fff;z-index:2}
+#tag-strip .thumb .status-dot.done{background:#3e7c59}
+#tag-strip .thumb .status-dot.open{background:#d99a3d}
+#tag-strip .thumb .status-dot.reject{background:#b5452f}
 </style>
 
 </head>
@@ -2841,7 +2856,7 @@ html.arkpile-shared-known #panel-tag .flow-head{padding-top:56px}
           <div class="people-settings" data-people-settings style="text-align:left"></div>
         </div>
         <div id="batch-tray" aria-live="polite"></div>
-        <button class="ghost-cta" id="btn-add-enrol" style="margin-top:10px">☺ Set up face auto-tagging (optional)</button>
+        <button class="people-card" id="btn-add-enrol" aria-label="People — enrolment checklist"><span class="people-ic" aria-hidden="true">☺</span><span class="people-txt"><b>People</b><small id="people-card-sub">Set up after your first batch — photos first.</small></span><span class="chev" aria-hidden="true">›</span></button>
         <div id="batch-summary"></div>
         <button class="ghost-cta" id="btn-demo" style="margin-top:10px">Try demo photos &amp; clip</button>
       </div>
@@ -6352,7 +6367,7 @@ function renderTag(direction){
     const it=state.items.find(x=>x.id===id);if(!it)return"";
     const badge=it.del?"✕":hasPeople(it)?peopleOf(it).map(w=>w[0]).join(""):isNoPeople(it)?"—":it.fav?"★":"?";
     return '<button class="thumb'+(i===state.idx?" current":"")+'" data-thumb="'+i+'" aria-label="'+esc(it.name)+", "+esc(peopleLabel(it))+'">'+
-      thumbHTML(it)+(badge?'<span class="badge">'+badge+'</span>':"")+'</button>';
+      thumbHTML(it)+'<span class="status-dot '+(it.del?'reject':hasPeople(it)||isNoPeople(it)?'done':'open')+'" aria-hidden="true"></span>'+(badge?'<span class="badge">'+badge+'</span>':"")+'</button>';
   }).join("");
   $$("#tag-strip [data-thumb]").forEach(b=>b.addEventListener("click",()=>{
     const target=+b.dataset.thumb;const dir=target>state.idx?1:target<state.idx?-1:0;
@@ -6815,11 +6830,11 @@ function renderFaceSetup(){
   $("#btn-face-clear").disabled=state.enrolBusy||state.faceBusy;
   const demoBtn=$("#btn-demo");
   if(demoBtn)demoBtn.style.display=pileCounts().total?"none":"";
-  const enrolCta=$("#btn-add-enrol");
-  if(enrolCta)enrolCta.textContent=state.faceEnabled&&ready
-    ?"☺ Face auto-tagging on — manage references"
-    :any?"☺ Face auto-tagging — finish setting up"
-    :"☺ Set up face auto-tagging (optional)";
+  const peopleSub=$("#people-card-sub");
+  if(peopleSub)peopleSub.textContent=state.faceEnabled&&ready
+    ?"Face auto-tagging on — tap for enrolment checklist"
+    :any?"Finish setting up — tap for enrolment checklist"
+    :"Set up after your first batch — photos first.";
   const faceOn=$("#btn-face-on");
   if(faceOn&&!any&&!state.faceBusy){faceOn.disabled=true;faceOn.textContent="Add references first";}
   const anyUnsaved=PEOPLE.some(person=>r[person].some(ref=>ref.thumb&&ref.thumbUnsaved));
