@@ -4,7 +4,7 @@
 // shared-mode script injected), the JSON API, passkey auth, and
 // presigned S3 URLs. Photo bytes go phone <-> S3 directly,
 // foreground only (background upload reverted 28 Dec 2026 at
-// Andrew's direction). /api/upload proxy + upload-token endpoints
+// the owner's direction). /api/upload proxy + upload-token endpoints
 // remain dormant: no client calls them. /sw.js is a kill switch
 // that unregisters old service workers; client never registers.
 // Face descriptors never reach this Worker: only tags, box
@@ -13,7 +13,7 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-29-storage7";
+const APP_VERSION = "2026-12-29-storage8";
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -637,7 +637,7 @@ async function serveApp(req, env, ctx) {
   ].join("; ");
   /* Branded boot loading screen, cold boot only: shown from first
      paint with a minimum ~900ms display + fade-out, so boot feels
-     calm instead of flickery (Andrew). Reset/hint appear only after
+     calm instead of flickery . Reset/hint appear only after
      a 4s stall. Reduced-motion gets a static version. */
   const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';"
     + "window.__arkpileBeacon=function(stage,detail){try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({stage:String(stage||'').slice(0,40),detail:String(detail||'').slice(0,260)})}).catch(function(){})}catch(e){}};"

@@ -12,7 +12,7 @@
   /* Boot sync must settle before any local-only UI: knownRemote is
      incomplete until persisted set loads + first pull merges, and a
      delta boot (seen=0) otherwise flashes "N on this phone" + re-add
-     banner for items that are in fact shared (Andrew's 9 videos). */
+     banner for items that are in fact shared (the owner's 9 videos). */
   let syncSettled = false; window.__arkpileSyncSettled = false;
   const isTestName = n => /^e2e[-_]/i.test(n || "");
   /* Persist knownRemote in IndexedDB (localStorage too small at 200k
@@ -48,7 +48,7 @@
   css.textContent = `
     #shared-bar{min-width:118px;justify-content:center;animation:sharedFade .45s ease both;position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;z-index:9000;cursor:pointer;
       display:flex;gap:6px;align-items:center;background:var(--surface,#fffdf6);border:1px solid var(--line,#e2d5b8);
-      border-radius:999px;padding:5px 6px 5px 12px;font:600 13px/1.2 inherit;color:#3d3627;
+      border-radius:999px;padding:5px 10px 5px 12px;font:600 12px/1.2 inherit;max-width:calc(100vw - 20px);color:#3d3627;
       box-shadow:0 4px 18px rgba(61,54,39,.16);backdrop-filter:blur(6px);color:var(--ink,#3d3627)}
     #shared-bar button{border:0;border-radius:999px;background:#3e7c59;color:#fff;font:700 12px inherit;
       padding:6px 10px;cursor:pointer}
@@ -469,7 +469,7 @@
     const bar = document.createElement("div");
     bar.id = "shared-bar";
     bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${syncCountLabel()}</span>
-      <span id="sh-version" style="opacity:.65;font-size:12px"></span>
+      <span id="sh-version" style="opacity:.65;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
       <button id="sh-activity" class="ghost">Activity</button><button id="sh-refs" title="Sync face reference photos">Faces — enrol &amp; sync</button>
       ${me.is_admin ? '<button id="sh-invite-btn" class="ghost">Invite</button>' : ""}
       <button id="sh-out" class="ghost">Sign out</button>`;
@@ -817,7 +817,7 @@
     }
     return urls;
   }
-  /* ---------- background upload REVERTED (28 Dec 2026, Andrew) ----------
+  /* ---------- background upload REVERTED (28 Dec 2026) ----------
      Foreground-only upload. Background Fetch + service worker caused
      splash hangs / update reloads and never proved itself on device.
      Worker upload-proxy + token endpoints stay dormant (no client

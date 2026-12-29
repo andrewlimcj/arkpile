@@ -164,7 +164,7 @@ async function launchChrome() {
 /* ---------- cleanup (D1 + S3, test rows/objects only) ---------- */
 function d1(sql) {
   const out = execFileSync("python3", [join(API_DIR, "cf_call.py"), "POST",
-    "/d1/database/6655cf23-bac2-4485-af34-93d3003b85cf/query", JSON.stringify({ sql })],
+    "/d1/database/<your-d1-database-id>/query", JSON.stringify({ sql })],
     { encoding: "utf8" });
   return JSON.parse(out);
 }
@@ -1108,13 +1108,13 @@ async function main() {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);
       const out = await chrome.evaluate(`(() => {
-        setPeople(["Lucas","Nathan","too-close","unmatched","Sharon"]);
+        setPeople(["Kid","Tot","too-close","unmatched","Parent"]);
         window.__arkpileSharedPreviews = new Map();
         const px = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
         state.items = [0,1,2].map(i => { const h=String(900+i).padStart(64,"0");
           window.__arkpileSharedPreviews.set(h, px);
           return {id:"t"+i,hash:h,name:"seed"+i+".jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
-            date:new Date("2026-12-24T00:00:00Z"),people:[],autoPeople:[],faceBoxes:[],faceResults:[{box:{x:.1,y:.1,w:.2,h:.2},label:"too-close",between:["Lucas","Nathan"]}],
+            date:new Date("2026-12-24T00:00:00Z"),people:[],autoPeople:[],faceBoxes:[],faceResults:[{box:{x:.1,y:.1,w:.2,h:.2},label:"too-close",between:["Kid","Tot"]}],
             burstId:"b1",fav:false,del:false,keeper:0,notes:"",url:""}; });
         state.queueIds = state.items.map(x=>x.id); state.idx = 0; state.queueLabel = "to check";
         renderPeopleSettings(); renderTag();
@@ -1193,6 +1193,11 @@ async function main() {
       assert(burstGeo.heads===1 && burstGeo.card.left===16 && burstGeo.card.right===374 &&
         burstGeo.strip.left===0 && /rgba\(0, 0, 0, 0\)|transparent/.test(burstGeo.innerBg) && burstGeo.scrollPad==="76px",
         "tag burst alignment "+JSON.stringify(burstGeo));
+      const tagType = await chrome.evaluate(`(() => { const fs=s=>getComputedStyle(document.querySelector(s)).fontSize;
+        return {who:fs('#who-grid .who'),confirm:fs('#btn-confirm-people'),action:fs('.tag-actions button'),
+        cap:document.querySelector('.stage-cap')?.innerText||""}; })()`);
+      assert(tagType.who==="15px"&&tagType.confirm==="15px"&&tagType.action==="13px"&&!/\dy \d+m/.test(tagType.cap),
+        "tag type scale "+JSON.stringify(tagType));
       // 4 Library scroll restoration
       await chrome.evaluate(`document.querySelector('[data-nav="library"]').click();`);
       await new Promise(r=>setTimeout(r,600));
