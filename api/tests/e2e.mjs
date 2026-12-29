@@ -2237,6 +2237,47 @@ async function main() {
     return "5x bootstrap+page ok, totals exclude e2e, chip gated on syncSettled";
   });
 
+
+  await test("check faces again: shared no-file photo reruns + original fallback + result toast (seeded)", async () => {
+    await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const out = await chrome.evaluate(`(async () => {
+      setPeople(["Kid","Tot"]); refreshChildren();
+      const desc=Array.from({length:128},(_,i)=>Math.sin(i)*0.08);
+      const refs=loadRefs(); refs.Kid=[{desc,thumb:"",src:"enrolled"}]; refs.Tot=[]; saveRefs(refs);
+      state.faceEnabled=true; state.autoTag=true; state.enrolBusy=false; state.faceBusy=false;
+      const h="5".padStart(64,"0");
+      const svg="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/></svg>');
+      window.__arkpileSharedPreviews=new Map([[h,svg]]);
+      window.__arkpileSharedOriginals=new Map();
+      window.__arkpileOriginalUrl=async()=> "data:image/svg+xml,original";
+      const item={id:"r1",hash:h,name:"shared.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+        date:new Date("2026-12-24T03:07:00Z"),people:[],autoPeople:[],peopleSource:"",
+        faceChecked:false,faceResults:[],burstId:"",fav:false,del:false,keeper:0,notes:"",url:svg};
+      /* no item.file: pull-only shared photo, cached empty detection */
+      state.items=[item]; state.queueIds=["r1"]; state.idx=0;
+      state.faceCache.set(h,{faces:[],normBoxes:[],scores:[],qualities:[],failed:false});
+      const realDetect=detectFacesIn; const sources=[];
+      detectFacesIn=async(source)=>{sources.push(String(source).slice(0,40));
+        if(String(source).includes("original"))
+          return {faces:[desc],normBoxes:[{x:.3,y:.3,w:.2,h:.2}],scores:[.9],qualities:[.9]};
+        return {faces:[],normBoxes:[],scores:[],qualities:[]};};
+      await analyseBatch(true);
+      detectFacesIn=realDetect;
+      return {sources,people:[...item.people],boxes:item.faceResults.length,
+        label:item.faceResults[0]?.label,faceChecked:item.faceChecked,
+        toast:document.querySelector("#toast")?.textContent||"",
+        status:document.querySelector("#face-status")?.innerText||""};
+    })()`);
+    assert(out.sources.length===2, "preview+original detect calls " + JSON.stringify(out));
+    assert(out.boxes===1 && out.label==="Kid" && out.people.includes("Kid"), "face found/tagged " + JSON.stringify(out));
+    assert(/Face check done/.test(out.toast) && /1 checked/.test(out.toast), "result toast " + out.toast);
+    assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
+    return JSON.stringify(out).slice(0,220);
+  });
+
   await test("multipart 30MB video (create/parts/complete + CORS POST)", async () => {
     const size = 30 * 1024 * 1024, partSize = 5 * 1024 * 1024;
     const buf = Buffer.alloc(size, 7);

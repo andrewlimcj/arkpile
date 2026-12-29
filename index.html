@@ -8734,9 +8734,26 @@ async function analyseBatch(manual){
   }
   const refs=descriptorRefs();
   /* Photos first, then videos: a long clip must never hold up photo tags.
-     You can keep tagging by hand the whole time either way. */
-  const targets=state.items.filter(it=>!it.isVideo&&it.file)
+     You can keep tagging by hand the whole time either way.
+     Shared/pull-only photos have no local File after a reopen — they were
+     silently excluded, so “Check faces again” did nothing for exactly the
+     unchecked shared photos it was tapped for (16449/16450, storage32).
+     A preview/original source is enough to detect on. */
+  const hasFaceSource=it=>!!(it.file||previewFor(it.hash)||it.url||
+    originalSourceFor(it)||window.__arkpileRefreshPreview||window.__arkpileOriginalUrl);
+  const needsRerun=it=>!it.faceChecked||it.faceCheckFailed||
+    !faceResultsOf(it).length;
+  const photoTargets=state.items.filter(it=>!it.isVideo&&hasFaceSource(it));
+  /* Unchecked / no-box photos first, so a manual rerun reaches them even
+     if the batch is long; settled photos reclassify from cache. */
+  photoTargets.sort((a,b)=>(needsRerun(b)?1:0)-(needsRerun(a)?1:0));
+  const targets=photoTargets
     .concat(state.items.filter(it=>it.isVideo&&it.file));
+  const rerunCount=photoTargets.filter(needsRerun).length;
+  if(manual)toast(targets.length
+    ?"Checking faces again — "+targets.length+" item"+(targets.length===1?"":"s")+
+      (rerunCount?" · re-running detection on "+rerunCount+" unchecked":"")+"…"
+    :"Nothing to check — no photos with a preview or original on this device",5200);
   let done=0,found=0,facesFound=0,autoTaggedItems=0;
   const progress=(label)=>{
     state.faceBusyLabel=label;
@@ -8747,8 +8764,12 @@ async function analyseBatch(manual){
   try{
     for(const item of targets){
       state.faceCheckingHash=item.hash;
+      /* “Check faces again” must actually re-detect unchecked / empty /
+         failed photos — a cached empty result (e.g. a tainted preview
+         read as “no faces”) otherwise replays forever. */
+      if(manual&&!item.isVideo&&needsRerun(item))state.faceCache.delete(item.hash);
       if(manual&&state.faceCache.has(item.hash)&&state.faceCache.get(item.hash).failed)
-        state.faceCache.delete(item.hash); /* “Check faces again” retries failures */
+        state.faceCache.delete(item.hash);
       let detected=state.faceCache.get(item.hash)||null;
       if(item.isVideo){
         if(!detected||!detected.video){
@@ -8862,11 +8883,29 @@ async function analyseBatch(manual){
         }
       }else{
         if(!detected){
+          const stageCb=stage=>{
+            progress(stage+" — "+item.name);
+            if(state.step==="tag"&&currentItem()===item&&!state.missedDraw)renderTag();
+          };
           try{
-            const foundFaces=await detectFacesIn(item.file||item.url,stage=>{
-              progress(stage);
-              if(state.step==="tag"&&currentItem()===item&&!state.missedDraw)renderTag();
-            });
+            let source=item.file||previewFor(item.hash)||item.url||originalSourceFor(item);
+            if(!source&&window.__arkpileRefreshPreview){
+              progress("Loading preview to check faces — "+item.name);
+              source=await window.__arkpileRefreshPreview(item.hash).catch(()=>null);
+            }
+            if(!source)throw new Error("no preview or original available");
+            let foundFaces=await detectFacesIn(source,stageCb);
+            /* Preview found nobody: retry on the original at full
+               resolution before accepting “no faces” — small faces and
+               a bad preview read both hide there. */
+            if(!foundFaces.faces.length&&!item.file&&window.__arkpileOriginalUrl){
+              progress("No faces in the preview — checking the original photo — "+item.name);
+              const original=await window.__arkpileOriginalUrl(item.hash).catch(()=>null);
+              if(original&&original!==source){
+                const retry=await detectFacesIn(original,stageCb).catch(()=>null);
+                if(retry&&retry.faces.length)foundFaces=retry;
+              }
+            }
             detected={faces:foundFaces.faces,normBoxes:foundFaces.normBoxes,
               scores:foundFaces.scores||[],qualities:foundFaces.qualities||[],failed:false};
           }catch(e){detected={faces:[],normBoxes:[],scores:[],qualities:[],failed:true};}
@@ -8939,22 +8978,34 @@ async function analyseBatch(manual){
   const videoCount=targets.filter(it=>it.isVideo).length;
   if(!targets.length){
     faceStatus('<p><b>Nothing to check yet</b> <span class="muted">— add photos first.</span></p>');
+    if(manual)toast("Nothing to check — add photos first");
   }else if(state.autoTag){
-    faceStatus('<p><b>✓ Auto-tagged '+autoTaggedItems+'</b>'+
+    faceStatus('<p><b>✓ Checked '+targets.length+' item'+(targets.length===1?"":"s")+
+      ' · '+facesFound+' face'+(facesFound===1?"":"s")+' boxed · auto-tagged '+autoTaggedItems+'</b>'+
       (needCheck?' · '+needCheck+' to check':' · all clear ✓')+
       (missing.length?' · '+missing.join(", ")+' not enrolled yet':'')+'</p>');
-    if(autoTaggedItems)toast("Auto-tagged "+autoTaggedItems+" item"+(autoTaggedItems===1?"":"s")+
-      (needCheck?" · "+needCheck+" need a check":""));
+    /* Always report the result — silence read as “did nothing”. */
+    if(manual||autoTaggedItems)toast("✓ Face check done — "+targets.length+" checked · "+
+      facesFound+" face"+(facesFound===1?"":"s")+" found · "+autoTaggedItems+" auto-tagged"+
+      (needCheck?" · "+needCheck+" need a check":""),5600);
   }else{
-    faceStatus('<p><b>✓ Done</b> · '+suggested+' suggestion'+(suggested===1?"":"s")+' in Tag'+
+    faceStatus('<p><b>✓ Done</b> · checked '+targets.length+' · '+facesFound+' faces · '+
+      suggested+' suggestion'+(suggested===1?"":"s")+' in Tag'+
       (missing.length?' · '+missing.join(", ")+' not enrolled yet':'')+'</p>');
+    if(manual)toast("✓ Face check done — "+targets.length+" checked · "+facesFound+
+      " faces found · "+suggested+" suggestion"+(suggested===1?"":"s"),5600);
   }
+  if(window.__arkpileBeacon)window.__arkpileBeacon("face-check",
+    "manual="+!!manual+" targets="+targets.length+" rerun="+rerunCount+
+    " faces="+facesFound+" auto="+autoTaggedItems+" needCheck="+needCheck);
   updateSteps();renderBatchSummary();renderLibrary();
   if(state.step==="piles")renderPiles();
   if(state.step==="tag")renderTag();
 }
 function maybeAutoAnalyseFaces(){
-  if(state.faceEnabled&&refsReady()&&state.items.some(it=>it.file))analyseBatch(false);
+  if(state.faceEnabled&&refsReady()&&state.items.some(it=>it.file||
+    (!it.isVideo&&!it.faceChecked&&(previewFor(it.hash)||window.__arkpileRefreshPreview))))
+    analyseBatch(false);
 }
 /* ---- pick-your-face / manual crop for enrolment ----
    Group photos are first-class references: the human taps which face is
