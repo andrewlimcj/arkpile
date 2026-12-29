@@ -11735,7 +11735,7 @@ function renderReadyPile(c){
     '<div class="ready-grid">'+ready.slice(0,shown).map(it=>{
       const src=it.keyframeThumb||it.url||previewFor(it.hash);
       const people=peopleOf(it).join(", ");
-      const d=it.date instanceof Date?it.date:new Date(it.date);const when=isNaN(d)?"":d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"";
+      const d=it.date instanceof Date?it.date:new Date(it.date);const when=isNaN(d)?"":d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"});
       return '<button class="ready-tile" data-ready-open="'+esc(it.hash)+'" aria-label="View '+esc(it.name||"photo")+'">'+
         '<span class="ready-thumb">'+(src?'<img src="'+src+'" alt="" loading="lazy">':'<span class="ready-ph" aria-hidden="true">'+(it.isVideo?"▶":"🖼️")+'</span>')+'</span>'+
         '<span class="ready-name">'+esc(it.name||"photo")+'</span>'+
