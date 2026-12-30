@@ -888,7 +888,8 @@ async function main() {
     for (const m of [/enqueueUploadItems/, /restoreUploadQueue\("boot"\)/,
       /uploadBackoffMs/, /markUploadFailed/, /auditUploadInvariants/,
       /invariant-alert/, /upload-queue-restore/, /dequeueUpload\(hash\)/,
-      /scheduleUploadRetry/])
+      /scheduleUploadRetry/, /materializePickerFiles/, /materializeFile/,
+      /upload-queue-materialized/, /fg-materialize-fail/, /queueRefusedAt/])
       assert(m.test(shared), "shared missing " + m);
     for (const m of [/createObjectStore\("uploads"/, /__arkpileUploadQueue/,
       /auditLocalFirstInvariants/, /preview-not-local-first/,

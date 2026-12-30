@@ -356,6 +356,40 @@
   const uploadQueueRecords = new Map();
   let uploadRetryTimer = null, uploadQueueRestored = false, lastInvariantSig = "";
   const uploadQueueApi = () => window.__arkpileUploadQueue || null;
+  /* Picker File handles can die under us (Andrew 30 Dec 17:04 SGT:
+     4 JPGs hashed/previewed fine, then IDB queue-put threw
+     InvalidBlob and every XHR PUT failed at loaded=0, while 3
+     batch-mates landed — the temp backing file was gone). Bytes
+     read into an in-memory Blob cannot die that way, so materialize
+     photo-sized files at selection time, before hashing the batch,
+     and again as an enqueue/upload fallback. */
+  const materializedFiles = new WeakSet();
+  const queueRefusedAt = new Map(); // hash -> ts (unreadable original)
+  async function materializeFile(file) {
+    if (!file || materializedFiles.has(file)) return file;
+    const buf = await file.arrayBuffer();
+    if (buf.byteLength !== file.size)
+      throw new Error("short read " + buf.byteLength + "/" + file.size);
+    const copy = new File([buf], file.name || "file",
+      { type: file.type || "", lastModified: file.lastModified || Date.now() });
+    materializedFiles.add(copy);
+    return copy;
+  }
+  async function materializePickerFiles(fileList) {
+    const files = Array.from(fileList || []);
+    let budget = 256 * 1024 * 1024, n = 0, mb = 0, fail = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!f || f.size > 32 * 1024 * 1024 || f.size > budget) continue;
+      try {
+        files[i] = await materializeFile(f);
+        budget -= f.size; n++; mb += f.size;
+      } catch (e) { fail++; }
+    }
+    if (n || fail) beacon("add-materialized",
+      "n=" + n + " mb=" + Math.round(mb / 1048576) + " fail=" + fail, true);
+    return files;
+  }
   const uploadBackoffMs = attempts =>
     [30000, 120000, 600000, 1800000][Math.min(3, Math.max(0, attempts - 1))];
   async function enqueueUploadItems(items, reason) {
@@ -389,10 +423,28 @@
         lastError: prev ? prev.lastError || "" : "",
         queuedAt: prev ? prev.queuedAt || Date.now() : Date.now() };
       try { await apiQ.put(rec); uploadQueueRecords.set(item.hash, rec);
-        if (!prev) total += size; queued++;
-      } catch (e) { refused++;
-        beacon("invariant-alert", "upload-queue-put-fail " +
-          String(item.name || "").slice(0, 40) + " " + friendly(e), true); }
+        if (!prev) total += size; queued++; queueRefusedAt.delete(item.hash);
+      } catch (e) {
+        /* InvalidBlob: the picker backing file is gone. If the bytes
+           are still readable, an in-memory copy queues + uploads. */
+        let recovered = false;
+        try {
+          const copy = await materializeFile(item.file);
+          item.file = copy; rec.blob = copy;
+          try { item.url = URL.createObjectURL(copy); } catch (e2) {}
+          await apiQ.put(rec); uploadQueueRecords.set(item.hash, rec);
+          if (!prev) total += size; queued++; recovered = true;
+          queueRefusedAt.delete(item.hash);
+          beacon("upload-queue-materialized",
+            String(item.name || "").slice(0, 40), true);
+        } catch (e2) {}
+        if (!recovered) { refused++;
+          const last = queueRefusedAt.get(item.hash) || 0;
+          queueRefusedAt.set(item.hash, Date.now());
+          if (Date.now() - last > 10 * 60 * 1000)
+            beacon("invariant-alert", "upload-queue-put-fail " +
+              String(item.name || "").slice(0, 40) + " " + friendly(e), true);
+        } }
     }
     if (queued) beacon("upload-queue-enqueue",
       "n=" + queued + " refused=" + refused + " reason=" + (reason || ""), true);
@@ -468,9 +520,10 @@
     return restored;
   }
   async function markUploadFailed(hashes, error) {
-    const apiQ = uploadQueueApi(); let nextAt = 0;
+    const apiQ = uploadQueueApi(); let nextAt = 0, recorded = 0;
     for (const hash of hashes || []) {
       const rec = uploadQueueRecords.get(hash); if (!rec) continue;
+      recorded++;
       rec.attempts = (rec.attempts || 0) + 1;
       rec.nextRetryAt = Date.now() + uploadBackoffMs(rec.attempts);
       rec.lastError = String(error || "").slice(0, 120);
@@ -478,7 +531,8 @@
       if (apiQ) { try { await apiQ.put(rec); } catch (e) {} }
     }
     if (hashes && hashes.length) beacon("upload-queue-retry",
-      "n=" + hashes.length + " nextRetryInMs=" + Math.max(0, nextAt - Date.now()), true);
+      "n=" + recorded + "/" + hashes.length +
+      " nextRetryInMs=" + Math.max(0, nextAt - Date.now()), true);
     scheduleUploadRetry();
   }
   async function auditUploadInvariants(reason) {
@@ -486,7 +540,9 @@
     if (!uploadQueueRestored) await restoreUploadQueue("audit");
     const c = syncCounts();
     const stranded = c.localOnly.filter(h =>
-      !uploadQueueRecords.has(h) && !state.items.some(x => x.hash === h && x.file));
+      !uploadQueueRecords.has(h) &&
+      (!state.items.some(x => x.hash === h && x.file) ||
+        queueRefusedAt.has(h)));
     const missingBlob = [...uploadQueueRecords.values()]
       .filter(r => !knownRemote.has(r.hash) && !r.blob).map(r => r.hash);
     const localFirst = (typeof window.__arkpileAuditLocalFirst === "function")
@@ -524,12 +580,17 @@
       await restoreUploadQueue("localonly");
       const c = syncCounts();
       if (!c.localOnly.length) { clearTask("localonly"); return; }
-      if (c.withFile.length) {
+      const retryable = c.withFile.filter(h => {
+        const at = queueRefusedAt.get(h) || 0;
+        return Date.now() - at > 10 * 60 * 1000;
+      });
+      if (retryable.length) {
         await enqueueUploadItems(
-          state.items.filter(x => x.file && c.localOnly.includes(x.hash)), "localonly");
-        clearTask("localonly");
+          state.items.filter(x => x.file && retryable.includes(x.hash)), "localonly");
+        if (!c.localOnly.some(h => queueRefusedAt.has(h) &&
+            !uploadQueueRecords.has(h))) clearTask("localonly");
         scheduleUploadRetry();
-        return;
+        if (retryable.length === c.withFile.length) return;
       }
       const summary = await auditUploadInvariants("localonly");
       if (summary && !summary.stranded && uploadQueueRecords.size) {
@@ -1787,7 +1848,7 @@
         body: JSON.stringify({ hashes: mine.map(x => x.hash), check_staging: true }) });
       existing = out.existing || []; staging = out.staging || {};
     } catch (e) { /* offline: try uploads anyway */ }
-    const todo = [];
+    let todo = [];
     let recovered = 0;
     for (const item of mine) {
       if (existing.includes(item.hash)) { knownRemote.add(item.hash); forgetPending(item.hash); dequeueUpload(item.hash); continue; }
@@ -1809,6 +1870,25 @@
       pull(false).catch(() => {});
       return;
     }
+    /* Upload from in-memory bytes, never a dying picker handle.
+       Unreadable originals are stranded visibly (re-add), not retried
+       6x at loaded=0 on every poll. */
+    const readable = [];
+    for (const item of todo) {
+      if (item.file.size <= 32 * 1024 * 1024 &&
+          !materializedFiles.has(item.file)) {
+        try { item.file = await materializeFile(item.file); }
+        catch (e) {
+          queueRefusedAt.set(item.hash, Date.now());
+          beacon("fg-materialize-fail", String(item.name || "").slice(0, 40) +
+            " " + friendly(e), true);
+          continue;
+        }
+      }
+      readable.push(item);
+    }
+    todo = readable;
+    if (!todo.length) { handleLocalOnly(); return; }
     await enqueueUploadItems(todo, "batch");
     try { localStorage.setItem("arkpile_upload_queue",
       JSON.stringify(todo.map(x => x.hash))); } catch (e) {}
@@ -2347,7 +2427,10 @@
     addFiles = async function (fileList, sourceLabel) {
       addBatchProcessing = true; renderStatusBar();
       try {
-        const r = await origAddFiles(fileList, sourceLabel);
+        /* Snapshot photo bytes NOW, while picker handles are alive;
+           hashing a 100MB+ batch first is how handles died (30 Dec). */
+        const files = await materializePickerFiles(fileList);
+        const r = await origAddFiles(files, sourceLabel);
         setTask("upload", "Preparing upload…");
         await enqueueUploadItems(state.items.filter(x => x.file), "add");
         uploadNewItems().catch(e => reportError("upload", e));
