@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.27";
+const APP_VERSION = "1.46.28";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261231.increment2-sync";
+const APP_BUILD = "20261231.increment3-performance";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -1135,11 +1135,36 @@ async function serveApp(req, env, ctx) {
     .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
       `<meta http-equiv="Content-Security-Policy" content="${csp}">`)
     .replace('const FACE_MODEL_URL="assets/face-model";', `const FACE_MODEL_URL="${MODEL_BASE}";`)
+    .replace('const FACE_LIB_URL="assets/face/face-api.js";', 'const FACE_LIB_URL="/assets/face/face-api.js";')
     .replace(/<link rel="manifest" href="[^"]*">/, '<link rel="manifest" href="/manifest.webmanifest">')
     .replace(/<link rel="apple-touch-icon" href="[^"]*">/, '<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
     .replace("<head>", `<head><meta name="arkpile-version" content="${APP_VERSION}"><meta name="arkpile-build" content="${APP_BUILD}"><script>window.__arkpileVersion="${APP_VERSION}";window.__arkpileVersionLabel="${APP_VERSION_LABEL}";window.__arkpileBuild="${APP_BUILD}";</` + "script>" + BOOT_WATCHDOG)
     .replace("</body>", '<script src="/shared.js?v=' + APP_FULL_VERSION + '"></script></body>');
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Server-Timing": "app;dur=" + (Date.now() - _t0), "X-ArkPile-Version": APP_VERSION, "X-ArkPile-Build": APP_BUILD } });
+}
+
+/* Cheap idle-poll change token: indexed MAX(change_seq) plus small
+   table fingerprints (people/memories/refs/tombstones). Unchanged
+   token = client skips bootstrap/page-total/preview-missing scans. */
+async function syncToken(env) {
+  await ensureIndexes(env);
+  const [items, memories, deletedMemories, people, refs, deletedItems] =
+    await Promise.all([
+      env.DB.prepare("SELECT COALESCE(MAX(change_seq),0) AS mx FROM items").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(version),0) AS v, COALESCE(MAX(updated),'') AS u FROM memories").first().catch(() => ({ n: 0, v: 0, u: "" })),
+      env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(deleted_at),'') AS u FROM deleted_memories").first().catch(() => ({ n: 0, u: "" })),
+      env.DB.prepare("SELECT name,birthdate,sort_order FROM people ORDER BY sort_order").all().catch(() => ({ results: [] })),
+      env.DB.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END) AS live, COALESCE(MAX(created_at),'') AS u, COALESCE(MAX(deleted_at),'') AS d FROM face_refs").first().catch(() => ({ n: 0, live: 0, u: "", d: "" })),
+      env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(deleted_at),'') AS u FROM deleted_items").first().catch(() => ({ n: 0, u: "" })),
+    ]);
+  const peopleSig = (people.results || [])
+    .map(p => p.name + "|" + (p.birthdate || "") + "|" + p.sort_order).join(";");
+  return ["seq:" + (items ? items.mx : 0),
+    "mem:" + memories.n + "/" + memories.v + "/" + memories.u,
+    "dmem:" + deletedMemories.n + "/" + deletedMemories.u,
+    "people:" + peopleSig,
+    "refs:" + refs.n + "/" + refs.live + "/" + refs.u + "/" + refs.d,
+    "del:" + deletedItems.n + "/" + deletedItems.u].join("~");
 }
 
 /* ---------- router ---------- */
@@ -1167,6 +1192,14 @@ export default {
       if (path === "/icon-192.png") return pngResponse(ICON_192_B64);
       if (path === "/icon-512.png") return pngResponse(ICON_512_B64);
       if (path === "/apple-touch-icon.png") return pngResponse(APPLE_ICON_B64);
+      if (path === "/assets/face/face-api.js") {
+        const r = await fetch("https://andrewlimcj.github.io/arkpile/assets/face/face-api.js",
+          { cf: { cacheTtl: 86400, cacheEverything: true } });
+        if (!r.ok) return err("face library unavailable", 502);
+        return new Response(r.body, { headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=86400" } });
+      }
       if (path === "/assets/heic/libheif-bundle.js") {
         const r = await fetch("https://andrewlimcj.github.io/arkpile/assets/heic/libheif-bundle.js",
           { cf: { cacheTtl: 86400, cacheEverything: true } });
@@ -1391,6 +1424,8 @@ export default {
       }
 
       if (path === "/api/me") return json({ user });
+      if (path === "/api/sync-token" && req.method === "GET")
+        return json({ token: await syncToken(env) });
       if (path === "/api/diag" && req.method === "POST") {
         // Client diagnostic beacon under session+activity ids, so a
         // hang is visible in the same timeline as server actions.
@@ -1494,7 +1529,11 @@ export default {
         const all = rows.results || [];
         const page = all.slice(0, limit);
         const last = page[page.length - 1];
-        const wm = await env.DB.prepare("SELECT COALESCE(MAX(change_seq),0) AS mx, SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
+        /* Delta pages skip the full-table total aggregate (idle poll
+           cost); total is returned on full pulls + bootstrap only. */
+        let wm = null;
+        if (sinceSeq == null)
+          wm = await env.DB.prepare("SELECT COALESCE(MAX(change_seq),0) AS mx, SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
         if (snapshot == null) snapshot = wm ? wm.mx : 0;
         return json({
           items: await Promise.all(page.map(r => itemPayload(env, r))),
@@ -1502,7 +1541,7 @@ export default {
             ? (sinceSeq != null ? "seq:" + (last.change_seq || sinceSeq)
                : (last.captured_at || "") + "|" + last.hash) : null,
           snapshot: "seq:" + snapshot,
-          watermark: "seq:" + snapshot, total: (wm && wm.n) || 0,
+          watermark: "seq:" + snapshot, total: wm ? (wm.n || 0) : null,
         });
       }
       if (path === "/api/previews/urls" && req.method === "POST") {
@@ -1530,11 +1569,14 @@ export default {
       }
       if (path === "/api/previews/missing" && req.method === "GET") {
         const limit = Math.min(500, Math.max(1, Number(u.searchParams.get("limit")) || 200));
-        const [rows, tot] = await Promise.all([
-          env.DB.prepare("SELECT * FROM items WHERE ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='') ORDER BY captured_at DESC LIMIT ?").bind(limit).all(),
-          env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='')").first(),
-        ]);
-        return json({ items: await Promise.all((rows.results||[]).map(r=>itemPayload(env,r))), total_missing: (tot&&tot.n)||0 });
+        const rows = await env.DB.prepare("SELECT * FROM items WHERE ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='') ORDER BY captured_at DESC LIMIT ?").bind(limit).all();
+        /* Exact missing count is a full scan; only on explicit count=1. */
+        let totalMissing = null;
+        if (u.searchParams.get("count") === "1") {
+          const tot = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' AND (preview_key IS NULL OR preview_key='')").first();
+          totalMissing = (tot && tot.n) || 0;
+        }
+        return json({ items: await Promise.all((rows.results||[]).map(r=>itemPayload(env,r))), total_missing: totalMissing });
       }
       if (path === "/api/aggregates" && req.method === "GET") {
         await ensureIndexes(env);
@@ -1616,6 +1658,7 @@ export default {
           deleted_ref_ids: (deletedRefs.results || []).map(r => r.id),
           deleted_hashes: (deletedItems.results || []).map(r => r.hash),
           activity: activity.results || [],
+          sync_token: await syncToken(env),
           lite: !!u.searchParams.get("lite"),
         });
       }

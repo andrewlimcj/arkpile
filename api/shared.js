@@ -361,7 +361,8 @@
         else localOnly.push(hash);
       }
     } catch (e) {}
-    const withFile = localOnly.filter(h => state.items.some(x => x.hash === h && x.file));
+    const fileHashes = new Set(state.items.filter(x => x.file).map(x => x.hash));
+    const withFile = localOnly.filter(h => fileHashes.has(h));
     /* Authoritative: shared = server total (bootstrap/page), not stale
        localStorage knownRemote intersection. Local-only = distinct
        catalog hashes the server does not know. */
@@ -1143,10 +1144,10 @@
     if (!me || !syncSettled || addBatchProcessing || uploading) return null;
     if (!uploadQueueRestored) await restoreUploadQueue("audit");
     const c = syncCounts();
+    const fileHashes = new Set(state.items.filter(x => x.file).map(x => x.hash));
     const stranded = c.localOnly.filter(h =>
       !uploadQueueRecords.has(h) &&
-      (!state.items.some(x => x.hash === h && x.file) ||
-        queueRefusedAt.has(h)));
+      (!fileHashes.has(h) || queueRefusedAt.has(h)));
     const missingBlob = [...uploadQueueRecords.values()]
       .filter(r => !r.blob).map(r => r.hash);
     const localFirst = (typeof window.__arkpileAuditLocalFirst === "function")
@@ -1895,7 +1896,23 @@
     beacon("purge-deleted", dead.length + " hard-deleted entries", true);
     return dead.length;
   }
-  async function pull(first) {
+  let lastSyncToken = null, lastFullPullAt = 0;
+  async function pull(first, forceFull) {
+    /* Idle poll: one indexed change token; unchanged = no bootstrap,
+       no page total aggregate, no preview-missing scan, no heavy work.
+       Full sweep every 10 min (and on visibility return) for recovery:
+       ref URL renewal, preview repair, local-only handling. */
+    if (!first && !forceFull && syncSettled &&
+        Date.now() - lastFullPullAt < 600000) {
+      try {
+        const tok = await api("/api/sync-token");
+        if (tok && tok.token && tok.token === lastSyncToken) {
+          beacon("sync-idle", "token unchanged", false);
+          return null;
+        }
+        if (tok && tok.token) lastSyncToken = tok.token;
+      } catch (e) { /* fall through to full pull */ }
+    }
     if (first) { setTask("sync", "Loading shared pile…"); await knownReady; }
     const pre = first ? bootPrefetch : null;
     if (first) bootPrefetch = null;
@@ -2000,6 +2017,8 @@
       changed += applyDeletedHashes(data.deleted_hashes);
       try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
       saveKnown();
+      lastFullPullAt = Date.now();
+      if (data.sync_token) lastSyncToken = data.sync_token;
       if (first) { clearTask("sync"); syncSettled = true; window.__arkpileSyncSettled = true;
         beacon("sync-settled", "known=" + knownRemote.size + " total=" + serverTotal, true); }
       window.__arkpileBootStage = "merge-done";
@@ -2034,8 +2053,9 @@
         }).catch(e => beacon("backfill-check-fail", friendly(e), true));
         handleLocalOnly();
       };
-      /* Poll with no changes: no heavy work, no render, no backfill scan. */
-      if (true) {
+      /* Heavy only on change/first/forced sweep; idle token polls
+         returned above, unchanged full pulls skip preview scan. */
+      if (first || forceFull || changed) {
         if (window.requestIdleCallback) requestIdleCallback(heavy, { timeout: 4000 });
         else setTimeout(heavy, 1500);
       }
@@ -2953,10 +2973,10 @@
      the server pile are untouched; shared items sync back on pull. */
   function localClearInfo() {
     const c = syncCounts();
+    const fileHashes = new Set(state.items.filter(x => x.file).map(x => x.hash));
     const stranded = c.localOnly.filter(h =>
       !uploadQueueRecords.has(h) &&
-      (!state.items.some(x => x.hash === h && x.file) ||
-        queueRefusedAt.has(h)));
+      (!fileHashes.has(h) || queueRefusedAt.has(h)));
     return { queued: uploadQueueRecords.size,
       localOnly: c.localOnly.length, stranded: stranded.length,
       shared: c.shared, uploading: !!uploading };
@@ -3993,7 +4013,7 @@
     document.addEventListener("visibilitychange", () => {
       if (!pageVisible()) pauseInFlightUploads();
       else { resumeUploads(); restoreUploadQueue("visible").catch(() => {});
-        pull(false).catch(() => {}); }
+        pull(false, true).catch(() => {}); }
     });
     window.addEventListener("focus", () => { resumeUploads(); scheduleUploadRetry(); });
     window.addEventListener("pageshow", () => { resumeUploads();

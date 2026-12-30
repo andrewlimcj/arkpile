@@ -252,3 +252,19 @@ membership (>5000) is rejected, not sliced; deletions write
 tombstones and reconcile on other devices; shared Memory writes
 go through a durable local outbox with visible pending/conflict
 states. Preview attach no longer rewrites an identical key.
+
+Increment 3 performance (v1.46.28): face library split out of
+initial HTML into lazy same-origin assets/face/face-api.js
+(SRI-checked; Worker proxies /assets/face/face-api.js like HEIC;
+initial HTML gzip ~978KB -> ~449KB). Status/stranded counts use a
+file-hash Set (was quadratic state.items.some per local-only hash);
+Memory membership is a hash->Memories index; search haystacks cache
+per row; Library month counts are one pass and tile clicks are
+delegated. Idle 30s poll fetches one indexed /api/sync-token
+(MAX(change_seq) + people/memories/refs/tombstone fingerprints);
+unchanged token skips bootstrap, page-total aggregate,
+preview-missing scan and heavy work, with a full sweep every
+10 min and on visibility return. Delta pages return total=null
+(full pull/bootstrap only); previews/missing exact count only on
+count=1. ZIP preflights count/size/offset before reading media and
+retains Blob parts, releasing entry bytes after CRC.

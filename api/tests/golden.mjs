@@ -1850,6 +1850,60 @@ print("sqlite-ok")`;
   return "fav+caption survive, conflict reported, people ops, seq delta 501, fresh Memories schema";
 });
 
+await test("G28 Increment3 performance asset/indexes/idle poll", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  assert(!index.includes("data:application/javascript;base64"),
+    "face library must not be embedded in initial HTML");
+  assert(index.includes('FACE_LIB_URL="assets/face/face-api.js"'),
+    "face library lazy same-origin asset");
+  const asset = readFileSync(join(BUNDLE_DIR, "assets/face/face-api.js"));
+  const { createHash } = await import("node:crypto");
+  const sri = "sha384-" + createHash("sha384").update(asset).digest("base64");
+  assert(index.includes('FACE_LIB_INTEGRITY="' + sri + '"'),
+    "face asset SRI mismatch " + sri);
+  assert(asset.length > 1000000 && index.length < 1400000,
+    "asset/index sizes " + asset.length + "/" + index.length);
+  for (const m of [/memoryIndex\(\)/, /searchHaystackCache/, /monthCounts/,
+      /__arkpileTilesDelegated/, /zipPreflight/, /entry\.blob\); \/\* Blob part/])
+    assert(m.test(index), "increment3 index missing: " + m);
+  for (const m of [/fileHashes\.has/, /\/api\/sync-token/, /sync-idle/,
+      /lastFullPullAt < 600000/, /pull\(false, true\)/])
+    assert(m.test(shared), "increment3 shared missing: " + m);
+  assert(!shared.includes("state.items.some(x => x.hash === h && x.file)"),
+    "quadratic status scan must be gone");
+  for (const m of [/async function syncToken/, /\/api\/sync-token/,
+      /assets\/face\/face-api\.js/, /Delta pages skip the full-table total/,
+      /total: wm \? \(wm\.n \|\| 0\) : null/,
+      /Exact missing count is a full scan/])
+    assert(m.test(worker), "increment3 worker missing: " + m);
+  const zipFn = index.slice(index.indexOf("function zipPreflight"), index.indexOf("async function makeZipBlob"));
+  const zipPreflight = eval("(" + zipFn.replace("function zipPreflight", "function") + ")");
+  const ok = zipPreflight([{ path: "2026/12/a.jpg", blob: { size: 100 } },
+    { path: "manifest.csv", blob: { size: 10 } }]);
+  assert(ok.count === 2 && ok.payload === 110 && ok.total > 110,
+    "zip preflight " + JSON.stringify(ok));
+  let zipErr = "";
+  try { zipPreflight([{ path: "big.mp4", blob: { size: 0xFFFFFFFF } }]); }
+  catch (e) { zipErr = e.message; }
+  assert(/too large/.test(zipErr), "zip preflight limit " + zipErr);
+  const { execFileSync } = await import("node:child_process");
+  const py = `
+import sqlite3
+db = sqlite3.connect(":memory:")
+db.execute("CREATE TABLE items(hash TEXT PRIMARY KEY, change_seq INTEGER DEFAULT 0)")
+db.execute("CREATE INDEX idx_items_change_seq ON items(change_seq,hash)")
+for i in range(1, 5001): db.execute("INSERT INTO items VALUES(?,?)", (f"h{i}", i))
+plan = " ".join(str(r) for r in db.execute(
+  "EXPLAIN QUERY PLAN SELECT COALESCE(MAX(change_seq),0) FROM items"))
+assert "idx_items_change_seq" in plan, plan
+print("token-index-ok")`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert(/token-index-ok/.test(out), "token query plan " + out);
+  return "face asset split+SRI, indexes, idle token, zip preflight";
+});
+
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +
   (consoleErrors.length ? ` (console exceptions: ${consoleErrors.length})` : ""));
