@@ -34,7 +34,12 @@
       wave by wave (materialize -> hash -> preview -> queue-persist
       -> release), never more than one wave of in-memory copies
       alive, each picker handle read exactly once (upload1:
-      100 added, upload stuck, later handles/memory at risk). */
+      100 added, upload stuck, later handles/memory at risk).
+   G11 Persist-first Add stream: ALL picker files materialize ->
+      IDB temp put -> release before any hash/preview; waves read
+      IDB blobs, finalize temp->hash queue (known items included
+      until server confirms — known-but-missing requeue), multipart
+      create/complete stall-guarded (upload2: stuck 47/48). */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -535,8 +540,10 @@ await test("G10 Add waves: 100 dying handles, persist+release per wave", async (
   const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
   /* Code-path: wrapper must wave, wait previews, queue-persist and
      release per wave; app core must support wave mode. */
-  for (const m of [/__arkpilePlanAddWaves\(all, 8, 64 \* 1024 \* 1024\)/,
-      /__arkpileWaitPreviewsFor\(/, /enqueueUploadItems\(\s*items\.filter\(x => x\.file\), "add-wave"\)/,
+  for (const m of [/persistPickerFilesFirst\(all\)/,
+      /__arkpilePlanAddWaves\(entries, 8, 64 \* 1024 \* 1024\)/,
+      /loadPersistedWave\(waveEntries\)/, /__arkpileWaitPreviewsFor\(/,
+      /finalizePersistedWave\(items, waveEntries\)/,
       /releaseWaveItems\(items\)/, /beacon\("add-wave"/])
     assert(m.test(shared), "shared Add-wave path missing: " + m);
   assert(/waveOpts/.test(index) && /__arkpileWaitPreviewsFor/.test(index) &&
@@ -633,6 +640,93 @@ await test("G10 Add waves: 100 dying handles, persist+release per wave", async (
     "wave order " + JSON.stringify(out.orderHead));
   return "100 files, 13 waves, maxAlive=" + out.maxAlive +
     ", reads=1 each, queued=100, summary=100";
+});
+
+await test("G11 Persist-first stream + known requeue + mp stall guard", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  /* Code-path: persist-all before waves; known items queue until
+     server confirms; restore keeps known + recovers pendingAdd;
+     multipart create/complete bounded with mp-stall beacon. */
+  for (const m of [/add-persist-first/, /pendingAdd: true/,
+      /add-persist-recovered/, /finalizePersistedWave/,
+      /const todo = \(items \|\| \[\]\)\.filter\(x => x && x\.hash && x\.file\);/,
+      /fetchMp\(await mpUrl\("create"\)/, /fetchMp\(await mpUrl\("complete"\)/,
+      /beacon\("mp-stall"/, /multipart-.* stalled/,
+      /showPreparing\(0, 0\)/, /Preparing " \+ all\.length \+ " photos/])
+    assert(m.test(shared), "shared persist-first path missing: " + m);
+  assert(!/knownRemote\.has\(rec\.hash\)\) \{ dequeueUpload/.test(shared),
+    "restore must not dequeue known-remote records");
+  const block = shared.match(
+    /\/\/ __arkpilePersistFirstStart([\s\S]*?)\/\/ __arkpilePersistFirstEnd/)[1];
+  const mat = shared.match(
+    /async function materializeFile\(file\) \{[\s\S]*?\n  \}/)[0];
+  const out = await evaluate(`(async () => {
+    const order = [], beacons = [];
+    const beacon = (stage, detail) => beacons.push(stage + " " + (detail || ""));
+    const setTask = () => {};
+    const friendly = e => String(e && e.message || e);
+    const materializedFiles = new WeakSet();
+    ${mat}
+    let alive = 0, maxAlive = 0;
+    const origMat = materializeFile;
+    const enqueueUploadItems = async (items, reason) => {
+      order.push("enqueue:" + items.length + ":" + reason);
+      return {queued: items.length, refused: 0};
+    };
+    const uploadQueueApi = () => window.__arkpileUploadQueue;
+    ${block}
+    /* 100 dying handles: read exactly once, during persist stream. */
+    const reads = new Array(100).fill(0);
+    const files = Array.from({length: 100}, (_, i) => {
+      const bytes = new Uint8Array([i, i >> 8, 1, 2, 3]);
+      const f = new File([bytes], "golden-persist-" + i + ".png",
+        {type: "image/png"});
+      Object.defineProperty(f, "arrayBuffer", {value: async () => {
+        reads[i]++;
+        if (reads[i] > 1)
+          throw new DOMException("backing file gone", "NotReadableError");
+        alive++; maxAlive = Math.max(maxAlive, alive);
+        queueMicrotask(() => alive--);
+        return bytes.buffer.slice(0);
+      }});
+      return f;
+    });
+    const entries = await persistPickerFilesFirst(files);
+    order.push("persist-all");
+    const temps = (await window.__arkpileUploadQueue.getAll())
+      .filter(r => r.pendingAdd).length;
+    /* Hash/preview only AFTER every original is durable in IDB. */
+    order.push("hash-preview");
+    const waveFiles = await loadPersistedWave(entries.slice(0, 8));
+    const items = waveFiles.map((f, i) => ({hash: "h" + i, name: f.name,
+      size: f.size, file: f}));
+    const queued = await finalizePersistedWave(items, entries.slice(0, 8));
+    const tempsAfter = (await window.__arkpileUploadQueue.getAll())
+      .filter(r => r.pendingAdd).length;
+    for (const e of entries)
+      if (e.tempKey) await window.__arkpileUploadQueue.delete(e.tempKey);
+    return {entries: entries.length,
+      persisted: entries.filter(e => e.tempKey).length,
+      refused: entries.filter(e => !e.tempKey).length,
+      readsMin: Math.min(...reads), readsMax: Math.max(...reads),
+      maxAlive, temps, tempsAfter, queued: queued.queued,
+      waveFiles: waveFiles.length, order, beacons};
+  })()`);
+  assert(out.persisted === 100 && out.refused === 0,
+    "persisted=" + out.persisted + " refused=" + out.refused);
+  assert(out.readsMin === 1 && out.readsMax === 1,
+    "picker reads min=" + out.readsMin + " max=" + out.readsMax);
+  assert(out.maxAlive <= 1, "materialized alive max=" + out.maxAlive + ", want <=1");
+  assert(out.temps === 100 && out.tempsAfter === 92,
+    "temps=" + out.temps + " afterFinalize=" + out.tempsAfter);
+  assert(out.waveFiles === 8 && out.queued === 8,
+    "waveFiles=" + out.waveFiles + " queued=" + out.queued);
+  assert(out.order[0] === "persist-all" && out.order[1] === "hash-preview",
+    "order " + JSON.stringify(out.order));
+  assert(out.beacons.some(b => b.startsWith("add-persist-first n=100")),
+    "beacons " + JSON.stringify(out.beacons));
+  return "100 persisted first, reads=1, maxAlive=" + out.maxAlive +
+    ", temps 100->92 after wave finalize";
 });
 
 const failed = results.filter(r => !r.ok);

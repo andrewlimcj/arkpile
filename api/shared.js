@@ -478,13 +478,134 @@
     if (wave.length) waves.push(wave);
     return waves;
   };
+  /* Persist-first Add stream (Andrew upload2, 100 files stuck
+     47/48): waves still hashed/previewed between materializing
+     waves, so later picker handles died during preview waits, and
+     known-remote items dropped their file before any server check.
+     Now stream ALL files first: materialize one -> IDB put under a
+     temp key -> release the copy, repeat. Only when every original
+     is durable do hash/preview waves run, reading IDB-backed blobs
+     that cannot die. Temp records convert to hash-keyed queue
+     records per wave; a crash mid-Add leaves pendingAdd records
+     that restoreUploadQueue hashes and requeues on reopen. */
+  // __arkpilePersistFirstStart
+  async function persistPickerFilesFirst(all) {
+    /* Immediate preparing screen, same tick as selection (Andrew:
+       ~10s delay after choosing 100 before any hashing screen).
+       Render spinner + counts and paint a frame before the first
+       heavy read; counts advance per file while persisting. */
+    const showPreparing = (done, mb) => {
+      const label = "Preparing " + all.length + " photos — saving " +
+        done + " of " + all.length + " on this device" +
+        (mb ? " (" + Math.round(mb / 1048576) + " MB)" : "") + "…";
+      setTask("upload", label, all.length ? Math.round(done / all.length * 100) : 0);
+      try {
+        const el = document.querySelector("#add-status");
+        if (el && typeof statusLine === "function")
+          el.innerHTML = statusLine(label,
+            all.length ? done / all.length * 100 : 0);
+      } catch (e) {}
+    };
+    showPreparing(0, 0);
+    if (typeof setAddBusy === "function") { try { setAddBusy(true, "Preparing…"); } catch (e) {} }
+    if (typeof nextFrame === "function") { try { await nextFrame(); } catch (e) {} }
+    const apiQ = uploadQueueApi();
+    if (!apiQ) return null;
+    const batchId = Date.now().toString(36) + "-" +
+      Math.random().toString(36).slice(2, 8);
+    const entries = [];
+    let refused = 0, bytes = 0;
+    const t0 = Date.now();
+    for (let i = 0; i < all.length; i++) {
+      const file = all[i];
+      if (typeof state !== "undefined" && state.addCancel) break;
+      showPreparing(i, bytes);
+      if (i % 8 === 7 && typeof nextFrame === "function") {
+        try { await nextFrame(); } catch (e) {} /* let counts paint */
+      }
+      const entry = { tempKey: "", name: file.name || "",
+        size: file.size || 0, type: file.type || "",
+        lastModified: file.lastModified || 0, file: null };
+      if (bytes + entry.size > 1536 * 1024 * 1024) {
+        refused++; entry.file = file;
+        beacon("add-persist-fail", String(entry.name).slice(0, 40) +
+          " queue cap", true);
+        entries.push(entry); continue;
+      }
+      try {
+        /* <=32MB: materialize then persist. Larger: IDB put of the
+           picker File itself copies bytes immediately, while the
+           backing file is certainly alive, without a RAM copy. */
+        let blob = file.size <= 32 * 1024 * 1024
+          ? await materializeFile(file) : file;
+        const tempKey = "pending:" + batchId + ":" + i;
+        await apiQ.put({ hash: tempKey, pendingAdd: true, blob,
+          name: entry.name, type: entry.type, size: entry.size,
+          lastModified: entry.lastModified, queuedAt: Date.now() });
+        blob = null; /* release: IDB is the copy now */
+        entry.tempKey = tempKey; bytes += entry.size;
+      } catch (e) {
+        refused++; entry.file = file; /* wave fallback, visibly stranded */
+        beacon("add-persist-fail", String(entry.name).slice(0, 40) +
+          " " + friendly(e), true);
+      }
+      entries.push(entry);
+    }
+    showPreparing(entries.length, bytes);
+    beacon("add-persist-first", "n=" + (entries.length - refused) +
+      " refused=" + refused + " total=" + all.length +
+      " mb=" + Math.round(bytes / 1048576) +
+      " ms=" + (Date.now() - t0), true);
+    return entries;
+  }
+  async function loadPersistedWave(entries) {
+    const apiQ = uploadQueueApi();
+    const files = [];
+    for (const entry of entries || []) {
+      if (entry.tempKey && apiQ && apiQ.get) {
+        const rec = await apiQ.get(entry.tempKey);
+        if (rec && rec.blob) {
+          const file = rec.blob instanceof File ? rec.blob
+            : new File([rec.blob], entry.name || rec.name || "file",
+                { type: entry.type || rec.type || rec.blob.type || "",
+                  lastModified: entry.lastModified || rec.lastModified || Date.now() });
+          materializedFiles.add(file); /* IDB-backed: cannot die */
+          files.push(file); continue;
+        }
+      }
+      if (entry.file) files.push(entry.file);
+    }
+    return files;
+  }
+  async function finalizePersistedWave(items, entries) {
+    const apiQ = uploadQueueApi();
+    const queued = await enqueueUploadItems(
+      (items || []).filter(x => x.file), "add-wave");
+    /* Temp record -> hash record conversion done by enqueue; delete
+       temps matched to an item. Unmatched temps (hash failed) stay
+       for boot recovery hashing, never silently dropped. */
+    const pool = (entries || []).slice();
+    let orphans = 0;
+    for (const entry of entries || []) {
+      if (!entry.tempKey) continue;
+      const idx = pool.indexOf(entry);
+      const matched = (items || []).some(x =>
+        x.name === entry.name && (x.size || 0) === entry.size);
+      if (matched) { if (apiQ) { try { await apiQ.delete(entry.tempKey); } catch (e) {} } }
+      else orphans++;
+      if (idx >= 0) pool.splice(idx, 1);
+    }
+    if (orphans) beacon("add-persist-orphan", "n=" + orphans, true);
+    return queued;
+  }
+  // __arkpilePersistFirstEnd
   async function releaseWaveItems(items) {
     const apiQ = uploadQueueApi();
     let released = 0;
     for (const item of items || []) {
       if (!item || !item.file) continue;
       const queued = uploadQueueRecords.has(item.hash);
-      if (!queued && !knownRemote.has(item.hash)) continue; /* refused: keep bytes, visibly stranded */
+      if (!queued) continue; /* refused/unverified: keep bytes, visibly stranded — even if knownRemote, the server may no longer have it */
       const wasMaterialized = materializedFiles.has(item.file);
       let replacement = null;
       if (queued && apiQ && apiQ.get) {
@@ -526,7 +647,11 @@
     [30000, 120000, 600000, 1800000][Math.min(3, Math.max(0, attempts - 1))];
   async function enqueueUploadItems(items, reason) {
     const apiQ = uploadQueueApi();
-    const todo = (items || []).filter(x => x && x.hash && x.file && !knownRemote.has(x.hash));
+    /* Known-remote is a local claim, not proof: after a server wipe
+       it stranded items with no file and no queue (upload2). Queue
+       known items too; uploadBatch's server check dequeues them
+       when existing+staging confirm, uploads when missing. */
+    const todo = (items || []).filter(x => x && x.hash && x.file);
     if (!todo.length) return { queued: 0, refused: 0 };
     if (!apiQ) {
       beacon("invariant-alert", "upload-queue-unavailable n=" + todo.length, true);
@@ -598,8 +723,7 @@
   }
   function scheduleUploadRetry() {
     clearTimeout(uploadRetryTimer);
-    const waiting = [...uploadQueueRecords.values()]
-      .filter(r => !knownRemote.has(r.hash));
+    const waiting = [...uploadQueueRecords.values()];
     if (!waiting.length) return;
     const due = waiting.filter(r => (r.nextRetryAt || 0) <= Date.now());
     if (due.length) {
@@ -621,9 +745,35 @@
     catch (e) { beacon("invariant-alert", "upload-queue-read-fail " + friendly(e), true); return 0; }
     uploadQueueRecords.clear();
     let restored = 0, due = 0, bytes = 0;
-    for (const rec of records || []) {
+    for (const rawRec of records || []) {
+      let rec = rawRec;
       if (!rec || !rec.hash) continue;
-      if (knownRemote.has(rec.hash)) { dequeueUpload(rec.hash); continue; }
+      if (rec.pendingAdd) {
+        /* Crash/reload mid-Add: bytes are durable under a temp key.
+           Hash from IDB and convert to a normal queue record. */
+        try {
+          const blob = rec.blob;
+          if (!blob) throw new Error("pending blob missing");
+          const hash = await sha256Streaming(blob);
+          const converted = { hash, blob, name: rec.name || "",
+            type: rec.type || blob.type || "", size: rec.size || blob.size,
+            isVideo: /\.(mov|mp4|m4v|webm|3gp)$/i.test(rec.name || "") ||
+              String(rec.type || "").startsWith("video/"),
+            isHeic: /\.(heic|heif|heics|hif)$/i.test(rec.name || ""),
+            entry: null, attempts: 0, nextRetryAt: 0, lastError: "",
+            queuedAt: rec.queuedAt || Date.now() };
+          await apiQ.put(converted);
+          await apiQ.delete(rec.hash);
+          beacon("add-persist-recovered", hash.slice(0, 8), true);
+          rec = converted;
+        } catch (e) {
+          beacon("invariant-alert", "add-persist-orphan-fail " + friendly(e), true);
+          continue;
+        }
+      }
+      /* Known-remote records stay queued until the server check in
+         uploadBatch confirms existing+staging (known-but-missing
+         requeue); deleting here stranded wiped-server items. */
       uploadQueueRecords.set(rec.hash, rec); bytes += rec.size || 0;
       if ((rec.nextRetryAt || 0) <= Date.now()) due++;
       if (!rec.blob) continue;
@@ -677,7 +827,7 @@
       (!state.items.some(x => x.hash === h && x.file) ||
         queueRefusedAt.has(h)));
     const missingBlob = [...uploadQueueRecords.values()]
-      .filter(r => !knownRemote.has(r.hash) && !r.blob).map(r => r.hash);
+      .filter(r => !r.blob).map(r => r.hash);
     const localFirst = (typeof window.__arkpileAuditLocalFirst === "function")
       ? window.__arkpileAuditLocalFirst() : [];
     const summary = { localOnly: c.localOnly.length,
@@ -712,7 +862,11 @@
     (async () => {
       await restoreUploadQueue("localonly");
       const c = syncCounts();
-      if (!c.localOnly.length) { clearTask("localonly"); return; }
+      if (!c.localOnly.length) {
+        clearTask("localonly");
+        if (uploadQueueRecords.size) scheduleUploadRetry();
+        return;
+      }
       const retryable = c.withFile.filter(h => {
         const at = queueRefusedAt.get(h) || 0;
         return Date.now() - at > 10 * 60 * 1000;
@@ -727,8 +881,7 @@
       }
       const summary = await auditUploadInvariants("localonly");
       if (summary && !summary.stranded && uploadQueueRecords.size) {
-        const waiting = [...uploadQueueRecords.values()]
-          .filter(r => !knownRemote.has(r.hash));
+        const waiting = [...uploadQueueRecords.values()];
         const nextAt = waiting.length
           ? Math.min(...waiting.map(r => r.nextRetryAt || 0)) : 0;
         failTask("localonly",
@@ -1917,9 +2070,24 @@
     const mpUrl = (action, extra) => api("/api/presign/multipart", { method: "POST",
       body: JSON.stringify({ action, key: stagingKey, upload_id: st.uploadId, ...extra }) })
       .then(o => o.url);
+    /* Stall guard: create/complete are bare fetches — a hung
+       complete left upload2 at 47/48 forever with no retry. Bound
+       them; on stall keep mp state so the caller retry resumes
+       with etags intact and re-completes. */
+    const fetchMp = async (url, opts, label) => {
+      const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), 30000) : null;
+      try {
+        return await fetch(url, { ...(opts || {}),
+          ...(ctl ? { signal: ctl.signal } : {}) });
+      } catch (e) {
+        beacon("mp-stall", label + " " + friendly(e), true);
+        throw new Error("multipart-" + label + " stalled — retrying");
+      } finally { if (timer) clearTimeout(timer); }
+    };
     if (!st.uploadId) {
       await waitUntilVisible();
-      const createRes = await fetch(await mpUrl("create"), { method: "POST" });
+      const createRes = await fetchMp(await mpUrl("create"), { method: "POST" }, "create");
       if (!createRes.ok) throw new Error("multipart-create HTTP " + createRes.status);
       const m = (await createRes.text()).match(/<UploadId>([^<]+)<\/UploadId>/);
       if (!m) throw new Error("multipart start: no upload id");
@@ -1963,10 +2131,14 @@
       Array.from({ length: parts }, (_, i) =>
         `<Part><PartNumber>${i + 1}</PartNumber><ETag>${st.etags[i + 1]}</ETag></Part>`).join("") +
       "</CompleteMultipartUpload>";
-    const completeRes = await fetch(await mpUrl("complete"),
-      { method: "POST", body: xml, headers: { "Content-Type": "application/xml" } });
+    const completeRes = await fetchMp(await mpUrl("complete"),
+      { method: "POST", body: xml, headers: { "Content-Type": "application/xml" } }, "complete");
     const text = await completeRes.text();
     if (!completeRes.ok || /<Error>/.test(text)) {
+      if (completeRes.status >= 500) {
+        beacon("mp-stall", "complete HTTP " + completeRes.status, true);
+        throw new Error("multipart-complete HTTP " + completeRes.status + " — retrying");
+      }
       // Stale upload id (expired/aborted server-side): forget and let
       // the caller retry the whole file once with a fresh upload.
       saveMpState(item.hash, null);
@@ -2737,23 +2909,29 @@
       }
       addBatchProcessing = true; renderStatusBar();
       try {
-        /* Waves, not whole-batch: per wave materialize (picker
-           handles alive) -> hash -> preview -> queue-persist ->
-           release in-memory copy. A 100-file batch never holds more
-           than one wave of materialized bytes, and every wave is
-           persisted before the next wave's handles are touched. */
+        /* Persist-first stream, then waves: stream ALL picker files
+           to IDB (materialize one -> put -> release) before any
+           hash/preview work, so no picker handle has to survive
+           preview waits. Hash/preview waves then read IDB-backed
+           blobs; per wave finalize temp->hash queue + release. */
         const all = Array.from(fileList || []);
-        const waves = window.__arkpilePlanAddWaves(all, 8, 64 * 1024 * 1024);
+        const persisted = await persistPickerFilesFirst(all);
+        const entries = persisted || all.map(file => ({ tempKey: "",
+          name: file.name || "", size: file.size || 0,
+          type: file.type || "", lastModified: file.lastModified || 0,
+          file }));
+        const waves = window.__arkpilePlanAddWaves(entries, 8, 64 * 1024 * 1024);
         let prior = { added: 0, failed: 0, alreadyKnown: 0,
           skipped: 0, failedNames: [] };
         let offset = 0, result = null;
         for (let wi = 0; wi < waves.length; wi++) {
-          const waveFiles = waves[wi];
+          const waveEntries = waves[wi];
           const cancelled = typeof state !== "undefined" && state.addCancel;
           const final = wi === waves.length - 1 || cancelled;
           const t0 = Date.now();
-          const files = cancelled ? waveFiles
-            : await materializePickerFiles(waveFiles);
+          const files = persisted
+            ? await loadPersistedWave(waveEntries)
+            : await materializePickerFiles(waveEntries.map(e => e.file));
           result = await origAddFiles(files, sourceLabel,
             { offset, total: all.length, final, prior });
           const items = (result && result.items) || [];
@@ -2770,16 +2948,17 @@
               items.map(x => x.hash), 120000);
           if (!previewOk) beacon("add-wave-preview-timeout",
             "wave=" + (wi + 1) + "/" + waves.length, true);
-          const queued = await enqueueUploadItems(
-            items.filter(x => x.file), "add-wave");
+          const queued = persisted
+            ? await finalizePersistedWave(items, waveEntries)
+            : await enqueueUploadItems(items.filter(x => x.file), "add-wave");
           const released = await releaseWaveItems(items);
           beacon("add-wave", "wave=" + (wi + 1) + "/" + waves.length +
-            " files=" + waveFiles.length + " mb=" + Math.round(
-              waveFiles.reduce((a, f) => a + (f.size || 0), 0) / 1048576) +
+            " files=" + waveEntries.length + " mb=" + Math.round(
+              waveEntries.reduce((a, f) => a + (f.size || 0), 0) / 1048576) +
             " added=" + ((result && result.added) || 0) +
             " queued=" + queued.queued + " refused=" + queued.refused +
             " released=" + released + " ms=" + (Date.now() - t0), true);
-          offset += waveFiles.length;
+          offset += waveEntries.length;
           if (cancelled) break;
         }
         setTask("upload", "Preparing upload…");

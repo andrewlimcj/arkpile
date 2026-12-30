@@ -715,9 +715,13 @@ async function main() {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     /* Add waves: materialize -> hash -> preview -> queue-persist
        -> release per wave, never whole-batch in memory. */
-    for (const m of [/__arkpilePlanAddWaves\(all, 8, 64 \* 1024 \* 1024\)/,
-      /__arkpileWaitPreviewsFor\(/, /"add-wave"\)/,
-      /releaseWaveItems\(items\)/, /beacon\("add-wave"/])
+    for (const m of [/persistPickerFilesFirst\(all\)/, /showPreparing\(0, 0\)/,
+      /add-persist-first/, /pendingAdd: true/, /add-persist-recovered/,
+      /__arkpilePlanAddWaves\(entries, 8, 64 \* 1024 \* 1024\)/,
+      /loadPersistedWave\(waveEntries\)/, /__arkpileWaitPreviewsFor\(/,
+      /finalizePersistedWave\(items, waveEntries\)/,
+      /releaseWaveItems\(items\)/, /beacon\("add-wave"/,
+      /fetchMp\(await mpUrl\("complete"\)/, /beacon\("mp-stall"/])
       assert(m.test(shared), "shared missing " + m);
     for (const m of [/waveOpts/, /__arkpileWaitPreviewsFor/,
       /uploadQueueGet/, /get:uploadQueueGet/])
