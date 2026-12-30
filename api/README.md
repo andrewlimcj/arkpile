@@ -129,3 +129,13 @@ checking first; preview attach then drains in <=4 lanes.
 Preview backfill triggers merge candidates by hash into one
 single-flight drain (queued candidates survive upload/preview
 drains and resume after them).
+
+Checks / preparing progress (v1.46.17): "checks to go" counts
+unique items needing you across overlapping piles (never > items;
+100 photos showed 121). Preparing card + Sort hero show progress
+bar, stage, checked/total, ETA from drain rate, recently-checked
+thumbnails, and the persistent 4-step stage panel through upload
+-> face checking -> piles (leaves only at Preparing 0). A finished
+upload clears its "Checking N items to upload" pill. Count
+animations are transform-free with reserved digit width (no
+overlap/reflow).

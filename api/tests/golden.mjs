@@ -63,6 +63,10 @@
    G17 Restore guard + chunked check + deduped jobs (upload5):
       restore deferred during Add (pendingAdd temps untouched),
       items/check chunked at 50 hashes, one upload job per hash.
+   G20 Checks semantics + preparing progress + stale pill: unique
+      items (100 photos showed 121 checks), progress bar/stage/ETA/
+      thumbs + persistent 4-step panel, Checking-100 pill cleared,
+      count animation transform-free with reserved width.
    G19 Face due full universe + upload guards + preview release:
       gated preparing items count as face-due (100 shared / 100
       preparing, piles empty), handleLocalOnly/restore defer
@@ -1356,6 +1360,61 @@ await test("G19 Face due full universe, upload guards, preview lanes, backfill s
     "merged " + JSON.stringify(out));
   return "due=full universe, local-only defer-upload, preview lanes<=4 after face, backfill merged";
 });
+
+await test("G20 Checks unique, preparing progress/stages, stale pill, count overlap", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  /* Stale Checking-100 pill: every uploadBatch exit clears it. */
+  assert(/clearTask\("upload"\);\s*\n\s*if \(recovered\)/.test(shared),
+    "all-existing exit must clear upload task");
+  assert(/Checking \\d\+ items\? to upload/.test(shared),
+    "upload-done must sweep stale Checking pill");
+  /* Count animation: fade only, reserved digit width. */
+  assert(/\.count-changed\{animation:countFade/.test(index),
+    "count-changed must be transform-free");
+  assert(/el\.style\.minWidth=/.test(index), "count width must be reserved");
+  const out = await evaluate(`(() => {
+    const items = n => Array.from({length:n},(_,i)=>({hash:"h"+i}));
+    /* 30 Dec video: 20 needs + 81 autoreview + 20 burst groups
+       over 100 items showed 121 checks. Unique items only. */
+    const needs = items(20);
+    const autoreview = Array.from({length:81},(_,i)=>({hash:"h"+(i+7)}));
+    const bursts = Array.from({length:20},(_,g)=>({items:[
+      {hash:"h"+(g*3)},{hash:"h"+(g*3+1)},{hash:"h"+(g*3+2)}]}));
+    const checks = window.__arkpileChecksTotal(
+      {needs, autoreview, burstGroupsLeft:bursts,
+       duplicateGroupsUnresolved:[{items:[{hash:"h0"},{hash:"h0"}]}]});
+    const c = {total:51, preparing:49, uncheckedFull:items(49),
+      gatedItems:[], preparingItems:[]};
+    const p1 = window.__arkpilePreparingProgress(c, 1000000);
+    c.total = 61; c.preparing = 39;
+    const p2 = window.__arkpilePreparingProgress(c, 1010000);
+    const stagesMid = window.__arkpileStageStates(c);
+    c.total = 100; c.preparing = 0;
+    const stagesDone = window.__arkpileStageStates(c);
+    return {checks, p1, p2, stagesMid, stagesDone,
+      html: (() => { c.total=61; c.preparing=39;
+        return window.__arkpilePreparingProgress(c,1020000) &&
+          document.body.innerHTML.length >= 0; })()};
+  })()`);
+  assert(out.checks <= 100 && out.checks === 88,
+    "checks must be unique items <=100, got " + out.checks);
+  assert(out.p1.pct === 51 && out.p1.checked === 51 && out.p1.total === 100,
+    "preparing pct/checked " + JSON.stringify(out.p1));
+  assert(out.p2.etaSec === 39,
+    "ETA from drain rate (10 in 10s, 39 left = 39s) got " + out.p2.etaSec);
+  assert(["done","doing"].includes(out.stagesMid[0]) &&
+    JSON.stringify(out.stagesMid.slice(1)) ===
+    JSON.stringify(["doing","doing","doing"]),
+    "stages mid " + JSON.stringify(out.stagesMid));
+  assert(out.stagesDone.slice(1).every(x => x === "done"),
+    "stages done " + JSON.stringify(out.stagesDone));
+  for (const m of [/prep-bar/, /prep-thumbs/, /stageListHTML\(c\)/,
+      /hero-preparing-progress/, /checked.*of.*checked|of "\+p\.total\+" checked/])
+    assert(m.test(index), "preparing UX missing: " + m);
+  return "checks=88 unique (was 121), ETA 39s, stages persist, pill cleared";
+});
+
 
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +

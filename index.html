@@ -1287,7 +1287,27 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 /* entrance only when JS marks a genuinely first show — never on a
    count-change re-render, or cards vibrate on every upload tick */
 .card-in{animation:ui-rise var(--d-sheet) var(--ease-out) both}
-[data-count-key]{display:inline-block}
+[data-count-key]{display:inline-block;font-variant-numeric:tabular-nums lining-nums}
+@keyframes countFade{0%{opacity:.35}100%{opacity:1}}
+.count-changed{animation:countFade var(--d-sheet) var(--ease-out)}
+.summary-card.wide{grid-column:1/-1}
+.prep-bar{height:8px;background:var(--surface2);border-radius:999px;overflow:hidden;margin:10px 0 8px}
+.prep-bar i{display:block;height:100%;background:var(--green);border-radius:999px;transition:width .6s linear}
+.sort-hero .prep-bar{background:rgba(255,255,255,.28)}
+.sort-hero .prep-bar i{background:#fff}
+.prep-meta{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted);font-weight:600}
+.sort-hero .prep-meta{color:rgba(255,255,255,.92)}
+.prep-thumbs{display:flex;gap:6px;margin-top:10px;overflow:hidden}
+.prep-stages{margin-top:12px;text-align:left}
+.prep-stages li{font-size:13px}
+.sort-hero .prep-stages li{color:rgba(255,255,255,.75)}
+.sort-hero .prep-stages li.doing{color:#fff}
+.sort-hero .prep-stages li.done{color:rgba(255,255,255,.92)}
+.prep-thumb{position:relative;width:44px;height:44px;flex:none;border-radius:10px;overflow:hidden;background:var(--surface2)}
+.prep-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.prep-thumb b{position:absolute;right:3px;bottom:3px;width:16px;height:16px;border-radius:50%;background:var(--green);color:#fff;font-size:10px;display:grid;place-items:center}
+.prep-thumb.pending{opacity:.55}
+.prep-thumb.pending b{background:var(--gold);color:#fff}
 .summary-card .num{font-family:var(--serif);font-size:30px;line-height:1;display:block}
 .summary-card strong{display:block;font-size:13px;margin-top:6px}
 .summary-card small{color:var(--muted);font-size:12px;line-height:1.5;display:block;margin-top:2px}
@@ -2303,7 +2323,7 @@ img.skel-fade{transition:opacity var(--d-screen) ease,transform .35s ease}
 .frame-thumb:active{transform:scale(.97)}
 /* count / badge pops */
 @keyframes badgePop{0%{transform:scale(.7)}55%{transform:scale(1.18)}100%{transform:scale(1)}}
-.nav-badge.badge-pop{animation:ui-pop var(--d-sheet) var(--ease-out) both}
+.nav-badge.badge-pop{animation:countFade var(--d-sheet) var(--ease-out) both}
 .step.done .n{animation:ui-pop var(--d-sheet) var(--ease-out) both}
 .hero-count-pop{display:inline-block;animation:ui-pop var(--d-sheet) var(--ease-out)}
 /* star / favourite pop */
@@ -3168,7 +3188,7 @@ html.boxes-hidden .face-box-remove.flip-x.flip-y{transform:translate(-130%,30%) 
           <div class="progress-top"><strong id="proc-title">Adding your batch…</strong><span id="proc-pct"></span></div>
           <div class="bar"><i id="proc-bar"></i></div>
           <ul class="stage-list" id="stage-list">
-            <li data-stage="0"><span class="st">1</span>Hashing — spotting exact duplicates</li>
+            <li data-stage="0"><span class="st">1</span>Hashing &amp; uploading</li>
             <li data-stage="1"><span class="st">2</span>Finding faces in photos &amp; video frames</li>
             <li data-stage="2"><span class="st">3</span>Auto-tagging confident matches</li>
             <li data-stage="3"><span class="st">4</span>Grouping bursts &amp; building piles</li>
@@ -3443,6 +3463,10 @@ function animateCounts(scope){
   scope.querySelectorAll("[data-count-key]").forEach(el=>{
     const key=el.dataset.countKey,val=Number(el.dataset.count)||0;
     const prev=prevCounts.get(key);
+    /* Reserve the wider digit width so a tween (99->100, 100->99)
+       never reflows into / overlaps neighbouring label or unit. */
+    el.style.minWidth=Math.max(String(val).length,
+      prev==null?0:String(prev).length)+"ch";
     prevCounts.set(key,val);
     /* any newer render supersedes an in-flight tween for this key */
     const seq=(countTweenSeq.get(key)||0)+1;
@@ -5743,14 +5767,111 @@ function pileCounts(){
     promoted:it.filter(isPromoted),
     total:new Set(it.map(x=>x.hash)).size,
     preparing,
+    gatedItems:it,
+    preparingItems:gate?allIt.filter(x=>!x.isDupExtra&&!gatedHashes.has(x.hash)):[],
     batchCount:state.items.filter(x=>x.file&&(!gate||gate(x))).length,
     libraryCount:state.catalog.size,
   };
 }
+/* "Checks to go" = unique items still needing you, never the sum
+   of overlapping piles (30 Dec video: 100 photos showed 121 checks
+   = 20 needs + 81 auto-tags + 20 burst groups, most items counted
+   twice). Burst/duplicate groups contribute their items once; the
+   breakdown still names each pile. Count can never exceed items. */
 function checksTotal(c){
   c=c||pileCounts();
-  return c.needs.length+c.autoreview.length+
-    c.burstGroupsLeft.length+c.duplicateGroupsUnresolved.length;
+  const seen=new Set();
+  const add=x=>{const k=x&&(x.hash||x.id||x.name);if(k)seen.add(k);};
+  (c.needs||[]).forEach(add);(c.autoreview||[]).forEach(add);
+  (c.burstGroupsLeft||[]).forEach(g=>(g.items||[]).forEach(add));
+  (c.duplicateGroupsUnresolved||[]).forEach(g=>(g.items||[]).forEach(add));
+  return seen.size;
+}
+window.__arkpileChecksTotal=checksTotal;
+/* Preparing progress: checked/total + stage + ETA from the observed
+   drain rate, so Preparing is a progress story, not a dropping
+   number. Samples reset when a new/larger batch starts. */
+let prepSamples=[];
+function preparingProgress(c,now){
+  now=now||Date.now();
+  const total=c.total+c.preparing,checked=c.total;
+  if(!c.preparing||!total){prepSamples=[];return null;}
+  const last=prepSamples[prepSamples.length-1];
+  if(!last||last.total!==total||checked<last.checked)
+    prepSamples=[{t:now,checked,total}];
+  else if(checked!==last.checked||now-last.t>=5000)
+    prepSamples.push({t:now,checked,total});
+  prepSamples=prepSamples.filter(x=>now-x.t<=120000).slice(-40);
+  let etaSec=null;
+  const first=prepSamples.find(x=>now-x.t>=4000&&checked>x.checked);
+  if(first){
+    const rate=(checked-first.checked)/((now-first.t)/1000);
+    if(rate>0)etaSec=Math.ceil(c.preparing/rate);
+  }
+  const up=window.__arkpileBatchUploadState||null;
+  const stage=(window.__arkpileUploading||(up&&up.state==="uploading"))
+    ?"Uploading originals"
+    :state.faceBusy?"Checking faces"
+    :(c.uncheckedFull&&c.uncheckedFull.length)?"Checking faces"
+    :"Finishing previews";
+  return{total,checked,preparing:c.preparing,
+    pct:Math.round(checked/total*100),etaSec,stage};
+}
+window.__arkpilePreparingProgress=preparingProgress;
+function fmtEta(sec){
+  if(sec==null)return "estimating…";
+  if(sec<60)return "~"+Math.max(5,Math.round(sec/5)*5)+"s left";
+  return "~"+Math.ceil(sec/60)+" min left";
+}
+/* The 4-step stage panel must not vanish when the initial
+   processing screen flips to Batch shared: it stays, with live
+   states, through upload -> face checking -> piles, and only
+   leaves when Preparing reaches 0. */
+function stageStates(c){
+  const up=window.__arkpileBatchUploadState||null;
+  const uploading=!!window.__arkpileUploading||(up&&up.state==="uploading");
+  const total=c.total+c.preparing,checked=c.total;
+  return[
+    (state.addBusy||uploading)?"doing":"done",
+    c.preparing?"doing":"done",
+    !c.preparing?"done":(state.faceBusy||checked>0)?"doing":"todo",
+    !c.preparing?(total?"done":"todo"):checked>0?"doing":"todo",
+  ];
+}
+window.__arkpileStageStates=stageStates;
+const STAGE_LABELS=["Hashing & uploading","Finding faces",
+  "Auto-tagging confident matches","Grouping bursts & building piles"];
+function stageListHTML(c){
+  return '<ul class="stage-list prep-stages" aria-label="Processing stages">'+
+    stageStates(c).map((st,i)=>'<li class="'+st+'"><span class="st">'+
+      (st==="done"?"\u2713":st==="doing"?"\u2026":String(i+1))+"</span>"+
+      STAGE_LABELS[i]+"</li>").join("")+"</ul>";
+}
+function preparingHTML(c){
+  const p=preparingProgress(c);if(!p)return "";
+  const seen=new Set(),thumbs=[];
+  const push=(x,done)=>{
+    if(!x||seen.has(x.hash)||thumbs.length>=6)return;
+    const src=x.isVideo?(x.keyframeThumb||previewFor(x.hash))
+      :(previewFor(x.hash)||(!x.isHeic?x.url:null));
+    if(!src)return;seen.add(x.hash);
+    thumbs.push('<span class="prep-thumb'+(done?"":" pending")+'"><img src="'+
+      esc(src)+'" alt="" loading="lazy"><b aria-hidden="true">'+
+      (done?"\u2713":"\u2026")+"</b></span>");
+  };
+  [...(c.gatedItems||[])].reverse().forEach(x=>push(x,true));
+  const checkedThumbs=thumbs.length;
+  (c.preparingItems||[]).forEach(x=>push(x,false));
+  return '<div class="prep" role="progressbar" aria-valuemin="0" '+
+    'aria-valuemax="100" aria-valuenow="'+p.pct+'" aria-label="'+
+    esc(p.stage)+": "+p.checked+" of "+p.total+' checked">'+
+    '<div class="prep-bar"><i style="width:'+p.pct+'%"></i></div>'+
+    '<div class="prep-meta"><span>'+esc(p.stage)+" \u00b7 "+
+    p.checked+" of "+p.total+" checked</span><span>"+p.pct+"% \u00b7 "+
+    fmtEta(p.etaSec)+"</span></div>"+
+    (thumbs.length?'<div class="prep-thumbs" aria-label="'+
+      (checkedThumbs?"Recently checked":"Up next")+'">'+thumbs.join("")+"</div>":"")+
+    stageListHTML(c)+"</div>";
 }
 function renderBatchSummary(){
   const c=pileCounts();
@@ -15346,7 +15467,7 @@ function afterPiles(){
     if(hero.dataset.state!==heroState){
       hero.dataset.state=heroState;
       hero.innerHTML=heroState==="preparing"
-        ?"<small>Preparing</small><h2>Uploading &amp; checking faces…</h2><p id=\"hero-preparing-sub\"></p>"
+        ?"<small>Preparing</small><h2>Uploading &amp; checking faces…</h2><p id=\"hero-preparing-sub\"></p><div id=\"hero-preparing-progress\"></div>"
         :heroState==="empty"
         ?"<h2>Add this week’s photos</h2>"
         :heroState==="checks"
@@ -15363,6 +15484,9 @@ function afterPiles(){
         due:faceQueueCounts(c.uncheckedFull||[]).due});
       const sub=hero.querySelector("#hero-preparing-sub");
       if(sub)setText(sub,window.__arkpilePreparingExplain(c.preparing,reason));
+      const prog=hero.querySelector("#hero-preparing-progress");
+      if(prog){const html=preparingHTML(c);
+        if(prog.innerHTML!==html)prog.innerHTML=html;}
       if(reason)beaconFaceBlocked(reason,"preparing="+c.preparing+" trigger=hero");
     }
     if(heroState==="checks"){
@@ -15468,7 +15592,7 @@ function renderTray(){
    upload — the vibrating middle cards. */
 const summaryState=new Map();
 function summarySig(cards){
-  return cards.map(c=>[c.key,c.cls,c.num,c.title,c.sub].join(":")).join("|");
+  return cards.map(c=>[c.key,c.cls,c.num,c.title,c.sub,c.html||""].join(":")).join("|");
 }
 function renderSummaryCards(box,cards,enter){
   if(!box)return;
@@ -15483,8 +15607,9 @@ function renderSummaryCards(box,cards,enter){
     box.innerHTML=cards.map(c=>
       '<div class="summary-card'+(c.cls?" "+c.cls:"")+
       (enter&&!reducedMotion()?" card-in":"")+'" data-card-key="'+c.key+'">'+
-      '<span class="num">'+esc(c.num)+'</span><strong>'+esc(c.title)+
-      '</strong><small>'+esc(c.sub)+'</small></div>').join("");
+      '<span class="num" data-count-key="summary-'+box.id+"-"+c.key+
+      '" data-count="'+esc(c.num)+'">'+esc(c.num)+'</span><strong>'+esc(c.title)+
+      '</strong><small>'+esc(c.sub)+'</small>'+(c.html||"")+'</div>').join("");
     if(enter&&!reducedMotion())settleSummaryCards(box);
   }else{
     cards.forEach((c,i)=>{
@@ -15492,12 +15617,20 @@ function renderSummaryCards(box,cards,enter){
       const cls="summary-card"+(c.cls?" "+c.cls:"")+
         (el.classList.contains("card-in")?" card-in":"");
       if(el.className!==cls)el.className=cls;
-      setText(el.querySelector(".num"),String(c.num));
+      const numEl=el.querySelector(".num");
+      if(numEl){numEl.dataset.count=c.num;setText(numEl,String(c.num));}
       setText(el.querySelector("strong"),c.title);
       setText(el.querySelector("small"),c.sub);
+      let htmlEl=el.querySelector(".card-html");
+      if(c.html){
+        if(!htmlEl){htmlEl=document.createElement("div");
+          htmlEl.className="card-html";el.appendChild(htmlEl);}
+        if(htmlEl.innerHTML!==c.html)htmlEl.innerHTML=c.html;
+      }else if(htmlEl)htmlEl.remove();
     });
   }
   summaryState.set(box.id,{keysSig,sig});
+  animateCounts(box);
 }
 function settleSummaryCards(box){
   /* drop .card-in once played: a later hide/show must not replay it */
@@ -15513,8 +15646,9 @@ function enterSummaryCards(box){
 }
 function addSummaryCards(c){
   const cards=[];
-  if(c.preparing)cards.push({key:"preparing",cls:"warn",num:c.preparing,
-    title:"Preparing",sub:"Uploading / checking faces"});
+  if(c.preparing)cards.push({key:"preparing",cls:"warn wide",num:c.preparing,
+    title:"Preparing",sub:"Uploading / checking faces",
+    html:'<div class="card-html">'+preparingHTML(c)+"</div>"});
   cards.push(
     {key:"autoreview",cls:"good",num:c.autoreview.length,
      title:"Review auto-tags",sub:"In Piles"},

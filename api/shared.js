@@ -2620,6 +2620,13 @@
       if (window.__arkpileCurrentActivity === uploadAid)
         window.__arkpileCurrentActivity = prevActivity;
       uploading = false; window.__arkpileUploading = false;
+      /* Belt-and-braces: a finished upload never leaves its
+         "Checking N items to upload…" pill behind. Failed tasks
+         keep their Retry pill. */
+      const upTask = bgTasks.get("upload");
+      if (upTask && !upTask.failed &&
+          /^Checking \d+ items? to upload/.test(upTask.label))
+        clearTask("upload");
       /* Face first: dispatch before preview attach/backfill/local-only
          work so Preparing drains into piles immediately. */
       window.dispatchEvent(new Event("arkpile:upload-done"));
@@ -2844,6 +2851,10 @@
     }
     saveKnown();
     if (!todo.length) {
+      /* All already shared (stale queue re-check): clear the
+         "Checking 100 items to upload…" pill — it used to stick
+         for the whole face-checking session (30 Dec video). */
+      clearTask("upload");
       if (recovered) banner("Shared pile updated ✓ (" + recovered + " recovered)", 3500);
       pull(false).catch(() => {});
       return;
@@ -2866,7 +2877,7 @@
       readable.push(item);
     }
     todo = readable;
-    if (!todo.length) { handleLocalOnly(); return; }
+    if (!todo.length) { clearTask("upload"); handleLocalOnly(); return; }
     await enqueueUploadItems(todo, "batch");
     try { localStorage.setItem("arkpile_upload_queue",
       JSON.stringify(todo.map(x => x.hash))); } catch (e) {}
