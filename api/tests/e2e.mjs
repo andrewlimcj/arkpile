@@ -2839,6 +2839,32 @@ async function main() {
   });
 
 
+
+  await test("logo every page: Ark settles once, no tab titles, reduced motion (seeded)", async () => {
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const out = await chrome.evaluate(`(() => {
+      const brands=[...document.querySelectorAll(".brand.ark-settles")];
+      const info=brands.map(b=>({text:b.innerText.replace(/\\s+/g," ").trim(),
+        mark:b.querySelector(".ark-mark")?.getBoundingClientRect().width||0,
+        name:getComputedStyle(b.querySelector(".brand-name")).fontSize,
+        playing:b.classList.contains("playing")}));
+      const css=[...document.styleSheets].flatMap(sh=>{try{return [...sh.cssRules].map(r=>r.cssText)}catch{return[]}}).join("\\n");
+      return {count:brands.length,info,playing:info.filter(x=>x.playing).length,
+        tabTitles:info.some(x=>/^(Library|Memories|Search)\\b/.test(x.text)),
+        keyframes:/arkSettlesMark/.test(css)&&/arkSettlesWave/.test(css),
+        reduced:/prefers-reduced-motion: reduce/.test(css)&&/ark-settles\\.playing/.test(css)};
+    })()`);
+    assert(out.count===5 && out.info.every(x=>/ArkPile/.test(x.text)&&/Preserving what matters/.test(x.text)),
+      "identical lockup every page " + JSON.stringify(out));
+    assert(out.info.every(x=>x.mark===46&&x.name==="27px"), "mock lockup size " + JSON.stringify(out));
+    assert(!out.tabTitles, "tab title repeated in header " + JSON.stringify(out));
+    assert(out.playing<=1 && out.keyframes && out.reduced, "once + reduced motion " + JSON.stringify(out));
+    assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
+    return JSON.stringify(out).slice(0,260);
+  });
+
   await test("multipart 30MB video (create/parts/complete + CORS POST)", async () => {
     const size = 30 * 1024 * 1024, partSize = 5 * 1024 * 1024;
     const buf = Buffer.alloc(size, 7);
