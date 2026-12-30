@@ -109,3 +109,8 @@ clears IDB catalog/previews/videos/memories/uploads plus shared-mode
 queue/pending/known-remote state; originals, face enrolments,
 people, sign-in and the server pile are kept (shared items sync
 back, on-phone-only items do not upload).
+
+Restore guard (v1.46.14): upload-queue restore defers while an Add
+batch is processing (pendingAdd temps are Add's, not restore's) and
+single-flights overlapping triggers. items/check is chunked at 50
+hashes client- and server-side; upload jobs dedupe by hash.

@@ -428,6 +428,46 @@
      a ground-zero clear cannot be undone by its own queue. */
   let localClearing = false;
   const uploadQueueApi = () => window.__arkpileUploadQueue || null;
+  // __arkpileUploadGuardStart
+  /* Restore guard (upload5): visibility/pageshow/online/handleLocalOnly
+     can fire while Add is persist-first streaming + wave-finalizing.
+     Restoring then reads pendingAdd temp records, hashes/converts/
+     deletes them under Add, clears the queue map mid-wave and pushes
+     duplicate state items. Defer restore until Add finishes, and
+     single-flight it so overlapping triggers share one pass. */
+  window.__arkpileRestoreDecision = stateIn => {
+    const st = stateIn || {};
+    if (st.localClearing) return "skip-clearing";
+    if (st.addBatchProcessing) return "defer-add";
+    if (st.restoreInFlight) return "join-inflight";
+    return "run";
+  };
+  /* Chunk items/check: D1 bound-parameter limits make one IN (...)
+     for a whole batch fragile (and the server silently sliced at
+     500). 50 hashes per request, merged client-side. */
+  window.__arkpileChunkHashes = (hashes, size) => {
+    const unique = [...new Set((hashes || []).filter(Boolean))];
+    const n = Math.max(1, Math.min(50, Number(size) || 50));
+    const chunks = [];
+    for (let i = 0; i < unique.length; i += n)
+      chunks.push(unique.slice(i, i + n));
+    return chunks;
+  };
+  /* Dedupe upload jobs by hash: restored/duplicate state items for
+     one hash must become one presign/PUT/create job. Prefer the
+     non-duplicate-extra entry, then the first with a file. */
+  window.__arkpileDedupeUploadItems = items => {
+    const byHash = new Map();
+    for (const item of items || []) {
+      if (!item || !item.hash || !item.file) continue;
+      const prev = byHash.get(item.hash);
+      if (!prev || (prev.isDupExtra && !item.isDupExtra))
+        byHash.set(item.hash, item);
+    }
+    return [...byHash.values()];
+  };
+  // __arkpileUploadGuardEnd
+  let restoreInFlight = null, restoreDeferredReason = "";
   /* Picker File handles can die under us (Andrew 30 Dec 17:04 SGT:
      4 JPGs hashed/previewed fine, then IDB queue-put threw
      InvalidBlob and every XHR PUT failed at loaded=0, while 3
@@ -819,7 +859,7 @@
        it stranded items with no file and no queue (upload2). Queue
        known items too; uploadBatch's server check dequeues them
        when existing+staging confirm, uploads when missing. */
-    const todo = (items || []).filter(x => x && x.hash && x.file);
+    const todo = window.__arkpileDedupeUploadItems(items);
     if (!todo.length) return { queued: 0, refused: 0 };
     if (!apiQ) {
       beacon("invariant-alert", "upload-queue-unavailable n=" + todo.length, true);
@@ -907,7 +947,30 @@
     }, Math.max(1000, Math.min(nextAt - Date.now(), 2147483647)));
   }
   async function restoreUploadQueue(reason) {
-    if (localClearing) return 0;
+    const decision = window.__arkpileRestoreDecision({
+      localClearing, addBatchProcessing,
+      restoreInFlight: !!restoreInFlight });
+    if (decision === "skip-clearing") return 0;
+    if (decision === "defer-add") {
+      restoreDeferredReason = reason || "deferred";
+      beacon("upload-queue-restore-deferred",
+        "reason=" + restoreDeferredReason + " during-add", true);
+      return 0;
+    }
+    if (decision === "join-inflight") return restoreInFlight;
+    restoreInFlight = restoreUploadQueueInner(reason);
+    try { return await restoreInFlight; }
+    finally {
+      restoreInFlight = null;
+      if (restoreDeferredReason && !addBatchProcessing && !localClearing) {
+        const deferred = restoreDeferredReason;
+        restoreDeferredReason = "";
+        restoreUploadQueue(deferred).catch(() => {});
+      }
+    }
+  }
+  async function restoreUploadQueueInner(reason) {
+    if (localClearing || addBatchProcessing) return 0;
     const apiQ = uploadQueueApi();
     if (!apiQ) { beacon("invariant-alert", "upload-queue-unavailable restore", true); return 0; }
     let records = [];
@@ -989,7 +1052,7 @@
     scheduleUploadRetry();
   }
   async function auditUploadInvariants(reason) {
-    if (!me || !syncSettled) return null;
+    if (!me || !syncSettled || addBatchProcessing) return null;
     if (!uploadQueueRestored) await restoreUploadQueue("audit");
     const c = syncCounts();
     const stranded = c.localOnly.filter(h =>
@@ -1074,7 +1137,7 @@
   /* Local-only items: queued originals auto-upload (restored after
      reopen); only truly stranded items ask for re-add. */
   function handleLocalOnly() {
-    if (!me || !syncSettled || localClearing) return;
+    if (!me || !syncSettled || localClearing || addBatchProcessing) return;
     decorateSyncUI();
     (async () => {
       await restoreUploadQueue("localonly");
@@ -2570,16 +2633,34 @@
       }
     }
   }
+  async function checkItemsChunked(hashes, checkStaging) {
+    const chunks = window.__arkpileChunkHashes(hashes, 50);
+    const existing = [], staging = {}, missing_staging = [];
+    for (const chunk of chunks) {
+      const out = await api("/api/items/check", { method: "POST",
+        body: JSON.stringify({ hashes: chunk,
+          check_staging: !!checkStaging }) });
+      for (const h of out.existing || [])
+        if (!existing.includes(h)) existing.push(h);
+      Object.assign(staging, out.staging || {});
+      for (const h of out.missing_staging || [])
+        if (!missing_staging.includes(h)) missing_staging.push(h);
+    }
+    if (chunks.length > 1) beacon("upload-check-chunks",
+      "chunks=" + chunks.length + " hashes=" +
+      chunks.reduce((a, c) => a + c.length, 0) +
+      " existing=" + existing.length, true);
+    return { existing, staging, missing_staging };
+  }
   async function uploadBatch() {
-    await repairHashes(state.items.filter(x => x.file && x.hash));
-    const mine = state.items.filter(x => x.file && x.hash); // server check: skip only rows WITH staging
+    await repairHashes(window.__arkpileDedupeUploadItems(state.items));
+    const mine = window.__arkpileDedupeUploadItems(state.items); // one job per hash; server check: skip only rows WITH staging
     if (!mine.length) { clearTask("upload"); handleLocalOnly(); return; }
     beacon("upload-check", mine.length + " items");
     setTask("upload", "Checking " + mine.length + " item" + (mine.length === 1 ? "" : "s") + " to upload…");
     let existing = [], staging = {};
     try {
-      const out = await api("/api/items/check", { method: "POST",
-        body: JSON.stringify({ hashes: mine.map(x => x.hash), check_staging: true }) });
+      const out = await checkItemsChunked(mine.map(x => x.hash), true);
       existing = out.existing || []; staging = out.staging || {};
     } catch (e) { /* offline: try uploads anyway */ }
     let todo = [];
@@ -2628,6 +2709,7 @@
       JSON.stringify(todo.map(x => x.hash))); } catch (e) {}
     /* Smallest first: photos land quickly, the big video gets the
        uplink to itself at the tail instead of starving beside them. */
+    todo = window.__arkpileDedupeUploadItems(todo);
     todo.sort((a, b) => (a.file.size || 0) - (b.file.size || 0));
     const jobs = todo.map(item => {
       const safeName = item.name.replace(/[^\w.\-]+/g, "_").slice(-80);
@@ -2786,11 +2868,10 @@
       for (const [hash, entry] of state.catalog)
         if (!knownRemote.has(hash) && !candidates.has(hash))
           candidates.set(hash, { staging_key: "", entry });
-      const hashes = [...candidates.keys()].slice(0, 200);
+      const hashes = [...candidates.keys()];
       if (!hashes.length) return;
       setTask("recovery", "Checking for uploaded photos to recover…");
-      const out = await api("/api/items/check", { method: "POST",
-        body: JSON.stringify({ hashes, check_staging: true }) });
+      const out = await checkItemsChunked(hashes, true);
       const existing = new Set(out.existing || []), staging = out.staging || {};
       let recovered = 0;
       for (const hash of hashes) {
@@ -3342,7 +3423,14 @@
         setTask("upload", "Preparing upload…");
         uploadNewItems().catch(e => reportError("upload", e));
         return result;
-      } finally { addBatchProcessing = false; renderStatusBar(); }
+      } finally {
+        addBatchProcessing = false; renderStatusBar();
+        if (restoreDeferredReason) {
+          const deferred = restoreDeferredReason;
+          restoreDeferredReason = "";
+          restoreUploadQueue(deferred).catch(() => {});
+        }
+      }
     };
     const origSetPeople = setPeople;
     setPeople = function (names) {

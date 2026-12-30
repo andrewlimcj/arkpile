@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.13";
+const APP_VERSION = "1.46.14";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261230.persist-retry";
+const APP_BUILD = "20261230.restore-guard";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -1512,16 +1512,26 @@ export default {
         return err("bad multipart action");
       }
       if (path === "/api/items/check" && req.method === "POST") {
-        const hashes = (Array.isArray(body.hashes) ? body.hashes : []).filter(h => HASH_RE.test(h)).slice(0, 500);
+        /* Chunked check: dedupe, then D1 queries in 50-hash chunks
+           (bound-parameter limits); client also chunks at 50. */
+        const hashes = [...new Set((Array.isArray(body.hashes) ? body.hashes : [])
+          .filter(h => HASH_RE.test(h)))].slice(0, 500);
         if (!hashes.length) return json({ existing: [], staging: {} });
-        const ph = hashes.map(() => "?").join(",");
-        const rows = await env.DB.prepare(`SELECT hash,staging_key,archive_key FROM items WHERE hash IN (${ph})`).bind(...hashes).all();
-        const existing = (rows.results || []).filter(r => r.staging_key || r.archive_key).map(r => r.hash);
-        const missing_staging = (rows.results || []).filter(r => !r.staging_key && !r.archive_key).map(r => r.hash);
+        const allRows = [];
+        for (let i = 0; i < hashes.length; i += 50) {
+          const chunk = hashes.slice(i, i + 50);
+          const ph = chunk.map(() => "?").join(",");
+          const rows = await env.DB.prepare(
+            `SELECT hash,staging_key,archive_key FROM items WHERE hash IN (${ph})`)
+            .bind(...chunk).all();
+          allRows.push(...(rows.results || []));
+        }
+        const existing = allRows.filter(r => r.staging_key || r.archive_key).map(r => r.hash);
+        const missing_staging = allRows.filter(r => !r.staging_key && !r.archive_key).map(r => r.hash);
         // Orphan recovery: originals in staging with no catalog row yet.
         const staging = {};
         if (body.check_staging) {
-          const missing = hashes.filter(h => !existing.includes(h)).slice(0, 200);
+          const missing = hashes.filter(h => !existing.includes(h));
           let i = 0;
           await Promise.all(Array.from({ length: Math.min(8, missing.length) }, async () => {
             while (i < missing.length) {

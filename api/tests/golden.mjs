@@ -56,6 +56,9 @@
       orphan temp matching deterministic by entry index, count
       invariant selected=persisted+refused+cancelled and
       shared+queued+stranded=unique+refused.
+   G17 Restore guard + chunked check + deduped jobs (upload5):
+      restore deferred during Add (pendingAdd temps untouched),
+      items/check chunked at 50 hashes, one upload job per hash.
    G16 Google Photos provider (upload4: 22 saved, 78 failed under
       8-lane arrayBuffer materialize; copy claimed saving 100/100
       and "78 skipped … All clear"): direct File->IDB in 3 lanes,
@@ -671,7 +674,7 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
      multipart create/complete bounded with mp-stall beacon. */
   for (const m of [/add-persist-first/, /pendingAdd: true/,
       /add-persist-recovered/, /finalizePersistedWave/,
-      /const todo = \(items \|\| \[\]\)\.filter\(x => x && x\.hash && x\.file\);/,
+      /const todo = window\.__arkpileDedupeUploadItems\(items\);/,
       /fetchMp\(await mpUrl\("create"\)/, /fetchMp\(await mpUrl\("complete"\)/,
       /beacon\("mp-stall"/, /multipart-.* stalled/,
       /showPreparing\(\)/, /saved " \+ saved \+/, /waiting to retry/])
@@ -1173,6 +1176,51 @@ await test("G16 Google Photos provider: 3-lane direct put, sequential retry back
     "honest preparing copy " + JSON.stringify(out.labels.slice(-4)));
   return "22 saved + 78 sequential-retry recovered, lanes=" +
     out.maxConcurrent + "->1, JS reads=0, elapsed=" + out.elapsed + "ms";
+});
+
+
+await test("G17 Restore guard during Add, chunked check, deduped upload jobs", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  for (const m of [/__arkpileRestoreDecision/, /upload-queue-restore-deferred/,
+      /restoreInFlight/, /checkItemsChunked\(mine\.map/,
+      /checkItemsChunked\(hashes, true\)/,
+      /__arkpileDedupeUploadItems\(state\.items\)/,
+      /todo = window\.__arkpileDedupeUploadItems\(todo\)/])
+    assert(m.test(shared), "shared restore-guard path missing: " + m);
+  assert(/i \+= 50/.test(worker) && /new Set\(\(Array\.isArray\(body\.hashes\)/.test(worker),
+    "worker items/check must dedupe + chunk D1 at 50");
+  assert(!/slice\(0, 200\)/.test(shared.split("reconcileOrphans")[1] || ""),
+    "reconcile must not slice candidates at 200");
+  const block = shared.match(
+    /\/\/ __arkpileUploadGuardStart([\s\S]*?)\/\/ __arkpileUploadGuardEnd/)[1];
+  const out = await evaluate(`(() => {
+    ${block}
+    const decisions = [
+      window.__arkpileRestoreDecision({addBatchProcessing:true}),
+      window.__arkpileRestoreDecision({localClearing:true, addBatchProcessing:true}),
+      window.__arkpileRestoreDecision({restoreInFlight:true}),
+      window.__arkpileRestoreDecision({})];
+    const hashes = Array.from({length:109}, (_,i)=>"h"+i).concat(["h0","h1"]);
+    const chunks = window.__arkpileChunkHashes(hashes, 50);
+    const items = Array.from({length:100}, (_,i)=>({hash:"h"+i, file:{size:i+1}}))
+      .concat(Array.from({length:9}, (_,i)=>({hash:"h"+i, file:{size:1}, isDupExtra:true})));
+    const deduped = window.__arkpileDedupeUploadItems(items);
+    const prefer = window.__arkpileDedupeUploadItems([
+      {hash:"x", file:{size:1}, isDupExtra:true},
+      {hash:"x", file:{size:2}}]);
+    return {decisions, chunkSizes: chunks.map(c=>c.length),
+      chunkTotal: chunks.flat().length, deduped: deduped.length,
+      preferSize: prefer[0].file.size};
+  })()`);
+  assert(JSON.stringify(out.decisions) === JSON.stringify(
+    ["defer-add","skip-clearing","join-inflight","run"]),
+    "restore decisions " + JSON.stringify(out.decisions));
+  assert(JSON.stringify(out.chunkSizes) === JSON.stringify([50,50,9]) &&
+    out.chunkTotal === 109, "chunks " + JSON.stringify(out.chunkSizes));
+  assert(out.deduped === 100 && out.preferSize === 2,
+    "deduped=" + out.deduped + " preferSize=" + out.preferSize);
+  return "restore defer-add, chunks 50/50/9, jobs 109->100";
 });
 
 const failed = results.filter(r => !r.ok);
