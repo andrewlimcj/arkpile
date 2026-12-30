@@ -32,7 +32,7 @@ builds map to `v1.N.0`. The version lives in `APP_VERSION` in `worker.js`
 and surfaces in the chip, `/health` (`version`, `version_label`, `build`,
 `full_version`), response headers, and diagnostic beacons.
 
-## End-to-end trace diagnostics (v1.46.0)
+## End-to-end trace diagnostics (v1.46.1)
 
 Every page load has a session id (`s-…`, minted in the boot script);
 every upload batch, face run, Promote, auth attempt, sync and labelled

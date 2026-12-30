@@ -19,7 +19,7 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.0";
+const APP_VERSION = "1.46.1";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
 const APP_BUILD = "20261230.trace-e2e";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
