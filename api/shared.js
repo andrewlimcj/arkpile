@@ -865,14 +865,36 @@
     }
     const state = stranded ? "stranded"
       : queued ? "uploading" : "shared";
+    const prevShared = window.__arkpileBatchUploadState &&
+      window.__arkpileBatchUploadState.shared;
     window.__arkpileBatchUploadState = { state, shared, queued,
       stranded, total: lastBatchHashes.length };
+    if (prevShared !== shared) {
+      try { if (typeof renderPiles === "function") renderPiles(); } catch (e) {}
+      try { if (typeof updateSteps === "function") updateSteps(); } catch (e) {}
+    }
     if (typeof window.__arkpileRefreshAddSummary === "function") {
       try { window.__arkpileRefreshAddSummary(); } catch (e) {}
     }
     return window.__arkpileBatchUploadState;
   }
   window.__arkpileUpdateBatchUploadState = updateBatchUploadState;
+  /* Pile gate: an item enters piles only when shared-confirmed
+     (known-remote, not queued) AND face-processed (detection done:
+     checked, boxes found, or settled no-people). Before that it is
+     "preparing" — piles must not populate 100 Needs before upload
+     or face processing has run. */
+  window.__arkpilePileGate = item => {
+    if (!item || !item.hash) return false;
+    if (item.status === "archived") return true; /* promoted: done */
+    if (!me || !syncSettled) return false;
+    if (!knownRemote.has(item.hash)) return false;
+    if (uploadQueueRecords.has(item.hash)) return false;
+    if (typeof faceNeedsDetection === "function") {
+      try { return !faceNeedsDetection(item); } catch (e) { return !!item.faceChecked; }
+    }
+    return !!item.faceChecked;
+  };
   window.__arkpileUploadQueueState = () => ({
     queued: uploadQueueRecords.size,
     due: [...uploadQueueRecords.values()].filter(r => (r.nextRetryAt || 0) <= Date.now()).length,

@@ -41,7 +41,9 @@
       until server confirms — known-but-missing requeue), multipart
       create/complete stall-guarded (upload2: stuck 47/48).
    G12 Batch hero state: uploading/stranded copy, green tick only
-      when shared ("Batch added" tick while stuck was misleading). */
+      when shared ("Batch added" tick while stuck was misleading).
+   G13 Pile gate: piles count processed+shared only; fresh batch
+      is preparing, not 100 Needs before upload/face processing. */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -774,6 +776,37 @@ await test("G12 Batch hero: tick only when shared", async () => {
     out.sharedState.sub.includes("100 of 100 shared"),
     "shared hero " + JSON.stringify(out.sharedState));
   return "uploading/stranded/shared hero copy + tick verified";
+});
+
+await test("G13 Pile gate: preparing, not 100 Needs", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/__arkpilePileGate/, /knownRemote\.has\(item\.hash\)/,
+      /uploadQueueRecords\.has\(item\.hash\)/, /faceNeedsDetection\(item\)/])
+    assert(m.test(shared), "shared pile-gate path missing: " + m);
+  const out = await evaluate(`(() => {
+    const savedItems = state.items, savedCatalog = state.catalog;
+    const mk = hash => ({id: hash, hash, name: hash + ".jpg",
+      date: new Date(), people: [], autoPeople: [], fav: false,
+      del: false, file: {size: 1}, isVideo: false, faceChecked: false});
+    state.items = [mk("ready"), ...Array.from({length: 100},
+      (_, i) => mk("prep" + i))];
+    state.catalog = new Map();
+    window.__arkpilePileGate = x => x.hash === "ready";
+    const gated = pileCounts();
+    window.__arkpilePileGate = () => true;
+    const open = pileCounts();
+    window.__arkpilePileGate = null;
+    state.items = savedItems; state.catalog = savedCatalog;
+    return {gatedNeeds: gated.needs.length, gatedPreparing: gated.preparing,
+      gatedTotal: gated.total, openNeeds: open.needs.length,
+      openPreparing: open.preparing};
+  })()`);
+  assert(out.gatedNeeds === 1 && out.gatedPreparing === 100 &&
+    out.gatedTotal === 1,
+    "gated " + JSON.stringify(out));
+  assert(out.openNeeds === 101 && out.openPreparing === 0,
+    "open " + JSON.stringify(out));
+  return "100 preparing hidden from Needs; 1 processed/shared counted";
 });
 
 const failed = results.filter(r => !r.ok);

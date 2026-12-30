@@ -5662,9 +5662,17 @@ function computePiles(){
 }
 function pileCounts(){
   refreshDupExtras();
-  const it=pileUniverse(); /* batch + catalog: piles survive a reload */
+  const allIt=pileUniverse(); /* batch + catalog: piles survive a reload */
+  /* Shared-mode gate: piles populate only with processed+shared
+     items. A fresh batch is "preparing" (upload + face processing)
+     instead of instantly showing 100 Needs before either ran. */
+  const gate=window.__arkpilePileGate;
+  const it=gate?allIt.filter(x=>gate(x)):allIt;
+  const gatedHashes=new Set(it.map(x=>x.hash));
+  const preparing=gate?new Set(allIt.filter(x=>!x.isDupExtra&&
+    !gatedHashes.has(x.hash)).map(x=>x.hash)).size:0;
   const groups=burstGroupsFrom(it);
-  const dupGroups=duplicateGroups(); /* exact copies only exist in a batch */
+  const dupGroups=duplicateGroups().filter(g=>gatedHashes.has(g.hash));
   const burstHashes=new Set(groups.flatMap(g=>g.items.map(x=>x.hash)));
   return{
     needs:it.filter(needsCheck), /* untagged, or an uncertain face still to check */
@@ -5684,7 +5692,8 @@ function pileCounts(){
     unchecked:it.filter(faceUnchecked),
     promoted:it.filter(isPromoted),
     total:new Set(it.map(x=>x.hash)).size,
-    batchCount:state.items.filter(x=>x.file).length,
+    preparing,
+    batchCount:state.items.filter(x=>x.file&&(!gate||gate(x))).length,
     libraryCount:state.catalog.size,
   };
 }
@@ -5695,8 +5704,10 @@ function checksTotal(c){
 }
 function renderBatchSummary(){
   const c=pileCounts();
-  $("#batch-summary").innerHTML=c.batchCount?
-    '<div class="row" style="margin-top:14px"><span class="pill green">'+c.batchCount+' in batch</span>'+
+  $("#batch-summary").innerHTML=(c.batchCount||c.preparing)?
+    '<div class="row" style="margin-top:14px">'+(c.preparing
+      ?'<span class="pill gold">Preparing '+c.preparing+' — uploading / checking faces…</span>':"")+
+    (c.batchCount?'<span class="pill green">'+c.batchCount+' in batch</span>':"")+
     (c.autoreview.length
       ?'<span class="pill green">'+c.autoreview.length+' auto-tags to review</span>':"")+
     '<span class="pill">'+c.needs.length+' need people / check</span>'+
@@ -5894,7 +5905,9 @@ function updateSteps(){
   const actionable=checksTotal(c);
   $("#step-add-sub").textContent=c.batchCount?c.batchCount+" in batch"
     :c.promoted.length?c.promoted.length+" promoted":"photos & videos";
-  $("#step-piles-sub").textContent=!c.total?"what needs you"
+  $("#step-piles-sub").textContent=c.preparing&&!actionable
+    ?"preparing "+c.preparing+"…"
+    :!c.total?"what needs you"
     :actionable?actionable+" need"+(actionable===1?"s":"")+" you":"all sorted ✓";
   const tagged=pileUniverse().filter(peopleSettled).length;
   $("#step-tag-sub").textContent=c.total?tagged+" of "+c.total+" tagged":"who's in it?";
@@ -15092,12 +15105,12 @@ const PILE_STYLE={
   ready:{ic:"✓",bg:"var(--green-soft)"},
 };
 function pileSub(key,c){
-  if(key==="needs"){if(!c.needs.length)return "All tagged ✓";
+  if(key==="needs"){if(!c.needs.length)return c.preparing?"Preparing…":"All tagged ✓";
     const dates=c.needs.map(x=>x.date?new Date(x.date):null).filter(Boolean).sort((a,b)=>a-b);
     return "One question each"+(dates.length?" · waiting since "+dates[0].toLocaleDateString(undefined,{day:"numeric",month:"short"}):"");}
   if(key==="autoreview")return c.autoreview.length
     ?"Fast once-over"
-    :"All reviewed ✓";
+    :c.preparing?"Preparing…":"All reviewed ✓";
   if(key==="bursts")return !c.burstGroups.length?"None waiting"
     :c.burstGroupsLeft.length?plural(c.bursts.length,"similar shot")
     :"All reviewed ✓";
@@ -15182,14 +15195,22 @@ function afterPiles(){
   const hero=$("#sort-hero");
   if(hero){
     const drained=prevChecksN!=null&&prevChecksN>0&&checks===0&&c.total>0;
-    const heroState=!c.total?"empty":checks?"checks":"clear";
+    const heroState=c.preparing&&!checks?"preparing"
+      :!c.total?"empty":checks?"checks":"clear";
     if(hero.dataset.state!==heroState){
       hero.dataset.state=heroState;
-      hero.innerHTML=heroState==="empty"
+      hero.innerHTML=heroState==="preparing"
+        ?"<small>Preparing</small><h2>Uploading &amp; checking faces…</h2><p id=\"hero-preparing-sub\"></p>"
+        :heroState==="empty"
         ?"<h2>Add this week’s photos</h2>"
         :heroState==="checks"
           ?'<small>Next</small><button type="button" class="flow-hero-btn" id="hero-next"></button>'
           :'<h2>All clear ✓</h2>';
+    }
+    if(heroState==="preparing"){
+      const sub=hero.querySelector("#hero-preparing-sub");
+      if(sub)setText(sub,plural(c.preparing,"item")+
+        " preparing — piles fill in as each is shared and face-checked.");
     }
     if(heroState==="checks"){
       const heroBtn=hero.querySelector("#hero-next");
@@ -15338,12 +15359,14 @@ function enterSummaryCards(box){
   settleSummaryCards(box);
 }
 function addSummaryCards(c){
-  const cards=[
+  const cards=[];
+  if(c.preparing)cards.push({key:"preparing",cls:"warn",num:c.preparing,
+    title:"Preparing",sub:"Uploading / checking faces"});
+  cards.push(
     {key:"autoreview",cls:"good",num:c.autoreview.length,
      title:"Review auto-tags",sub:"In Piles"},
     {key:"needs",cls:"warn",num:c.needs.length,
-     title:"Needs people / check",sub:"One question each"},
-  ];
+     title:"Needs people / check",sub:"One question each"});
   if(c.duplicateGroupsUnresolved.length)cards.push(
     {key:"duplicates",cls:"",num:c.duplicateGroupsUnresolved.length,
      title:"Duplicate set"+(c.duplicateGroupsUnresolved.length===1?"":"s"),
