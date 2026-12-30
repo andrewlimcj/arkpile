@@ -1926,15 +1926,43 @@ async function main() {
       assert(out.fb.inPreview&&out.fb.w>=44&&out.fb.h>=44&&out.fb.topGap<=14&&out.fb.rightGap<=14&&
         out.fb.pressed==="true"&&out.fb.label==="Hide face boxes"&&out.fb.icon&&out.fb.text==="",
         "face toggle top-right icon aria " + JSON.stringify(out.fb));
+      /* Smooth toggle: same media/box nodes, fade+scale in place, no
+         layout shift (a full re-render was the jerk Andrew saw). */
+      await chrome.evaluate(`(() => { window.__fbMedia=document.querySelector('#preview img');
+        window.__fbBox=document.querySelector('#preview .face-box');
+        const r=document.querySelector('#preview').getBoundingClientRect();
+        window.__fbRect=[r.left,r.top,r.width,r.height]; })()`);
       await chrome.evaluate(`document.querySelector('#btn-toggle-boxes').click()`);
-      await new Promise(r=>setTimeout(r,500));
-      const off = await chrome.evaluate(`({pressed:document.querySelector('#btn-toggle-boxes').getAttribute('aria-pressed'),
+      await new Promise(r=>setTimeout(r,90));
+      const mid = await chrome.evaluate(`({opacity:parseFloat(getComputedStyle(window.__fbBox).opacity),
+        sameMedia:document.querySelector('#preview img')===window.__fbMedia,
+        sameBox:document.querySelector('#preview .face-box')===window.__fbBox})`);
+      assert(mid.sameMedia&&mid.sameBox&&mid.opacity>0.02&&mid.opacity<0.98,
+        "face toggle mid-fade same nodes " + JSON.stringify(mid));
+      await new Promise(r=>setTimeout(r,450));
+      const off = await chrome.evaluate(`(() => { const cs=getComputedStyle(window.__fbBox);
+        const r=document.querySelector('#preview').getBoundingClientRect();
+        return {pressed:document.querySelector('#btn-toggle-boxes').getAttribute('aria-pressed'),
         label:document.querySelector('#btn-toggle-boxes').getAttribute('aria-label'),showBoxes:state.showBoxes,
-        boxes:document.querySelectorAll('#preview .face-box').length})`);
-      assert(off.pressed==="false"&&off.label==="Show face boxes"&&off.showBoxes===false,
+        boxes:document.querySelectorAll('#preview .face-box').length,
+        opacity:parseFloat(cs.opacity),visibility:cs.visibility,pointer:cs.pointerEvents,
+        transform:cs.transform,rect:[r.left,r.top,r.width,r.height],
+        labelOpacity:parseFloat(getComputedStyle(document.querySelector('#preview .face-tag-label')).opacity)}; })()`);
+      assert(off.pressed==="false"&&off.label==="Show face boxes"&&off.showBoxes===false&&
+        off.boxes===1&&off.opacity===0&&off.visibility==="hidden"&&off.pointer==="none"&&
+        off.labelOpacity===0&&off.transform!=="none",
         "face toggle off state " + JSON.stringify(off));
+      const rectBefore = await chrome.evaluate(`window.__fbRect`);
+      assert(JSON.stringify(off.rect)===JSON.stringify(rectBefore),
+        "face toggle layout shift " + JSON.stringify({before:rectBefore,after:off.rect}));
       await chrome.evaluate(`document.querySelector('#btn-toggle-boxes').click()`);
       await new Promise(r=>setTimeout(r,500));
+      const backOn = await chrome.evaluate(`({opacity:parseFloat(getComputedStyle(window.__fbBox).opacity),
+        visibility:getComputedStyle(window.__fbBox).visibility,
+        sameBox:document.querySelector('#preview .face-box')===window.__fbBox,
+        pressed:document.querySelector('#btn-toggle-boxes').getAttribute('aria-pressed')})`);
+      assert(backOn.opacity===1&&backOn.visibility==="visible"&&backOn.sameBox&&backOn.pressed==="true",
+        "face toggle back on " + JSON.stringify(backOn));
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "no age chip/pills in Tag; growing-up age + date warning kept";
