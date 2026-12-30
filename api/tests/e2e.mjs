@@ -2491,8 +2491,14 @@ async function main() {
           {hash:h,blob,size:blob.size,type:"video/webm",name:"15773.mp4",updated:new Date().toISOString()}));
         await idbTx("previews","readwrite",tx=>tx.objectStore("previews").delete(h));
         state.storedVideos.delete(h);
-        window.__arkpileIsShared=()=>false;
+        /* stale knownRemote: server does NOT have this clip, but the
+           flag says shared, so Tag first renders a fake stream src.
+           Local arrival must swap it, not count "had src" and stop
+           (Andrew v1.44.4 still black, no video-local beacon). */
+        window.__arkpileIsShared=()=>true;
         window.__arkpileStreamUrl=hash=>"/api/items/"+hash+"/bytes?kind=original";
+        window.__videoBeacons=[];const _b=window.__arkpileBeacon;
+        window.__arkpileBeacon=(s,d)=>{if(s==="video-local")window.__videoBeacons.push(d);if(_b)_b(s,d);};
         localStorage.setItem("arkpile_face_queue_v1",JSON.stringify(
           {[h]:{attempts:2,nextAt:Date.now()+600000,lastKind:"failed",queuedAt:Date.now()}}));
         const item={id:"lv1",hash:h,name:"15773.mp4",size:blob.size,type:"video/webm",
@@ -2518,6 +2524,7 @@ async function main() {
           videoWidth:v?.videoWidth||0,readyState:v?.readyState||0,lum,
           stripNatural:stripImg?.naturalWidth||0,
           previewStored:state.storedPreviews.has(h),
+          beacons:window.__videoBeacons||[],
           queueNextAt:q[h]?.nextAt||0,now:Date.now(),
           text:document.querySelector("#preview")?.innerText||""};
       })()`);
@@ -2528,6 +2535,9 @@ async function main() {
       assert(out.poster.startsWith("blob:")||out.stripNatural>0,
         "video poster not generated: "+JSON.stringify(out));
       assert(out.queueNextAt<=out.now,"face queue still in bogus backoff: "+JSON.stringify(out));
+      assert(out.beacons.some(b=>b.includes("stage=start"))&&
+             out.beacons.some(b=>b.includes("stage=done")&&b.includes("src=local")),
+        "video-local beacons missing: "+JSON.stringify(out.beacons));
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "IDB clip hydrated blob, frame lum "+Math.round(out.lum)+", poster/strip "+

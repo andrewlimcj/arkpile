@@ -4909,37 +4909,69 @@ window.__arkpileHydrateVideo=hydrateVideo;
 function ensureLocalVideo(item,onReady){
   if(!item||!item.hash||!(item.isVideo||isVideoRow(item)))return;
   if(!state._videoEnsureTried)state._videoEnsureTried=new Set();
+  if(!state._videoEnsureAt)state._videoEnsureAt=new Map();
   const key=item.hash;
-  if(state._videoEnsureTried.has(key))return;
-  state._videoEnsureTried.add(key);
+  /* A failed/timed-out attempt must not stick for the session: allow
+     a retry after 10s (next render / Later-back), never a tight loop. */
+  if(state._videoEnsureTried.has(key)&&
+     Date.now()-(state._videoEnsureAt.get(key)||0)<10000)return;
+  state._videoEnsureTried.add(key);state._videoEnsureAt.set(key,Date.now());
+  const beacon=detail=>{try{if(window.__arkpileBeacon)
+    window.__arkpileBeacon("video-local",detail);}catch(e){}};
+  /* Beacon BEFORE the IDB reads: v1.44.4 only beaconed after them,
+     so a slow/hung 31MB blob read was invisible in diag and the
+     black player just sat there (Andrew, still not showing). */
+  beacon("name="+item.name+" stage=start stored="+state.storedVideos.has(item.hash)+
+    " shared="+!!(window.__arkpileIsShared&&window.__arkpileIsShared(item.hash))+
+    " src="+(state.videos.get(item.hash)?"local":videoStreamSrc(item)?"stream":"none"));
+  const bounded=(p,ms)=>Promise.race([p,
+    new Promise(res=>setTimeout(()=>res(null),ms))]);
   (async()=>{
-    const hadSrc=!!videoPlayableSrc(item),hadPoster=!!(item.keyframeThumb||previewFor(item.hash));
+    const hadPoster=!!(item.keyframeThumb||previewFor(item.hash));
     const [localUrl]=await Promise.all([
-      state.videos.get(item.hash)?Promise.resolve(state.videos.get(item.hash)):hydrateVideo(item.hash),
-      hadPoster?Promise.resolve(true):hydratePreview(item.hash).catch(()=>false),
+      state.videos.get(item.hash)?Promise.resolve(state.videos.get(item.hash))
+        :bounded(hydrateVideo(item.hash).catch(()=>null),12000),
+      hadPoster?Promise.resolve(true)
+        :bounded(hydratePreview(item.hash).catch(()=>false),8000),
     ]);
     if(localUrl&&!item.file)item.url=localUrl;
     if(localUrl)item._videoError=false; /* fake-stream error must not stick */
     const posterNow=!!(item.keyframeThumb||previewFor(item.hash));
-    if(window.__arkpileBeacon)window.__arkpileBeacon("video-local",
-      "name="+item.name+" stored="+state.storedVideos.has(item.hash)+
+    beacon("name="+item.name+" stage=done stored="+state.storedVideos.has(item.hash)+
       " hydrate="+!!localUrl+" poster="+posterNow+
       " shared="+!!(window.__arkpileIsShared&&window.__arkpileIsShared(item.hash))+
       " src="+(localUrl?"local":videoStreamSrc(item)?"stream":"none"));
+    if(!localUrl)state._videoEnsureAt.set(key,Date.now()-9000); /* retry soon */
     if(!posterNow&&(localUrl||videoStreamSrc(item))){
       /* makePreviewBlob reads item.url; point it at the playable
          source (local blob, or same-origin stream for shared). */
-      if(!item.url)item.url=localUrl||videoStreamSrc(item);
+      item.url=localUrl||videoStreamSrc(item);
       queuePreview(item);
     }
-    if((!hadSrc&&videoPlayableSrc(item))||(!hadPoster&&posterNow)){
+    /* Swap any on-screen player to the local clip in place. A stale
+       knownRemote entry can give a failed-upload clip a fake stream
+       src, so "had a src" must never suppress this: the DOM src is
+       the truth, and if it isn't the local blob it gets replaced. */
+    let swapped=false;
+    if(localUrl)document.querySelectorAll("video").forEach(v=>{
+      const mine=(item.id&&v.dataset.itemId===item.id)||
+        v.dataset.viewerHash===item.hash;
+      if(!mine)return;
+      if(v.getAttribute("src")!==localUrl){v.src=localUrl;swapped=true;
+        try{v.load();}catch(e){}}
+      const poster=item.keyframeThumb||previewFor(item.hash);
+      if(poster&&v.getAttribute("poster")!==poster)v.poster=poster;
+    });
+    if(swapped||(!hadPoster&&posterNow)||
+       (localUrl&&!document.querySelector("video[data-item-id='"+item.id+"'],video[data-viewer-hash='"+item.hash+"']"))){
       if(onReady)onReady();
       else if(state.step==="tag"&&currentItem()&&currentItem().hash===item.hash&&!state.missedDraw)renderTag();
     }
     /* A clip that just became locally checkable should not sit in
        decode-fail backoff from the old fake-stream attempt. */
     if(localUrl&&!item.videoFrames&&!item.faceChecked)maybeAutoAnalyseFaces({reason:"local-video"});
-  })().catch(()=>{});
+  })().catch(e=>{beacon("name="+item.name+" stage=error "+
+    String(e&&e.message||e).slice(0,80));});
 }
 async function storeVideoCopy(item){
   if(!item||!item.isVideo||!item.file||!item.hash)return "skip";
