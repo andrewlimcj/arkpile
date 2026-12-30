@@ -2460,6 +2460,80 @@ async function main() {
       return "IDB preview hydrated with empty storedPreviews index, naturalWidth "+out.natural+", strip "+out.stripNatural+", no server calls, screenshot tag-local-preview-hydrate.png";
     });
 
+
+    await test("tag local video hydrate poster + queue retry (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      const out = await chrome.evaluate(`(async () => {
+        setPeople(["Kid","Tot"]); refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        state.previews.clear(); state.videos.clear();
+        if(state._videoEnsureTried)state._videoEnsureTried.clear();
+        const h="8".padStart(64,"0");
+        state.storedVideos.delete(h); state.storedPreviews.delete(h);
+        /* real playable clip blob in IDB only: failed upload, resumed
+           item, no poster, storedVideos index not landed */
+        const canvas=document.createElement("canvas");canvas.width=320;canvas.height=240;
+        const ctx=canvas.getContext("2d");let hue=0;
+        const draw=()=>{ctx.fillStyle="hsl("+(hue+=40)+",80%,55%)";ctx.fillRect(0,0,320,240);
+          ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(160,110,55,0,7);ctx.fill();};
+        draw();const iv=setInterval(draw,100);
+        const rec=new MediaRecorder(canvas.captureStream(10),{mimeType:"video/webm"});
+        const chunks=[];rec.ondataavailable=e=>chunks.push(e.data);
+        const stopped=new Promise(r=>rec.onstop=r);rec.start();
+        await new Promise(r=>setTimeout(r,900));rec.stop();await stopped;clearInterval(iv);
+        const blob=new Blob(chunks,{type:"video/webm"});
+        await idbTx("videos","readwrite",tx=>tx.objectStore("videos").put(
+          {hash:h,blob,size:blob.size,type:"video/webm",name:"15773.mp4",updated:new Date().toISOString()}));
+        await idbTx("previews","readwrite",tx=>tx.objectStore("previews").delete(h));
+        state.storedVideos.delete(h);
+        window.__arkpileIsShared=()=>false;
+        window.__arkpileStreamUrl=hash=>"/api/items/"+hash+"/bytes?kind=original";
+        localStorage.setItem("arkpile_face_queue_v1",JSON.stringify(
+          {[h]:{attempts:2,nextAt:Date.now()+600000,lastKind:"failed",queuedAt:Date.now()}}));
+        const item={id:"lv1",hash:h,name:"15773.mp4",size:blob.size,type:"video/webm",
+          isVideo:true,isHeic:false,date:new Date("2026-12-13T10:48:00Z"),
+          people:[],autoPeople:[],peopleSource:"auto",faceChecked:false,faceCheckFailed:true,
+          burstId:"",fav:false,del:false,keeper:0,notes:"",faceResults:null,
+          videoFrames:null,keyframeThumb:"",duration:12,url:"",file:null,resumed:true};
+        state.items=[item];state.queueIds=["lv1"];state.idx=0;state.queueLabel="Faces";
+        state.selectedFaceIdx=-1;renderWhoGrid();gotoStep("tag");
+        await new Promise(r=>setTimeout(r,3500));
+        const v=document.querySelector("#preview video");
+        let lum=null;
+        if(v&&v.videoWidth){try{v.currentTime=Math.min(.3,(v.duration||1)/2);}catch(e){}
+          await new Promise(r=>setTimeout(r,700));
+          const c=document.createElement("canvas");c.width=32;c.height=24;
+          c.getContext("2d").drawImage(v,0,0,32,24);
+          const d=c.getContext("2d").getImageData(0,0,32,24).data;let sum=0;
+          for(let i=0;i<d.length;i+=4)sum+=d[i]+d[i+1]+d[i+2];
+          lum=sum/(d.length/4*3);}
+        const stripImg=document.querySelector("#tag-strip .thumb img");
+        const q=JSON.parse(localStorage.getItem("arkpile_face_queue_v1")||"{}");
+        return {src:(v?.getAttribute("src")||"").slice(0,30),poster:(v?.getAttribute("poster")||"").slice(0,30),
+          videoWidth:v?.videoWidth||0,readyState:v?.readyState||0,lum,
+          stripNatural:stripImg?.naturalWidth||0,
+          previewStored:state.storedPreviews.has(h),
+          queueNextAt:q[h]?.nextAt||0,now:Date.now(),
+          text:document.querySelector("#preview")?.innerText||""};
+      })()`);
+      await shot("tag-local-video-hydrate.png");
+      assert(out.src.startsWith("blob:")&&out.videoWidth>0&&out.readyState>=2,
+        "local video not hydrated/playable: "+JSON.stringify(out));
+      assert(out.lum>30,"video frame still black: "+JSON.stringify(out));
+      assert(out.poster.startsWith("blob:")||out.stripNatural>0,
+        "video poster not generated: "+JSON.stringify(out));
+      assert(out.queueNextAt<=out.now,"face queue still in bogus backoff: "+JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "IDB clip hydrated blob, frame lum "+Math.round(out.lum)+", poster/strip "+
+        out.stripNatural+", queue due now, screenshot tag-local-video-hydrate.png";
+    });
+
     await test("draw missed face: visible box, survives re-render, tap/drag, assign+learn (seeded)", async () => {
       await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
       await chrome.navigate(LOCAL + "/pages");

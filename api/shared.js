@@ -393,7 +393,7 @@
   /* Same-origin stream URL for a shared original (staging/archive):
      Tag/Viewer play clips with Range requests, no re-add needed. */
   window.__arkpileStreamUrl = hash =>
-    me ? "/api/items/" + hash + "/bytes?kind=original" : "";
+    (me && knownRemote.has(hash)) ? "/api/items/" + hash + "/bytes?kind=original" : "";
   window.__arkpileItemBytes = async (hash, kind) => {
     const r = await fetch("/api/items/" + hash + "/bytes?kind=" +
       encodeURIComponent(kind || "preview"),

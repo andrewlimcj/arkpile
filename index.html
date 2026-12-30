@@ -4632,7 +4632,7 @@ async function processPreviewQueue(){
         await storePreview(item.hash,blob);
         /* a HEIC placeholder on screen gives way to its preview the
            moment the preview exists — no navigation needed */
-        if(!item.isVideo&&!state.missedDraw){
+        if(!state.missedDraw){
           if(state.burstReviewActive)renderBurstReview();
           else if(state.step==="tag"&&currentItem()&&currentItem().hash===item.hash)renderTag();
           if(state.viewerIdx>=0&&!$("#viewer").classList.contains("hidden")&&
@@ -4883,15 +4883,64 @@ async function loadVideos(db){
   renderPreviewStatus(null);
 }
 async function hydrateVideo(hash){
-  if(!hash||state.videos.has(hash)||!state.storedVideos.has(hash))return state.videos.get(hash)||null;
+  /* IDB is the truth, state.storedVideos is only its boot index —
+     same race as previews (Andrew 15773.mp4 v1.44.3): clip stored
+     on-device, index not landed / item resumed with url="", Tag fell
+     through to a shared stream URL for an upload that never landed,
+     black player + frame-check decode-fail backoff. Never gate. */
+  if(!hash)return null;
+  if(state.videos.get(hash))return state.videos.get(hash);
   try{const db=await openDB();const rec=await new Promise((res,rej)=>{
     const rq=db.transaction("videos","readonly").objectStore("videos").get(hash);
     rq.onsuccess=()=>res(rq.result);rq.onerror=()=>rej(rq.error);});
-    if(rec&&rec.blob){const u=URL.createObjectURL(rec.blob);state.videos.set(hash,u);return u;}
+    if(rec&&rec.blob){const u=URL.createObjectURL(rec.blob);
+      state.videos.set(hash,u);state.storedVideos.add(hash);
+      if(rec.size||rec.blob.size)state.videoSizes.set(hash,rec.size||rec.blob.size);
+      return u;}
   }catch(e){}
   return null;
 }
 window.__arkpileHydrateVideo=hydrateVideo;
+/* Local-first video readiness for Tag/Viewer: hydrate the stored
+   clip + poster preview from IDB, and if no poster exists yet make
+   one from the local clip (queuePreview -> videoPosterBlob). A
+   failed-upload clip is fully usable on this device; only sharing
+   waits for re-add. Re-renders once something actually arrives. */
+function ensureLocalVideo(item,onReady){
+  if(!item||!item.hash||!(item.isVideo||isVideoRow(item)))return;
+  if(!state._videoEnsureTried)state._videoEnsureTried=new Set();
+  const key=item.hash;
+  if(state._videoEnsureTried.has(key))return;
+  state._videoEnsureTried.add(key);
+  (async()=>{
+    const hadSrc=!!videoPlayableSrc(item),hadPoster=!!(item.keyframeThumb||previewFor(item.hash));
+    const [localUrl]=await Promise.all([
+      state.videos.get(item.hash)?Promise.resolve(state.videos.get(item.hash)):hydrateVideo(item.hash),
+      hadPoster?Promise.resolve(true):hydratePreview(item.hash).catch(()=>false),
+    ]);
+    if(localUrl&&!item.file)item.url=localUrl;
+    if(localUrl)item._videoError=false; /* fake-stream error must not stick */
+    const posterNow=!!(item.keyframeThumb||previewFor(item.hash));
+    if(window.__arkpileBeacon)window.__arkpileBeacon("video-local",
+      "name="+item.name+" stored="+state.storedVideos.has(item.hash)+
+      " hydrate="+!!localUrl+" poster="+posterNow+
+      " shared="+!!(window.__arkpileIsShared&&window.__arkpileIsShared(item.hash))+
+      " src="+(localUrl?"local":videoStreamSrc(item)?"stream":"none"));
+    if(!posterNow&&(localUrl||videoStreamSrc(item))){
+      /* makePreviewBlob reads item.url; point it at the playable
+         source (local blob, or same-origin stream for shared). */
+      if(!item.url)item.url=localUrl||videoStreamSrc(item);
+      queuePreview(item);
+    }
+    if((!hadSrc&&videoPlayableSrc(item))||(!hadPoster&&posterNow)){
+      if(onReady)onReady();
+      else if(state.step==="tag"&&currentItem()&&currentItem().hash===item.hash&&!state.missedDraw)renderTag();
+    }
+    /* A clip that just became locally checkable should not sit in
+       decode-fail backoff from the old fake-stream attempt. */
+    if(localUrl&&!item.videoFrames&&!item.faceChecked)maybeAutoAnalyseFaces({reason:"local-video"});
+  })().catch(()=>{});
+}
 async function storeVideoCopy(item){
   if(!item||!item.isVideo||!item.file||!item.hash)return "skip";
   if(state.videos.has(item.hash))return "stored";
@@ -6830,7 +6879,8 @@ function renderTag(direction){
      down a playing decoder. No slide animation on video embedded. */
   const existingVideo=prev.querySelector('video[data-item-id]');
   const keepVideo=!!(existingVideo&&item.isVideo&&videoPlayableSrc(item)&&
-    existingVideo.dataset.itemId===item.id);
+    existingVideo.dataset.itemId===item.id&&
+    existingVideo.getAttribute("src")===videoPlayableSrc(item));
   if(existingVideo&&!keepVideo)pauseVideosIn(prev);
   prev.classList.toggle("video-preview",!!(item.isVideo&&videoPlayableSrc(item)));
   prev.classList.remove("slide-next","slide-prev");
@@ -6840,6 +6890,7 @@ function renderTag(direction){
     item.selectedFrameIdx=Math.min(item.selectedFrameIdx||0,item.videoFrames.length-1);
     item.faceResults=item.videoFrames[item.selectedFrameIdx].faces;
   }
+  if(item.isVideo)ensureLocalVideo(item);
   const whoQ=$("#who-question");
   if(whoQ)whoQ.textContent=item.isVideo?"Who's in this video?":"Who's in this photo?";
   /* HEIC shows its decoded preview; the native probe below may still
@@ -6853,7 +6904,9 @@ function renderTag(direction){
         faceBoxesHTML(item,state.selectedFaceIdx,"data-face-box")+'</div>'
         :'<div class="no-preview"><div class="big" aria-hidden="true">🎬</div><p style="margin-top:10px"><b>'+esc(item.name)+'</b></p></div>')+
       '<div class="video-readd"><b>▶ Clip not stored here</b>'+
-      '<p>Re-add the original to play it.</p>'+
+      '<p>'+(window.__arkpileIsShared&&!window.__arkpileIsShared(item.hash)
+        ?"On this device only — its upload didn't finish. Re-add the original to play and share it."
+        :"Re-add the original to play it.")+'</p>'+
       '<button type="button" class="btn primary" id="tag-readd-video">Re-add original to play</button></div>';
     const readdBtn=$("#tag-readd-video");
     if(readdBtn)readdBtn.addEventListener("click",()=>{
@@ -6868,7 +6921,8 @@ function renderTag(direction){
       prev.innerHTML=(poster?'<div class="photo-stage"><img src="'+poster+'" alt="Poster frame from '+esc(item.name)+'"></div>':"")+
         '<div class="video-readd"><b>🎬 Can\'t play this format here</b>'+
         '<p>Tagging and export still work.</p></div>';
-    }else if(!existing||existing.dataset.itemId!==item.id){
+    }else if(!existing||existing.dataset.itemId!==item.id||
+             existing.getAttribute("src")!==videoPlayableSrc(item)){
       const poster=item.keyframeThumb||previewFor(item.hash);
       prev.innerHTML='<div class="video-wrap"><video data-item-id="'+esc(item.id)+'" src="'+videoPlayableSrc(item)+'"'+
         (poster?' poster="'+poster+'"':"")+
@@ -6902,6 +6956,12 @@ function renderTag(direction){
   }else{
     prev.innerHTML=stageHTML;
   }
+  /* Poster may arrive after the <video> element was created
+     (local clip hydrated first, poster generated second): set it
+     in place, never tear down the decoder. */
+  if(item.isVideo){const vEl=prev.querySelector("video[data-item-id]");
+    const posterNow=item.keyframeThumb||previewFor(item.hash);
+    if(vEl&&posterNow&&vEl.getAttribute("poster")!==posterNow)vEl.poster=posterNow;}
   bindTagFaceBoxes(item);
   bindStageImageFallback(prev,item,()=>{if(currentItem()===item)renderTag();});
   bindVideoFullscreen(prev);
@@ -8387,7 +8447,11 @@ function videoSampleTimes(duration){
   const lo=Math.min(0.05,duration/4),hi=Math.max(lo,duration-0.05);
   return fracs.map(f=>Math.max(lo,Math.min(hi,duration*f)));
 }
-function openVideoForFrames(item){
+async function openVideoForFrames(item){
+  if(item&&item.isVideo&&!item.file&&!state.videos.get(item.hash)){
+    const u=await hydrateVideo(item.hash).catch(()=>null);
+    if(u)item.url=u;
+  }
   return new Promise((resolve,reject)=>{
     const video=document.createElement("video");
     video.muted=true;video.playsInline=true;video.preload="auto";
@@ -9205,6 +9269,22 @@ function reconcileFaceCheckedStale(unchecked){
    enqueueing — another silent skip. Queueing is just remembering. */
 function prepareFaceQueue(){
   const unchecked=pileUniverse().filter(faceUnchecked);
+  /* One-time retry for videos that failed frame-checking against a
+     shared stream URL that never existed (failed upload, clip only
+     on-device): now that local hydrate is the source, backoff from
+     that bogus decode failure must not keep them queued. */
+  try{
+    const q=faceQueueLoad();let changed=false;
+    unchecked.forEach(x=>{
+      const e=q[x.hash];
+      if(x.isVideo&&e&&e.lastKind==="failed"&&!e.localSourceRetryAt&&
+         (state.storedVideos.has(x.hash)||state.videos.has(x.hash))){
+        e.nextAt=0;e.localSourceRetryAt=Date.now();changed=true;
+      }
+    });
+    if(changed){faceQueueSave(q);
+      if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-local-video-retry","due-now");}
+  }catch(e){}
   const settled=reconcileFaceCheckedStale(unchecked);
   const added=enqueueFaceChecks(unchecked,"prepare");
   scheduleFaceQueueTimer();
@@ -9284,10 +9364,21 @@ function scheduleFaceQueueTimer(){
    demanding a re-add. Local-only mode has no stream and keeps the
    honest re-add panel. */
 function videoStreamSrc(x){
-  return x&&window.__arkpileStreamUrl?window.__arkpileStreamUrl(x.hash):"";
+  /* Stream only clips the server actually has. __arkpileStreamUrl
+     happily mints a URL for any hash; for a failed-upload on-device
+     clip that URL 404s into a black player and decode-fail queue
+     backoff. knownRemote is the gate (stale entries only ever add
+     hashes the server once confirmed). */
+  if(!x||!window.__arkpileStreamUrl)return "";
+  if(window.__arkpileIsShared&&!window.__arkpileIsShared(x.hash))return "";
+  return window.__arkpileStreamUrl(x.hash);
 }
 function videoPlayableSrc(x){
-  return (x&&x.url)||videoStreamSrc(x)||"";
+  if(!x)return "";
+  const local=state.videos.get(x.hash);
+  if(local)return local;
+  if(x.url&&/^(blob:|data:)/.test(x.url))return x.url;
+  return videoStreamSrc(x)||x.url||"";
 }
 async function analyseBatch(manual,opts){
   prepareFaceQueue();
@@ -9344,7 +9435,8 @@ async function analyseBatch(manual,opts){
      if the batch is long; settled photos reclassify from cache. */
   photoTargets.sort((a,b)=>(needsRerun(b)?1:0)-(needsRerun(a)?1:0));
   const targets=photoTargets
-    .concat(state.items.filter(it=>it.isVideo&&(it.file||videoStreamSrc(it))&&
+    .concat(state.items.filter(it=>it.isVideo&&(it.file||state.videos.has(it.hash)||
+      state.storedVideos.has(it.hash)||videoStreamSrc(it))&&
       (reclassify||dueHashes.has(it.hash))));
   const detectionHashes=new Set(targets.filter(faceNeedsDetection).map(it=>it.hash));
   const rerunCount=photoTargets.filter(needsRerun).length;
@@ -9404,6 +9496,19 @@ async function analyseBatch(manual,opts){
               if(state.step==="tag"&&currentItem()===item&&!state.missedDraw)renderTag();
             }),Math.max(budget.item,30000),"video-frames");
             const frames=[];
+            /* Poster first: even if face detection then fails, the
+               clip must show a real frame, never black/placeholder. */
+            try{
+              const posterFrame=extracted.frames.find(fr=>!fr.nearBlack&&fr.thumb)||extracted.frames[0];
+              if(posterFrame&&posterFrame.thumb&&!item.keyframeThumb){
+                item.keyframeThumb=posterFrame.thumb;
+                if(!previewFor(item.hash)){
+                  const blob=dataURLToBlob(posterFrame.thumb);
+                  if(blob)await storePreview(item.hash,blob);
+                }
+                if(state.step==="tag"&&currentItem()===item&&!state.missedDraw)renderTag();
+              }
+            }catch(e){}
             for(let fi=0;fi<extracted.frames.length;fi++){
               const fr=extracted.frames[fi];
               progress("Finding faces in video frame "+(fi+1)+" of "+extracted.frames.length+
@@ -12227,10 +12332,8 @@ async function originalVideoSource(desc,st){
     const hydrated=await hydrateVideo(desc.hash);
     if(hydrated)return hydrated;
   }
-  if(window.__arkpileStreamUrl){
-    const url=window.__arkpileStreamUrl(desc.hash);
-    if(url)return url;
-  }
+  const streamUrl=videoStreamSrc(desc);
+  if(streamUrl)return streamUrl;
   const shared=window.__arkpileSharedOriginals&&window.__arkpileSharedOriginals.get(desc.hash);
   return shared||"";
 }
@@ -12764,11 +12867,9 @@ function renderViewer(direction){
      copy kept on this device. Neither (added before copies were kept, too
      large to keep, or copies cleared) = poster + an honest re-add panel,
      never a silent black box. */
-  const playableSrc=isVideo?((batch&&batch.url)||state.videos.get(row.hash)||videoStreamSrc(row)||(window.__arkpileSharedOriginals&&window.__arkpileSharedOriginals.get(row.hash))||null):null;
-  if(isVideo&&!playableSrc&&state.storedVideos.has(row.hash)&&state._hydratingVideo!==row.hash){
-    state._hydratingVideo=row.hash;
-    hydrateVideo(row.hash).then(u=>{state._hydratingVideo="";if(u&&viewerRow()&&viewerRow().hash===row.hash)renderViewer();});
-  }
+  const playableSrc=isVideo?(videoPlayableSrc(batch||row)||(window.__arkpileSharedOriginals&&window.__arkpileSharedOriginals.get(row.hash))||null):null;
+  if(isVideo)ensureLocalVideo(batch||row,()=>{
+    if(viewerRow()&&viewerRow().hash===row.hash)renderViewer();});
   if(!state._viewerHydrateTried)state._viewerHydrateTried=new Set();
   if(!preview&&!state._viewerHydrateTried.has(row.hash)&&state._hydratingPreview!==row.hash){
     state._viewerHydrateTried.add(row.hash);
