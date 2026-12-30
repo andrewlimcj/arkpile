@@ -870,7 +870,7 @@ async function main() {
   await test("upload steady + local preview hydrate (code paths)", async () => {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
     const bundle = readFileSync(join(homedir(), "workspace/github-pages/arkpile/index.html"), "utf8");
-    for (const m of [/putActive >= 3/, /deferredPreviews/, /flushDeferredPreviews/,
+    for (const m of [/putActive >= putCap/, /fg-adaptive/, /partUrls/, /deferredPreviews/, /flushDeferredPreviews/,
       /todo\.sort\(\(a, b\) => \(a\.file\.size/, /__arkpileUploading/,
       /__arkpileIsShared/, /avgMBps=/, /attempts >= 6/])
       assert(m.test(shared), "shared missing " + m);
@@ -878,7 +878,7 @@ async function main() {
       /IDB is the truth/, /stripMissing/, /face-queue-paused-upload/,
       /arkpile:upload-done/, /On this device only/, /noServer/])
       assert(m.test(bundle), "bundle missing " + m);
-    return "3 PUT cap, deferred previews/face, smallest-first, local hydrate";
+    return "adaptive PUT cap, deferred previews/face, smallest-first, local hydrate";
   });
 
 

@@ -1116,17 +1116,24 @@
     setTimeout(() => waiters.forEach(r => r()), 600);
   }
   let lastUploadProgressAt = 0;
-  /* Cap concurrent S3 PUTs at 3: 4 photo lanes + 2 multipart part
-     lanes saturated the browser's per-host connections and the
-     phone uplink on 30 Dec (2 landed, 3 reset). Fewer, steadier
-     streams finish sooner than many starved ones. */
-  let putActive = 0; const putWaiters = [];
+  /* Adaptive concurrent S3 PUT cap: start steady at 3 (6 fixed lanes
+     saturated the uplink on 30 Dec while face-check/previews also ran;
+     those are now paused/deferred). Ramp to 6 only while measured
+     throughput is healthy and no retries occur; back off on error. */
+  let putActive = 0, putCap = 3; const putWaiters = [];
+  function setPutCap(n, why) {
+    n = Math.max(1, Math.min(6, n));
+    if (n === putCap) return;
+    putCap = n;
+    beacon("fg-adaptive", "cap=" + n + " " + (why || ""));
+    while (putActive < putCap && putWaiters.length) putWaiters.shift()();
+  }
   async function putWithProgress(url, blob, onPct) {
     if (!pageVisible()) throw pausedError();
-    if (putActive >= 3) await new Promise(r => putWaiters.push(r));
+    while (putActive >= putCap) await new Promise(r => putWaiters.push(r));
     putActive++;
     try { return await putWithProgressInner(url, blob, onPct); }
-    finally { putActive--; const w = putWaiters.shift(); if (w) w(); }
+    finally { putActive--; while (putActive < putCap && putWaiters.length) putWaiters.shift()(); }
   }
   function putWithProgressInner(url, blob, onPct) {
     return new Promise((resolve, reject) => {
@@ -1586,7 +1593,7 @@
     } catch (e) {}
   }
   async function uploadMultipart(item, stagingKey, onLoaded) {
-    const partSize = 5 * 1024 * 1024;
+    const partSize = (item.file.size > 100*1024*1024 ? 16 : item.file.size > 25*1024*1024 ? 8 : 5) * 1024 * 1024;
     const parts = Math.ceil(item.file.size / partSize);
     let st = loadMpState(item.hash);
     if (!st || st.stagingKey !== stagingKey || st.size !== item.file.size ||
@@ -1609,8 +1616,9 @@
         Math.min(partSize, item.file.size - i * partSize);
     const report = () => onLoaded(loaded.reduce((a, b) => a + b, 0));
     report();
+    const partUrls = await Promise.all(Array.from({length:parts},(_,i)=>st.etags[i+1]?null:mpUrl("part",{part_number:i+1}).catch(()=>null)));
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(2, parts) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(4, parts) }, async () => {
       while (next < parts) {
         const i = next++;
         if (st.etags[i + 1]) continue;
@@ -1620,7 +1628,7 @@
         for (;;) {
           await waitUntilVisible();
           try {
-            const url = await mpUrl("part", { part_number: i + 1 }); // fresh presign
+            const url = (attempts===0 && partUrls[i]) || await mpUrl("part", { part_number: i + 1 });
             st.etags[i + 1] = await putWithProgress(url, slice,
               l => { loaded[i] = Math.max(loaded[i], l); report(); });
             break;
@@ -1656,6 +1664,7 @@
     if (c.saveData) return 2;
     if (/slow-2g|2g/.test(c.effectiveType || "")) return 2;
     if ((c.effectiveType || "") === "3g" || (c.downlink && c.downlink < 2)) return 2;
+    if (c.downlink && c.downlink >= 10) return 4;
     return 3;
   }
   let uploading = false, uploadAgain = false, uploadStartedAt = 0;
@@ -1841,7 +1850,7 @@
     const totalBytes = jobs.reduce((a, j) => a + (j.item.file.size || 0), 0) || 1;
     let done = 0, failed = 0, retries = 0, lastBanner = 0, peakPct = 0;
     const failedNames = [], failedHashes = [];
-    const fgStartedAt = Date.now(); let speedBps = 0, lastLoaded = 0, lastSpeedAt = Date.now();
+    setPutCap(uploadConcurrency(),"start"); const fgStartedAt = Date.now(); let lastRampAt=Date.now(), retriesAtRamp=0; let speedBps = 0, lastLoaded = 0, lastSpeedAt = Date.now();
     const progress = () => {
       const now = Date.now();
       if (now - lastBanner < 300 && done < jobs.length) return;
@@ -1853,6 +1862,7 @@
       if (now - lastSpeedAt >= 1000 && loaded > lastLoaded) {
         const inst = (loaded - lastLoaded) / ((now - lastSpeedAt) / 1000);
         speedBps = speedBps ? speedBps * 0.6 + inst * 0.4 : inst;
+        if (now-lastRampAt>=4000) { if (speedBps>3*1048576 && retries===retriesAtRamp) setPutCap(putCap+1,"healthy "+(speedBps/1048576).toFixed(1)+"MBps"); lastRampAt=now; retriesAtRamp=retries; }
         lastLoaded = loaded; lastSpeedAt = now;
       }
       if (document.hidden) return;   // paused label already set; no flicker
@@ -1867,7 +1877,7 @@
     };
     progress();
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(uploadConcurrency(), jobs.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(6, jobs.length) }, async () => {
       while (next < jobs.length) {
         const job = jobs[next++];
         const { item } = job;
@@ -1896,7 +1906,7 @@
             break;
           } catch (e) {
             if (e && e.paused) continue;       // backgrounded: resume, no toast
-            retries++;
+            retries++; setPutCap(Math.max(2,putCap-1),"retry backoff");
             if (++attempts >= 6) {
               failed++; failedNames.push(item.name); failedHashes.push(item.hash);
               beacon("fg-file-fail", String(item.name || "").slice(0, 50) +
