@@ -6014,13 +6014,18 @@ function stageFetchFailed(hash){
 function ensureStagePhoto(item,rerender){
   if(!item||!item.hash||item.isVideo)return;
   if(previewFor(item.hash)||(state._stageOriginals&&state._stageOriginals.get(item.hash)))return;
-  if(!window.__arkpileRefreshPreview&&!window.__arkpileOriginalUrl)return;
+  /* Local-only / failed-upload items are not in S3 yet, so shared
+     refresh/original can only fail (15732, 30 Dec: resolved=95
+     missing=3 = the 3 on-device items). Their preview is already
+     stored on this device — hydrate it before asking the server. */
   const st=stageFetchState.get(item.hash);
   if(st&&(st.busy||stageFetchFailed(item.hash)))return;
   stageFetchState.set(item.hash,{busy:true});
   (async()=>{
     let url=null;
-    try{if(window.__arkpileRefreshPreview)url=await window.__arkpileRefreshPreview(item.hash);}catch(e){}
+    if(state.storedPreviews.has(item.hash)&&await hydratePreview(item.hash))url=previewFor(item.hash);
+    if(!url&&item.file){try{url=URL.createObjectURL(item.file);setPreviewURL(item.hash,url);}catch(e){}}
+    try{if(!url&&window.__arkpileRefreshPreview)url=await window.__arkpileRefreshPreview(item.hash);}catch(e){}
     if(!url&&!item.isHeic&&window.__arkpileOriginalUrl){
       try{url=await window.__arkpileOriginalUrl(item.hash,true);}catch(e){}
       if(url){
@@ -6043,7 +6048,9 @@ function stagePlaceholderHTML(item){
   return '<div class="no-preview"><div class="big" aria-hidden="true">🖼️</div>'+
     '<p style="margin-top:10px"><b>'+esc(item.name)+'</b></p>'+
     '<p class="small" style="opacity:.85;margin-top:6px">'+
-    (canFetch?"Couldn't load this photo — tagging below still works."
+    (window.__arkpileIsShared&&!window.__arkpileIsShared(item.hash)
+      ?"On this device only — its upload didn't finish. Tagging below still works; re-add the original to upload it."
+      :canFetch?"Couldn't load this photo — tagging below still works."
              :"No preview stored — tag below, or re-add to see it.")+'</p>'+
     (canFetch?'<p style="margin-top:12px"><button type="button" class="btn primary" data-stage-fetch-retry="'+
       esc(item.hash)+'">Retry photo</button></p>':"")+'</div>';
@@ -7104,6 +7111,13 @@ function renderTag(direction){
     return '<button class="thumb'+(i===state.idx?" current":"")+'" data-thumb="'+i+'" aria-label="'+esc(it.name)+", "+esc(peopleLabel(it))+'">'+
       thumbHTML(it)+'<span class="status-dot '+(it.del?'reject':hasPeople(it)||isNoPeople(it)?'done':'open')+'" aria-hidden="true"></span>'+(badge?'<span class="badge">'+badge+'</span>':"")+'</button>';
   }).join("");
+  const stripMissing=state.queueIds.map(id=>state.items.find(x=>x.id===id))
+    .filter(it=>it&&!previewFor(it.hash)&&state.storedPreviews.has(it.hash)).map(it=>it.hash);
+  if(stripMissing.length&&!state._stripHydrating){
+    state._stripHydrating=true;
+    hydratePreviewsFor(stripMissing).then(got=>{state._stripHydrating=false;
+      if(got&&state.step==="tag")renderTag();}).catch(()=>{state._stripHydrating=false;});
+  }
   $$("#tag-strip [data-thumb]").forEach(b=>b.addEventListener("click",()=>{
     const target=+b.dataset.thumb;const dir=target>state.idx?1:target<state.idx?-1:0;
     state.idx=target;renderTag(dir);
@@ -9338,6 +9352,15 @@ async function analyseBatch(manual,opts){
   try{
     for(const item of targets){
       if(state.faceCancelRequested){cancelled=true;break;}
+      if(window.__arkpileUploading&&!manual){
+        /* Uploads own the uplink/CPU: face checking the same batch
+           concurrently starved S3 PUTs (30 Dec failures). Resume
+           on arkpile:upload-done; queue bookkeeping already saved. */
+        pausedHidden=true;
+        if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-paused-upload",
+          "done="+done+" of="+targets.length);
+        break;
+      }
       if(document.hidden){
         /* Backgrounded mid-queue (the original miss): stop between
            items, keep the rest queued, resume on foreground. */
@@ -9705,6 +9728,7 @@ async function analyseBatch(manual,opts){
   if(state.step==="tag")renderTag();
 }
 function maybeAutoAnalyseFaces(opts){
+  if(window.__arkpileUploading)return; /* resumes on upload-done */
   const prep=prepareFaceQueue();
   if(!state.faceEnabled||!refsReady()||state.faceBusy||state.enrolBusy)return;
   const added=prep.added;
@@ -14142,6 +14166,7 @@ document.addEventListener("visibilitychange",()=>{
 });
 window.addEventListener("online",()=>maybeAutoAnalyseFaces({reason:"online"}));
 window.addEventListener("arkpile:shared-pulled",()=>maybeAutoAnalyseFaces({reason:"shared-pull"}));
+window.addEventListener("arkpile:upload-done",()=>maybeAutoAnalyseFaces({reason:"upload-done"}));
 document.addEventListener("DOMContentLoaded",init);
 </script>
 

@@ -867,6 +867,20 @@ async function main() {
     return "stall watchdog + lock recovery + beacons present";
   });
 
+  await test("upload steady + local preview hydrate (code paths)", async () => {
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    const bundle = readFileSync(join(homedir(), "workspace/github-pages/arkpile/index.html"), "utf8");
+    for (const m of [/putActive >= 3/, /deferredPreviews/, /flushDeferredPreviews/,
+      /todo\.sort\(\(a, b\) => \(a\.file\.size/, /__arkpileUploading/,
+      /__arkpileIsShared/, /avgMBps=/, /attempts >= 6/])
+      assert(m.test(shared), "shared missing " + m);
+    for (const m of [/storedPreviews\.has\(item\.hash\)&&await hydratePreview/,
+      /stripMissing/, /face-queue-paused-upload/, /arkpile:upload-done/,
+      /On this device only/])
+      assert(m.test(bundle), "bundle missing " + m);
+    return "3 PUT cap, deferred previews/face, smallest-first, local hydrate";
+  });
+
   /* ----- browser ----- */
   let chrome, mirror;
   try {

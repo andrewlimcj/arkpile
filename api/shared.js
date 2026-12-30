@@ -11,6 +11,7 @@
   let me = null, applyingRemote = false, pollTimer = null;
   const pendingPush = new Map();       // hash -> {entry, timer}
   const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]")); window.__arkpileKnownRemote = knownRemote;
+  window.__arkpileIsShared = hash => knownRemote.has(hash);
   /* Boot sync must settle before any local-only UI: knownRemote is
      incomplete until persisted set loads + first pull merges, and a
      delta boot (seen=0) otherwise flashes "N on this phone" + re-add
@@ -930,7 +931,19 @@
     setTimeout(() => waiters.forEach(r => r()), 600);
   }
   let lastUploadProgressAt = 0;
-  function putWithProgress(url, blob, onPct) {
+  /* Cap concurrent S3 PUTs at 3: 4 photo lanes + 2 multipart part
+     lanes saturated the browser's per-host connections and the
+     phone uplink on 30 Dec (2 landed, 3 reset). Fewer, steadier
+     streams finish sooner than many starved ones. */
+  let putActive = 0; const putWaiters = [];
+  async function putWithProgress(url, blob, onPct) {
+    if (!pageVisible()) throw pausedError();
+    if (putActive >= 3) await new Promise(r => putWaiters.push(r));
+    putActive++;
+    try { return await putWithProgressInner(url, blob, onPct); }
+    finally { putActive--; const w = putWaiters.shift(); if (w) w(); }
+  }
+  function putWithProgressInner(url, blob, onPct) {
     return new Promise((resolve, reject) => {
       if (!pageVisible()) { reject(pausedError()); return; }
       const xhr = new XMLHttpRequest();
@@ -1065,7 +1078,23 @@
   const previewInFlight = new Set();   // hashes with a preview upload running
   const previewDone = new Set(JSON.parse(localStorage.getItem("arkpile_preview_done")||"[]"));
   const savePreviewDone=()=>{try{localStorage.setItem("arkpile_preview_done",JSON.stringify([...previewDone].slice(-5000)));}catch(e){}};
+  const deferredPreviews = new Map(); let flushingPreviews = false;
+  async function flushDeferredPreviews() {
+    if (flushingPreviews || !deferredPreviews.size) return;
+    flushingPreviews = true;
+    const jobs = [...deferredPreviews.values()]; deferredPreviews.clear();
+    let next = 0;
+    try {
+      await Promise.all(Array.from({ length: Math.min(2, jobs.length) }, async () => {
+        while (next < jobs.length) { const j = jobs[next++];
+          await attachPreview(j.item, j.previewUrl).catch(() => false); }
+      }));
+    } finally { flushingPreviews = false; }
+  }
   async function attachPreview(item, previewUrl) {
+    if (uploading && !flushingPreviews) {
+      deferredPreviews.set(item.hash, { item, previewUrl }); return false;
+    }
     if (previewInFlight.has(item.hash) || previewDone.has(item.hash)) return false;
     previewInFlight.add(item.hash);
     try {
@@ -1412,8 +1441,9 @@
             break;
           } catch (e) {
             if (e && e.paused) continue;              // resume on visible
-            if (++attempts >= 4) throw e;
-            await sleep(1000 * attempts);             // backoff
+            if (++attempts >= 6) throw e;
+            await sleep(Math.min(15000, 1000 * 2 ** (attempts - 1)) +
+              Math.random() * 750);                  // jittered backoff
           }
         }
         loaded[i] = slice.size; report();
@@ -1440,8 +1470,8 @@
     const c = navigator.connection || {};
     if (c.saveData) return 2;
     if (/slow-2g|2g/.test(c.effectiveType || "")) return 2;
-    if ((c.effectiveType || "") === "3g" || (c.downlink && c.downlink < 2)) return 3;
-    return 6;
+    if ((c.effectiveType || "") === "3g" || (c.downlink && c.downlink < 2)) return 2;
+    return 3;
   }
   let uploading = false, uploadAgain = false, uploadStartedAt = 0;
   async function uploadNewItems() {
@@ -1458,7 +1488,8 @@
       }
       setTask("upload", "Upload queued — finishing current batch…"); return;
     }
-    uploading = true; uploadStartedAt = Date.now(); lastUploadProgressAt = Date.now();
+    uploading = true; window.__arkpileUploading = true;
+    uploadStartedAt = Date.now(); lastUploadProgressAt = Date.now();
     beacon("upload-start", "");
     setTask("upload", "Preparing upload…");
     try {
@@ -1468,7 +1499,9 @@
         () => uploadNewItems().catch(() => {}), "Retry", "upload-start:" + friendly(e));
       banner("Upload couldn't start — " + friendly(e), 6000);
     } finally {
-      uploading = false; renderStatusBar();
+      uploading = false; window.__arkpileUploading = false;
+      window.dispatchEvent(new Event("arkpile:upload-done"));
+      renderStatusBar();
       if (backfillQueued) { const q = backfillQueued; backfillQueued = null; backfillPreviews(q); }
     }
   }
@@ -1584,6 +1617,9 @@
     }
     try { localStorage.setItem("arkpile_upload_queue",
       JSON.stringify(todo.map(x => x.hash))); } catch (e) {}
+    /* Smallest first: photos land quickly, the big video gets the
+       uplink to itself at the tail instead of starving beside them. */
+    todo.sort((a, b) => (a.file.size || 0) - (b.file.size || 0));
     const jobs = todo.map(item => {
       const safeName = item.name.replace(/[^\w.\-]+/g, "_").slice(-80);
       return { item, stagingKey: "staging/" + item.hash + "/" + safeName,
@@ -1608,9 +1644,16 @@
       j.stagingUrl = urls[i * 2]; j.previewUrl = urls[i * 2 + 1];
       if (!j.stagingUrl) beacon("fg-presign-item-fail", String(j.item.name || ""), true);
     });
-    beacon("fg-start", jobs.length + " jobs foreground");
+    const conn = navigator.connection || {};
+    beacon("fg-start", jobs.length + " jobs lanes=" +
+      Math.min(uploadConcurrency(), jobs.length) + " totalMB=" +
+      Math.round(jobs.reduce((a, j) => a + (j.item.file.size || 0), 0) / 1048576) +
+      " largestMB=" + Math.round(Math.max(...jobs.map(j => j.item.file.size || 0)) / 1048576) +
+      " net=" + (conn.effectiveType || "?") + " down=" + (conn.downlink || "?") +
+      " rtt=" + (conn.rtt || "?") + " saveData=" + !!conn.saveData +
+      " online=" + navigator.onLine);
     const totalBytes = jobs.reduce((a, j) => a + (j.item.file.size || 0), 0) || 1;
-    let done = 0, failed = 0, lastBanner = 0, peakPct = 0;
+    let done = 0, failed = 0, retries = 0, lastBanner = 0, peakPct = 0;
     const failedNames = [], failedHashes = [];
     const fgStartedAt = Date.now(); let speedBps = 0, lastLoaded = 0, lastSpeedAt = Date.now();
     const progress = () => {
@@ -1620,6 +1663,7 @@
       const loaded = jobs.reduce((a, j) => a + j.loaded, 0);
       peakPct = Math.max(peakPct,
         Math.min(100, Math.round(loaded / totalBytes * 100)));
+      if (loaded < lastLoaded) lastLoaded = loaded;
       if (now - lastSpeedAt >= 1000 && loaded > lastLoaded) {
         const inst = (loaded - lastLoaded) / ((now - lastSpeedAt) / 1000);
         speedBps = speedBps ? speedBps * 0.6 + inst * 0.4 : inst;
@@ -1666,21 +1710,34 @@
             break;
           } catch (e) {
             if (e && e.paused) continue;       // backgrounded: resume, no toast
-            if (++attempts >= 4) {
+            retries++;
+            if (++attempts >= 6) {
               failed++; failedNames.push(item.name); failedHashes.push(item.hash);
               beacon("fg-file-fail", String(item.name || "").slice(0, 50) +
-                " size=" + item.file.size + " err=" + String(e&&e.message||e).slice(0,120), true);
+                " size=" + item.file.size + " loaded=" + job.loaded +
+                " err=" + String(e&&e.message||e).slice(0,120), true);
               break;                            // summary toast only, below
             }
             beacon("fg-file-retry", String(item.name || "").slice(0, 50) +
-              " attempt=" + attempts + " err=" + String(e&&e.message||e).slice(0,120), true);
-            await sleep(1000 * attempts + Math.random() * 500); // per-file backoff
+              " attempt=" + attempts + " loaded=" + job.loaded +
+              " err=" + String(e&&e.message||e).slice(0,120), true);
+            if (item.file.size <= 10 * 1024 * 1024) job.loaded = 0; // honest ETA
+            await sleep(Math.min(15000, 1000 * 2 ** (attempts - 1)) +
+              Math.random() * 750);             // jittered backoff
           }
         }
         progress();
       }
     }));
-    beacon(failed ? "fg-fail" : "fg-done", "done=" + done + " failed=" + failed);
+    if (deferredPreviews.size) {
+      setTask("previews", "Adding previews…");
+      await flushDeferredPreviews();
+      clearTask("previews");
+    }
+    beacon(failed ? "fg-fail" : "fg-done", "done=" + done + " failed=" + failed +
+      " retries=" + retries + " elapsedMs=" + (Date.now() - fgStartedAt) +
+      " avgMBps=" + ((totalBytes / 1048576) /
+        Math.max(1, (Date.now() - fgStartedAt) / 1000)).toFixed(2));
     setStatus(me.name + " · shared ✓", false);
     try {
       const remaining = failedHashes;
