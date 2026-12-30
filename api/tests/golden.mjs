@@ -84,6 +84,10 @@
       safe speed (upload6): child activities inherit the labelled
       test, preview no-blob requeues, faceChecked counts all video
       frames, pushes flush at face-run end, video frames bounded.
+   G25 Push dedupe + no tainted canvas + lean Promote +
+      keeper is not favourite (pile1: 110 pushes/20 items,
+      texSubImage2D taint, Promote wall of text, keeper
+      auto-favourited).
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -1657,6 +1661,55 @@ await test("G24 One surface, slim header, bottom clearance", async () => {
   return "6 states, checks waiting, slim-always header, flat bg wrap fills viewport, no duplicate shared line";
 });
 
+
+
+await test("G25 Push dedupe, taint, lean Promote, keeper not favourite", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/ackedPushSig/, /pushSignature/,
+      /server already has exactly this/,
+      /ackedPushSig\.set\(item\.hash, pushSignature\(clean\)\)/])
+    assert(m.test(shared), "push dedupe missing: " + m);
+  /* Lean Promote: one counts line, detail behind disclosure. */
+  assert(/' ready · '/.test(shared) && /How Promote works/.test(shared),
+    "lean Promote copy missing");
+  assert(!/reviewed &amp; settled ready/.test(shared),
+    "verbose Promote counts line must be gone");
+  /* Taint: fetch-bytes retry, no plain-img fallback. */
+  assert(/Never fall back to a plain cross-origin/.test(index),
+    "taint guard missing");
+  assert(!/const plain=new Image/.test(index),
+    "plain tainted-img fallback must be gone");
+  /* Keeper separate from favourite everywhere it matters. */
+  for (const m of [/function applyKeeperToggle/,
+      /burstKeeper:r\.burstKeeper===true/,
+      /keepers:items\.filter\(x=>x\.burstKeeper\)/,
+      /burstAfterChange\(applyKeeperToggle\(it\)\)/])
+    assert(m.test(index), "keeper separation missing: " + m);
+  assert(!/Keeper \/ Favourite/.test(index) &&
+    !/same star as Favourite/.test(index),
+    "keeper/favourite conflation copy must be gone");
+  const sigFn = shared.match(/function pushSignature\(entry\) \{[\s\S]*?\n  \}/)[0];
+  const out = await evaluate(`(() => {
+    ${sigFn}
+    const sig = pushSignature;
+    const a = {hash:"h1", fav:true, burstKeeper:false, updated:"t1", _version:1};
+    const b = {hash:"h1", fav:true, burstKeeper:false, updated:"t2", _version:2};
+    const c = {hash:"h1", fav:true, burstKeeper:true, updated:"t2", _version:2};
+    const legacy = sanitizeCatalogEntry({hash:"h2", fav:true,
+      burstGroup:"burst-abc", burstReviewed:true});
+    const unreviewed = sanitizeCatalogEntry({hash:"h3", fav:true,
+      burstGroup:"burst-abc", burstReviewed:false});
+    return {same: sig(a) === sig(b), diff: sig(a) !== sig(c),
+      legacyKeeper: legacy.burstKeeper, legacyFav: legacy.fav,
+      unreviewedKeeper: unreviewed.burstKeeper};
+  })()`);
+  assert(out.same && out.diff, "push signature " + JSON.stringify(out));
+  assert(out.legacyKeeper === true && out.legacyFav === true &&
+    out.unreviewedKeeper === false,
+    "burstKeeper migration " + JSON.stringify(out));
+  return "identical pushes skipped, no tainted fallback, lean Promote, keeper≠favourite";
+});
 
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +

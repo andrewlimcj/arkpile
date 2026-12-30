@@ -5305,7 +5305,7 @@ async function deleteLibraryEntries(hashes,all){
   affected.filter(it=>!all&&it.file).forEach(it=>{
     it.people=[];it.legacyFamily=false;it.fav=false;it.del=false;
     it.burstGroup="";it.burstReviewed=null;
-    it.keeper=0;it.notes="";it.previewNote="";delete it._selection;
+    it.keeper=0;it.burstKeeper=false;it.notes="";it.previewNote="";delete it._selection;
     it.autoPeople=[];it.peopleSource="";it.faceResults=null;it.faceChecked=false;it.autoReviewed=false;it.dismissedFaces=[];
     it.suggestedPeople=[];it.suggestionNote="";
     it.videoFrames=null;it.selectedFrameIdx=0;it.posterFrameIdx=0;it.posterTime=null;
@@ -5350,6 +5350,11 @@ function sanitizeCatalogEntry(r){
     burstGroup:(typeof r.burstGroup==="string"&&/^burst-[a-z0-9-]{1,80}$/i.test(r.burstGroup))?r.burstGroup:"",
     burstReviewed:r.burstReviewed===true?true:r.burstReviewed===false?false:null,
     fav:!!r.fav,del:!!r.del,
+    /* burst keeper is its own flag, NOT favourite (Andrew 31 Dec:
+       marking a keeper must not auto-favourite). Legacy rows have
+       no burstKeeper: a reviewed burst's starred items were its
+       keepers, so migrate those; unreviewed fav stays favourite. */
+    burstKeeper:r.burstKeeper===true||(r.burstKeeper==null&&!!r.fav&&r.burstReviewed===true&&!!r.burstGroup),
     keeper:isFinite(keeper)?Math.max(0,Math.min(5,keeper)):0,
     notes:String(r.notes||""),
     size:isFinite(Number(r.size))?Number(r.size):0,
@@ -5379,7 +5384,7 @@ function catalogEntryFor(item){
     faceChecked:!!item.faceChecked,autoReviewed:!!item.autoReviewed,reviewRequested:!!item.reviewRequested,
     burstGroup:item.burstGroup||"",
     burstReviewed:(item.burstReviewed===true||item.burstReviewed===false)?item.burstReviewed:null,
-    fav:!!item.fav,del:!!item.del,keeper:item.keeper||0,notes:item.notes||"",
+    fav:!!item.fav,del:!!item.del,burstKeeper:!!item.burstKeeper,keeper:item.keeper||0,notes:item.notes||"",
     size:item.size,type:item.type,aspect:(item.aspect>0&&isFinite(item.aspect))?Math.round(item.aspect*1000)/1000:null,
     duration:(item.duration!=null&&isFinite(item.duration))?item.duration:null,
     posterTime:(item.posterTime!=null&&isFinite(item.posterTime))?item.posterTime:null,
@@ -5507,7 +5512,7 @@ async function addFiles(fileList,sourceLabel,waveOpts){
           id:hash+"-"+Math.random().toString(36).slice(2,8),file,name:file.name,size:file.size,
           type:isHeic?"image/heic":file.type||(isVideo?"video":"image"),hash,
           date:cap.date,dateSource:cap.source,originalDate:null,originalDateSource:"",isHeic,isVideo,
-          url:URL.createObjectURL(file),people:[],noPeople:false,legacyFamily:false,fav:false,del:false,keeper:0,notes:"",
+          url:URL.createObjectURL(file),people:[],noPeople:false,legacyFamily:false,fav:false,del:false,burstKeeper:false,keeper:0,notes:"",
           burstGroup:"",burstReviewed:null,
           suggestedPeople:[],suggestionNote:"",faces:null,previewNote:"",
           faceResults:null,autoPeople:[],peopleSource:"",faceChecked:false,faceCheckFailed:false,
@@ -5516,7 +5521,7 @@ async function addFiles(fileList,sourceLabel,waveOpts){
           keyframeThumb:"",videoUncertainCount:0,videoCheckError:"",
         };
         const known=state.catalog.get(hash);if(known||seenHashes.has(hash))alreadyKnown++;seenHashes.add(hash);
-        if(known){item.people=peopleOf(known);item.noPeople=isNoPeople(known);item.legacyFamily=!!known.legacyFamily;item.fav=!!known.fav;item.del=!!known.del;item.keeper=known.keeper||0;item.notes=known.notes||"";
+        if(known){item.people=peopleOf(known);item.noPeople=isNoPeople(known);item.legacyFamily=!!known.legacyFamily;item.fav=!!known.fav;item.del=!!known.del;item.burstKeeper=!!known.burstKeeper;item.keeper=known.keeper||0;item.notes=known.notes||"";
           /* a remembered (especially hand-corrected) date wins over the
              file's own date, so age months don't jump back on re-add */
           if(known.date){item.date=new Date(known.date);item.dateSource=known.dateSource||cap.source;}
@@ -5587,10 +5592,10 @@ async function addFiles(fileList,sourceLabel,waveOpts){
    REMAINING and count down to 0. Collection piles (Favourites,
    Delete-marked, Ready to export) are FYI totals for this batch.
    Bursts are counted in GROUPS still needing review, never photos.
-   The burst-keeper star IS the Favourite star — one star, labelled
-   both ways: starring a keeper finishes its burst, the unstarred
-   rest become burst rejects (left out of export, not delete-marked,
-   originals untouched), and the keeper joins Favourites. */
+   The burst-keeper star is NOT the Favourite star (Andrew 31 Dec):
+   marking a keeper finishes its burst and the unmarked rest become
+   burst rejects (left out of export, not delete-marked, originals
+   untouched), but only an explicit Favourite tap favourites. */
 /* The batch (state.items) only lives in this tab: after a reload it is
    empty, while the catalog in IndexedDB still knows every tag, pile
    and unfinished check. That mismatch hid the piles behind a
@@ -5609,7 +5614,7 @@ function catalogItemFromRow(row){
     originalDate:row.originalDate||null,originalDateSource:row.originalDateSource||"",
     isHeic,isVideo,
     url:isVideo?(state.videos.get(row.hash)||""):(previewFor(row.hash)||""),
-    people:peopleOf(row),noPeople:isNoPeople(row),legacyFamily:!!row.legacyFamily,fav:!!row.fav,del:!!row.del,
+    people:peopleOf(row),noPeople:isNoPeople(row),legacyFamily:!!row.legacyFamily,fav:!!row.fav,del:!!row.del,burstKeeper:!!row.burstKeeper,
     keeper:row.keeper||0,notes:row.notes||"",
     burstGroup:row.burstGroup||"",burstId:row.burstGroup||null,
     burstReviewed:(row.burstReviewed===true||row.burstReviewed===false)?row.burstReviewed:null,
@@ -5668,8 +5673,8 @@ function burstGroupsFrom(list){
       items.sort((a,b)=>a.date-b.date);
       const reviewed=burstGroupReviewed(items);
       return{id,items,reviewed,
-        keepers:items.filter(x=>x.fav),
-        rejects:reviewed?items.filter(x=>!x.fav):[]};
+        keepers:items.filter(x=>x.burstKeeper),
+        rejects:reviewed?items.filter(x=>!x.burstKeeper):[]};
     }).sort((a,b)=>a.items[0].date-b.items[0].date);
 }
 function burstGroups(){return burstGroupsFrom(state.items);}
@@ -5683,7 +5688,7 @@ function catalogBurstMates(row){
     ?Array.from(state.catalog.values()).filter(r=>r.burstGroup===row.burstGroup):[];
 }
 function isBurstReject(x){
-  if(!x||x.fav)return false;
+  if(!x||x.burstKeeper)return false;
   if(x.burstId){
     const mates=burstMates(x);
     if(mates.length>1)return burstGroupReviewed(mates);
@@ -5699,12 +5704,12 @@ function isBurstReject(x){
   return false;
 }
 function isBurstKeeper(x){
-  return !!(x&&x.fav&&(x.burstId||x.burstGroup));
+  return !!(x&&x.burstKeeper&&(x.burstId||x.burstGroup));
 }
 function burstStatusOf(x){
   if(!x||!(x.burstId||x.burstGroup))return "";
   if(isBurstReject(x))return "reject";
-  if(x.fav)return "keeper";
+  if(x.burstKeeper)return "keeper";
   const mates=x.burstId?burstMates(x):[];
   const reviewed=mates.length>1?burstGroupReviewed(mates):x.burstReviewed===true;
   return reviewed?"reject":"unreviewed";
@@ -5712,31 +5717,37 @@ function burstStatusOf(x){
 function setBurstReviewed(mates,reviewed){
   mates.forEach(m=>{m.burstReviewed=reviewed;saveItem(m);});
 }
-/* Toggle the star on a batch item. In a burst this is the keeper
-   decision: first star finishes the burst immediately (count goes
-   down), unstarring the last keeper reopens it. Returns toast text.
-   Caller pushes Undo first (which snapshots the whole burst). */
+/* Toggle Favourite only — never touches burst keeper state, so
+   favouriting a burst photo does not finish its burst. */
 function applyFavToggle(item){
-  const mates=burstMates(item);
-  const wasReviewed=burstGroupReviewed(mates);
   item.fav=!item.fav;
   if(item.fav){state._favPopHash=item.hash;state._favPopAt=Date.now();}
-  if(mates.length){
-    if(item.fav){
-      setBurstReviewed(mates,true);
-      return wasReviewed
-        ?"★ Keeper added — burst stays done · "+burstLeftText()
-        :"Burst done ✓ — "+burstLeftText()+" · unstarred rest are burst rejects (left out of export)";
-    }
-    if(!mates.some(m=>m.fav)&&wasReviewed){
-      setBurstReviewed(mates,false);
-      return "Burst reopened — star a keeper to finish it · "+burstLeftText();
-    }
-    saveItem(item);
-    return "★ Keeper removed — burst stays done · "+burstLeftText();
-  }
   saveItem(item);
   return item.fav?"★ Favourited":"Favourite removed";
+}
+/* Toggle burst keeper only — never favourites (Andrew 31 Dec).
+   First keeper finishes the burst, unmarking the last keeper
+   reopens it. Caller pushes Undo first (snapshots the burst). */
+function applyKeeperToggle(item){
+  const mates=burstMates(item);
+  const wasReviewed=burstGroupReviewed(mates);
+  item.burstKeeper=!item.burstKeeper;
+  if(mates.length){
+    if(item.burstKeeper){
+      setBurstReviewed(mates,true);
+      return wasReviewed
+        ?"Keeper added — burst stays done · "+burstLeftText()
+        :"Burst done ✓ — "+burstLeftText()+" · unmarked rest are burst rejects (left out of export)";
+    }
+    if(!mates.some(m=>m.burstKeeper)&&wasReviewed){
+      setBurstReviewed(mates,false);
+      return "Burst reopened — mark a keeper to finish it · "+burstLeftText();
+    }
+    saveItem(item);
+    return "Keeper removed — burst stays done · "+burstLeftText();
+  }
+  saveItem(item);
+  return item.burstKeeper?"Keeper marked":"Keeper removed";
 }
 function refreshDupExtras(){
   const byHash=new Map();
@@ -5786,7 +5797,7 @@ function computePiles(){
       /* First sight of this burst. If a keeper was already starred
          (e.g. before burst review existed), that work is done — the
          group counts as reviewed instead of asking again. */
-      setBurstReviewed(group,group.some(g=>g.fav));
+      setBurstReviewed(group,group.some(g=>g.burstKeeper));
     }else{
       /* A newcomer to a known burst reopens the group until confirmed,
          so it is never silently rejected sight unseen. */
@@ -6237,7 +6248,7 @@ function renderPiles(){
   const collections=[
     {key:"favourites",label:"Favourites",icon:"★",count:c.favourites.length,collection:true,
      disabled:!c.favourites.length,
-     desc:"Starred photos, incl. burst keepers."},
+     desc:"Photos you starred as favourites."},
     {key:"del",label:"Delete-marked",icon:"🗑️",count:c.del.length,collection:true,
      disabled:!c.del.length,
      desc:"Mark only — originals never deleted."},
@@ -6282,7 +6293,7 @@ function renderCollection(kind,keepScroll){
   if(!items.length){box.classList.add("hidden");box.innerHTML="";state.collectionKind="";return;}
   const title=kind==="favourites"?"★ Favourites":"🗑️ Delete-marked";
   const note=kind==="favourites"
-    ?"Incl. burst keepers (same star)."
+    ?"Only photos you explicitly favourited."
     :"Delete-marked only. Delete all permanently removes staging originals + previews and the catalog entry; a promoted item's Glacier archive original is kept, never deleted.";
   box.innerHTML='<div class="row between">'+backBtnHTML("Sort",'id="collection-close"')+
     '<h3 style="flex:1">'+title+' · '+items.length+'</h3>'+
@@ -6462,7 +6473,7 @@ function renderBurstReview(){
   const nextIdx=nextOpen>=0?nextOpen:groups.findIndex(g=>!g.reviewed);
   const banner=group.reviewed
     ?'<div class="autotag-panel" style="margin-top:0"><p><b>✓ Burst done — '+group.keepers.length+
-      ' keeper'+(group.keepers.length===1?"":"s")+' starred.</b> <span class="muted">'+
+      ' keeper'+(group.keepers.length===1?"":"s")+' marked.</b> <span class="muted">'+
       group.rejects.length+' reject'+(group.rejects.length===1?"":"s")+' left out of export.</span></p></div>'
     :'<div class="suggestion" style="margin-top:0"><p><b>Star the keeper(s)</b> <span class="muted">— unstarred are left out of export, never deleted.</span></p></div>';
   box.innerHTML=banner+
@@ -6479,12 +6490,12 @@ function renderBurstReview(){
     '</div>'+
     '<div class="meta"><span class="pill">'+esc(focus.name)+'</span>'+
       '<span class="pill">'+esc(fmtDate(focus.date))+'</span>'+peopleChipsHTML(focus)+
-      (focus.fav?'<span class="pill gold">★ Keeper / Favourite</span>'
+      (focus.burstKeeper?'<span class="pill gold">★ Keeper</span>'
         :group.reviewed?'<span class="pill red">Burst reject — left out of export</span>'
         :'<span class="pill blue">In this burst</span>')+
     '</div>'+
     '<div class="burst-grid">'+group.items.map((it,bi)=>{
-      const status=it.fav?"keeper":group.reviewed?"reject":"open";
+      const status=it.burstKeeper?"keeper":group.reviewed?"reject":"open";
       return '<div class="burst-card'+(it.id===focus.id?" focused":"")+
         (status==="keeper"?" is-keeper":status==="reject"?" is-reject":"")+
         '" style="animation-delay:'+Math.min(bi,8)*40+'ms">' +
@@ -6493,18 +6504,18 @@ function renderBurstReview(){
         '<div class="burst-meta"><span class="burst-name">'+esc(it.name)+'</span>'+
         '<span class="small muted">'+esc(fmtDate(it.date))+' · '+esc(peopleLabel(it))+'</span>'+
         '<span class="burst-status '+status+'">'+
-          (status==="keeper"?"★ Keeper / Favourite":status==="reject"?"Burst reject — not exported":"Not starred")+'</span>'+
-        '<button class="btn small-btn toggle" data-burst-keep="'+it.id+'" aria-pressed="'+!!it.fav+'">'+
-          (it.fav?"★ Keeper":"☆ Star keeper")+'</button>'+
+          (status==="keeper"?"★ Keeper":status==="reject"?"Burst reject — not exported":"Not a keeper")+'</span>'+
+        '<button class="btn small-btn toggle" data-burst-keep="'+it.id+'" aria-pressed="'+!!it.burstKeeper+'">'+
+          (it.burstKeeper?"★ Keeper":"☆ Mark keeper")+'</button>'+
         '</div></div>';
     }).join("")+'</div>'+
     '<div class="burst-actions">'+
       (!group.reviewed&&group.keepers.length
-        ?'<button class="btn primary" id="burst-confirm">✓ Done — keep '+group.keepers.length+' starred</button>':"")+
+        ?'<button class="btn primary" id="burst-confirm">✓ Done — keep '+group.keepers.length+' marked</button>':"")+
       (nextIdx>=0&&nextIdx!==state.burstIdx
         ?'<button class="btn primary" id="burst-next">Next burst to review →</button>'
         :left===0?'<button class="btn primary" id="burst-done-all">All bursts done ✓ — back to piles</button>':"")+
-      '<button class="btn" id="burst-keep-all">Keep all ★</button>'+
+      '<button class="btn" id="burst-keep-all">Keep all</button>'+
       '<button class="btn" id="burst-reject-all">Reject all</button>'+
       (group.reviewed?'<button class="btn ghost" id="burst-reopen">Reopen this burst</button>':"")+
       backBtnHTML("Piles ("+left+" left)",'data-goto="piles"')+
@@ -6527,7 +6538,7 @@ function renderBurstReview(){
     const it=state.items.find(x=>x.id===b.dataset.burstKeep);if(!it)return;
     pushUndo(it);
     state.burstFocusId=it.id;
-    burstAfterChange(applyFavToggle(it));
+    burstAfterChange(applyKeeperToggle(it));
   }));
   const confirmBtn=$("#burst-confirm");
   if(confirmBtn)confirmBtn.addEventListener("click",()=>{
@@ -6548,13 +6559,13 @@ function renderBurstReview(){
   if(doneAll)doneAll.addEventListener("click",()=>gotoStep("piles"));
   $("#burst-keep-all").addEventListener("click",()=>{
     pushUndo(group.items[0]);
-    group.items.forEach(it=>{it.fav=true;});
+    group.items.forEach(it=>{it.burstKeeper=true;});
     setBurstReviewed(group.items,true);
-    burstAfterChange("Kept all "+group.items.length+" ★ — burst done ✓ · "+burstLeftText());
+    burstAfterChange("Kept all "+group.items.length+" — burst done ✓ · "+burstLeftText());
   });
   $("#burst-reject-all").addEventListener("click",()=>{
     pushUndo(group.items[0]);
-    group.items.forEach(it=>{it.fav=false;});
+    group.items.forEach(it=>{it.burstKeeper=false;});
     setBurstReviewed(group.items,true);
     burstAfterChange("Whole burst rejected — left out of export, originals untouched · "+burstLeftText());
   });
@@ -6575,7 +6586,8 @@ function pushUndo(item,extra){
     date:item.date?item.date.toISOString():null,dateSource:item.dateSource||"",
     originalDate:item.originalDate||null,originalDateSource:item.originalDateSource||"",
     burstReviewed:item.burstReviewed,burstGroup:item.burstGroup||"",burstIdx:state.burstIdx,
-    burstMates:item.burstId?burstMates(item).map(m=>({id:m.id,fav:!!m.fav,burstReviewed:m.burstReviewed,burstGroup:m.burstGroup||""})):null,
+    burstKeeper:!!item.burstKeeper,
+    burstMates:item.burstId?burstMates(item).map(m=>({id:m.id,fav:!!m.fav,burstKeeper:!!m.burstKeeper,burstReviewed:m.burstReviewed,burstGroup:m.burstGroup||""})):null,
     autoPeople:autoPeopleOf(item),peopleSource:item.peopleSource||"",faceChecked:!!item.faceChecked,autoReviewed:!!item.autoReviewed,reviewRequested:!!item.reviewRequested,
     faceResults:item.faceResults?cloneFaceResults(item):null,
     dismissedFaces:dismissedFacesOf(item),
@@ -7576,7 +7588,7 @@ function renderTag(direction){
   if(item.dupCount>1)pills.push('<span class="pill gold">Exact duplicate ×'+item.dupCount+(item.isDupExtra?" · extra copy":" · first copy")+'</span>');
   if(item.burstId)pills.push(isBurstReject(item)
     ?'<span class="pill red">Burst reject — left out of export</span>'
-    :item.fav?'<span class="pill gold">★ Burst keeper</span>'
+    :item.burstKeeper?'<span class="pill gold">★ Burst keeper</span>'
     :"");
   if(faceResultsOf(item).length)pills.push(faceBoxesToggleHTML("btn-toggle-boxes"));
   $("#tag-meta").innerHTML=pills.join("");
@@ -7687,24 +7699,24 @@ function renderTag(direction){
     ? '<p class="small" style="margin:8px 16px 0"><span class="person-chip needs">Family · needs people</span></p>'
     : "";
 
-  /* burst keeper picker (same star as Favourite; starring finishes
-     the burst and the unstarred rest become export-excluded rejects) */
+  /* burst keeper picker (keeper only, never Favourite; marking a
+     keeper finishes the burst, unmarked rest are export-excluded) */
   const burstBox=$("#burst-box");
   if(item.burstId){
     const mates=burstMates(item);
     const reviewed=burstGroupReviewed(mates);
     burstBox.innerHTML='<div class="suggestion tooclose"><p class="small muted">'+
       (reviewed?"Done ✓ · Unstarred = left out of export."
-        :"Star the keeper(s). Unstarred = left out of export.")+
+        :"Mark the keeper(s). Unmarked = left out of export.")+
       '</p>'+
       '<div class="burst-strip">'+mates.map(m=>
         '<div class="burst-item">'+thumbHTML(m)+
-        '<button class="btn small-btn toggle" data-burst-keep="'+m.id+'" aria-pressed="'+!!m.fav+'">'+(m.fav?"★ Keeper":"☆ Star keeper")+'</button></div>'
+        '<button class="btn small-btn toggle" data-burst-keep="'+m.id+'" aria-pressed="'+!!m.burstKeeper+'">'+(m.burstKeeper?"★ Keeper":"☆ Mark keeper")+'</button></div>'
       ).join("")+'</div>'+
       '<p style="margin-top:10px"><button class="btn small-btn" id="btn-review-bursts">Review burst groups ('+burstGroupsLeft()+' left) →</button></p></div>';
     burstBox.querySelectorAll("[data-burst-keep]").forEach(b=>b.addEventListener("click",()=>{
       const m=state.items.find(x=>x.id===b.dataset.burstKeep);if(!m)return;
-      pushUndo(m);const msg=applyFavToggle(m);
+      pushUndo(m);const msg=applyKeeperToggle(m);
       updateSteps();renderLibrary();renderBatchSummary();renderTag();toast(msg);
     }));
     const reviewBtn=$("#btn-review-bursts");
@@ -8620,12 +8632,22 @@ async function imageToCanvas(source,maxDim,opts){
      a CORS-mode img, then a plain img (display-grade, detect may fail
      soft) rather than failing the tag. */
   if(typeof source==="string"&&/^https?:\/\//i.test(source)){
-    try{
-      const fetchMs=(opts&&opts.fetchTimeoutMs)||15000;
-      const r=await fetch(source,{mode:"cors",credentials:"omit",
-        signal:(typeof AbortSignal!=="undefined"&&AbortSignal.timeout)?AbortSignal.timeout(fetchMs):undefined});
-      if(r.ok)source=await r.blob();
-    }catch(e){/* CORS-mode img fallback below */}
+    /* Never fall back to a plain cross-origin <img>: that taints the
+       canvas and WebGL face detect throws "Tainted canvases may not
+       be loaded" as an unhandled rejection in background paths
+       (pile1 post-sync-heavy, 31 Dec). Fetch bytes, retry once,
+       then fail clean so callers retry/skip instead. */
+    const fetchMs=(opts&&opts.fetchTimeoutMs)||15000;
+    let lastErr=null;
+    for(let attempt=0;attempt<2;attempt++){
+      try{
+        const r=await fetch(source,{mode:"cors",credentials:"omit",
+          signal:(typeof AbortSignal!=="undefined"&&AbortSignal.timeout)?AbortSignal.timeout(fetchMs):undefined});
+        if(!r.ok)throw new Error("preview fetch "+r.status);
+        source=await r.blob();lastErr=null;break;
+      }catch(e){lastErr=e;}
+    }
+    if(lastErr)throw lastErr;
   }
   if(typeof createImageBitmap==="function"&&source instanceof Blob){
     try{bmp=await createImageBitmap(source,{imageOrientation:"from-image"});}
@@ -8641,11 +8663,9 @@ async function imageToCanvas(source,maxDim,opts){
       await withTimeout(img.decode(),(opts&&opts.decodeTimeoutMs)||20000,"image-decode"); /* throws for HEIC where the browser can't decode it */
     }catch(nativeError){
       if(img.crossOrigin&&/^https?:\/\//i.test(url)){
-        /* CORS-mode load refused (no ACAO): plain load still gives a
-           canvas for display/thumbs; face detect on it fails soft. */
-        try{const plain=new Image();plain.src=url;await withTimeout(plain.decode(),(opts&&opts.decodeTimeoutMs)||20000,"image-decode");img=plain;}
-        catch(e2){img=null;}
-        if(!img)throw nativeError;
+        /* CORS-mode load refused: fail clean, never a plain tainted
+           canvas (see fetch-bytes note above). */
+        throw nativeError;
       }else{
       if(url&&typeof source!=="string")URL.revokeObjectURL(url);
       if(source instanceof Blob&&await shouldTryHeicDecoder(source))
@@ -12919,7 +12939,7 @@ async function importCatalogData(data){
       if(r.duration!=null)it.duration=r.duration;
       if(r.posterTime!=null)it.posterTime=r.posterTime;
       if(r.faceBoxes&&r.faceBoxes.length&&!it.faceResults)it.faceResults=faceResultsOf(r);
-      it.fav=!!r.fav;it.del=!!r.del;it.keeper=r.keeper||0;it.notes=r.notes||"";
+      it.fav=!!r.fav;it.del=!!r.del;it.burstKeeper=!!r.burstKeeper;it.keeper=r.keeper||0;it.notes=r.notes||"";
       it.burstGroup=r.burstGroup||"";it.burstReviewed=(r.burstReviewed===true||r.burstReviewed===false)?r.burstReviewed:null;
       queuePreview(it);
     });
@@ -13316,7 +13336,7 @@ function saveViewerRow(row,opts){
   catalogPut(row);
   state.items.filter(it=>it.hash===row.hash).forEach(it=>{
     it.people=peopleOf(row);it.noPeople=isNoPeople(row);it.legacyFamily=!!row.legacyFamily;
-    it.fav=!!row.fav;it.del=!!row.del;it.keeper=row.keeper||0;it.notes=row.notes||"";
+    it.fav=!!row.fav;it.del=!!row.del;it.burstKeeper=!!row.burstKeeper;it.keeper=row.keeper||0;it.notes=row.notes||"";
     if(row.date)it.date=new Date(row.date);
     it.dateSource=row.dateSource||it.dateSource||"";
     it.originalDate=row.originalDate||null;it.originalDateSource=row.originalDateSource||"";
@@ -13971,32 +13991,12 @@ function renderViewer(direction){
     toast("Kept — nobody / not family");
   });
   $("#viewer-fav").addEventListener("click",()=>{
-    const mates=catalogBurstMates(row);
-    const wasReviewed=mates.length>0&&mates.every(m=>m.burstReviewed===true);
+    /* Favourite only — burst keeper is separate (Andrew 31 Dec). */
     row.fav=!row.fav;row.updated=new Date().toISOString();
     if(row.fav){state._favPopHash=row.hash;state._favPopAt=Date.now();}
-    let msg=row.fav?"★ Favourited":"Favourite removed";
-    if(row.burstGroup&&mates.length>1){
-      if(row.fav){
-        mates.forEach(m=>{m.burstReviewed=true;});
-        msg=wasReviewed?"★ Keeper added — burst stays done"
-          :"Burst done ✓ — unstarred mates are burst rejects (left out of export)";
-      }else if(!mates.some(m=>m.fav)&&wasReviewed){
-        mates.forEach(m=>{m.burstReviewed=false;});
-        msg="Burst reopened — star a keeper to finish it";
-      }else if(!row.fav){
-        msg="★ Keeper removed — burst stays done";
-      }
-      mates.forEach(m=>{
-        if(m!==row){m.updated=new Date().toISOString();catalogPut(m);}
-      });
-      state.items.filter(it=>it.burstGroup===row.burstGroup).forEach(it=>{
-        it.burstReviewed=row.burstReviewed;
-      });
-    }
     saveViewerRow(row);renderViewer();renderLibrary();updateSteps();renderBatchSummary();
     if(state.step==="piles")renderPiles();
-    toast(msg);
+    toast(row.fav?"★ Favourited":"Favourite removed");
   });
   $("#viewer-del").addEventListener("click",()=>{
     row.del=!row.del;row.updated=new Date().toISOString();
@@ -15037,11 +15037,12 @@ function doUndo(){
   Object.assign(it,{
     faceResults:u.faceResults||it.faceResults,suggestedPeople:u.suggestedPeople||[],
     suggestionNote:u.suggestionNote||""});
+  if(u.burstKeeper!==undefined)it.burstKeeper=!!u.burstKeeper;
   if(u.burstReviewed!==undefined)it.burstReviewed=u.burstReviewed;
   if(u.burstGroup!==undefined)it.burstGroup=u.burstGroup;
   if(Array.isArray(u.burstMates))u.burstMates.forEach(snap=>{
     const mate=state.items.find(x=>x.id===snap.id);if(!mate)return;
-    mate.fav=!!snap.fav;mate.burstReviewed=snap.burstReviewed;mate.burstGroup=snap.burstGroup||mate.burstGroup||"";
+    mate.fav=!!snap.fav;mate.burstKeeper=!!snap.burstKeeper;mate.burstReviewed=snap.burstReviewed;mate.burstGroup=snap.burstGroup||mate.burstGroup||"";
     if(mate!==it)saveItem(mate);
   });
   if(typeof u.burstIdx==="number")state.burstIdx=u.burstIdx;
@@ -16301,7 +16302,7 @@ function afterBurst(){
     if(toggle&&!toggle.classList.contains("keeper-star")){
       toggle.className="keeper-star";
       toggle.textContent=toggle.getAttribute("aria-pressed")==="true"?"★":"☆";
-      toggle.setAttribute("aria-label","Star as keeper");
+      toggle.setAttribute("aria-label","Mark as keeper");
       card.appendChild(toggle);
     }
     const status=card.querySelector(".burst-status");
@@ -16311,7 +16312,7 @@ function afterBurst(){
   });
   const primary=box.querySelector("#burst-confirm");
   if(primary){
-    primary.innerHTML="Keep ★ starred, set others aside<small style=\"display:block;font-weight:600;font-size:12px;opacity:.92\">"+
+    primary.innerHTML="Keep marked, set others aside<small style=\"display:block;font-weight:600;font-size:12px;opacity:.92\">"+
       (left>1?(left-1)+" more group"+(left-1===1?"":"s")+" after this":"last group")+"</small>";
   }
 }

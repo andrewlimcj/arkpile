@@ -87,6 +87,7 @@
     return aid;
   };
   const pendingPush = new Map();       // hash -> {entry, timer}
+  const ackedPushSig = new Map();      // hash -> signature server last acked/merged
   const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]")); window.__arkpileKnownRemote = knownRemote;
   window.__arkpileIsShared = hash => knownRemote.has(hash);
   /* Boot sync must settle before any local-only UI: knownRemote is
@@ -1667,6 +1668,7 @@
           prev.status !== clean.status || prev.archiveKey !== clean.archiveKey ||
           prev.rejectKey !== clean.rejectKey) toPersist.push(clean);
       state.catalog.set(item.hash, clean);
+      ackedPushSig.set(item.hash, pushSignature(clean));
       if (item.preview_url) {
         if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
         window.__arkpileSharedPreviews.set(item.hash, item.preview_url);
@@ -1685,6 +1687,7 @@
       const local = state.items.find(x => x.hash === item.hash && !x.file);
       if (local) Object.assign(local, {
         people: clean.people, noPeople: clean.noPeople, fav: clean.fav, del: clean.del,
+        burstKeeper: clean.burstKeeper, burstGroup: clean.burstGroup, burstReviewed: clean.burstReviewed,
         keeper: clean.keeper, notes: clean.notes, peopleSource: clean.peopleSource,
         autoPeople: clean.autoPeople, faceChecked: clean.faceChecked,
         autoReviewed: clean.autoReviewed, reviewRequested: clean.reviewRequested,
@@ -1946,24 +1949,45 @@
   }
 
   /* ---------- push item edits ---------- */
+  /* Push dedupe (pile1: 110 update pushes for 20 items): remember
+     the signature the server last acked (or merged from server)
+     and skip re-pushes whose content is identical. `updated` and
+     `_version` churn on every save, so they are excluded. */
+  function pushSignature(entry) {
+    if (!entry) return "";
+    const copy = {};
+    for (const k of Object.keys(entry).sort()) {
+      if (k === "updated" || k === "_version") continue;
+      copy[k] = entry[k];
+    }
+    try { return JSON.stringify(copy); } catch (e) { return ""; }
+  }
+  window.__arkpilePushSignature = pushSignature;
   function queuePush(entry) {
     if (!me || applyingRemote || localClearing || !entry || !entry.hash) return;
+    const sig = pushSignature(entry);
+    if (sig && ackedPushSig.get(entry.hash) === sig && !pendingPush.has(entry.hash))
+      return; // server already has exactly this
     const prev = pendingPush.get(entry.hash);
+    if (prev && prev.sig === sig) return; // identical push already queued
     if (prev) clearTimeout(prev.timer);
     const run = async () => {
       pendingPush.delete(entry.hash);
       if (!knownRemote.has(entry.hash)) return; // upload flow creates it first
+      const sentSig = pushSignature(entry);
+      if (sentSig && ackedPushSig.get(entry.hash) === sentSig) return true;
       try {
         setStatus("Syncing…", true);
         const out = await api("/api/items/" + entry.hash, { method: "PUT",
           body: JSON.stringify({ entry, version: entry._version }) });
         if (out.item) entry._version = out.item.version;
+        if (sentSig) ackedPushSig.set(entry.hash, sentSig);
         setStatus(me.name + " · shared ✓", false);
         return true;
       } catch (e) { setStatus("Sync failed — will retry", false); setTimeout(() => queuePush(entry), 15000); return false; }
     };
     const timer = setTimeout(run, 800);
-    pendingPush.set(entry.hash, { entry, timer, run });
+    pendingPush.set(entry.hash, { entry, timer, run, sig });
   }
   /* Face-run end flush: faceChecked/auto-tags must reach the server
      before the run reports done (upload6 server flag lagged local
@@ -2148,6 +2172,7 @@
     const out = await withRetry(() => api("/api/items", { method: "POST",
       body: JSON.stringify({ hash, entry, staging_key: stagingKey, preview_key: "" }) }));
     knownRemote.add(hash); saveKnown(); forgetPending(hash); dequeueUpload(hash);
+    ackedPushSig.set(hash, pushSignature(entry));
     const pending = pendingPush.get(hash);
     if (pending) queuePush(pending.entry);
     return out;
@@ -3233,14 +3258,17 @@
     host.innerHTML =
       '<div class="shared-promote-card" id="shared-promote-card">' +
       '<h3>Promote to Glacier archive</h3>' +
-      '<p class="small muted">' + eligible + ' reviewed &amp; settled ready · ' +
-      unreviewed + ' auto-tagged not reviewed (excluded — may be incorrect) · ' +
-      (unchecked ? unchecked + ' not face-checked yet (excluded' +
-        (uncheckedExplain ? ' — ' + uncheckedExplain : ' — checking resumes automatically') + ') · ' : '') +
+      '<p class="small muted">' + eligible + ' ready · ' +
+      unreviewed + ' unreviewed · ' +
+      (unchecked ? unchecked + ' need check · ' : '') +
       promoted + ' promoted ✓</p>' +
-      '<p class="small muted">Originals move staging → Glacier Instant Retrieval ' +
-      'archive/Year/Year-Month. Previews stay Standard for instant Library. ' +
-      'Library, Memories and Search show promoted only.</p>' +
+      '<details class="small muted"><summary>How Promote works</summary>' +
+      '<p>Only reviewed &amp; settled items promote; unreviewed auto-tags and ' +
+      'unchecked faces are excluded. Originals move staging → Glacier Instant ' +
+      'Retrieval archive/Year/Year-Month; previews stay Standard. Library, ' +
+      'Memories and Search show promoted only.' +
+      (uncheckedExplain ? ' Unchecked: ' + uncheckedExplain + '.' : '') +
+      '</p></details>' +
       '<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">' +
       '<button class="btn primary" id="btn-shared-promote"' + (eligible && !promoteBusy ? "" : " disabled") + '>' +
       (promoteBusy ? "Promoting…" : "Promote " + eligible + " ready item" + (eligible === 1 ? "" : "s")) + '</button>' +

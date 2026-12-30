@@ -205,3 +205,18 @@ band. .wrap fills the viewport (min-height:100dvh, border-box,
 nav clearance inside) so short tabs end flush without scrolling
 into blank. The duplicate "100 shared" line under the Library
 header is removed; the header pill is the one shared count.
+
+Push dedupe + taint + lean Promote + keeper≠favourite (v1.46.25):
+queuePush remembers the last server-acked/merged entry signature
+(excluding updated/_version churn) and skips identical re-pushes
+(pile1: 110 update pushes for 20 items, ~80% redundant D1 writes).
+imageToCanvas fetches presigned bytes with one retry and fails
+clean — never a plain cross-origin <img> fallback, which tainted
+the canvas and threw texSubImage2D in background face paths
+(pile1 post-sync-heavy). Promote card is one lean counts line
+("9 ready · 73 unreviewed · 15 need check · 0 promoted ✓") with
+storage detail behind a "How Promote works" disclosure. Burst
+keeper is its own persisted burstKeeper flag: marking a keeper
+finishes the burst but never favourites; favouriting never
+finishes a burst. Legacy reviewed bursts migrate starred items
+to burstKeeper (fav kept as-is).
