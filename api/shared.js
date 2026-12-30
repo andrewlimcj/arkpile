@@ -50,6 +50,21 @@
   };
   window.__arkpileTrace = () => ({ session_id: window.__arkpileSessionId,
     activity_id: window.__arkpileCurrentActivity });
+  /* Bounded lanes: run worker over items with at most `lanes` in
+     flight. Ref sync uploads were sequential presign->PUT->POST per
+     crop (~1.8s each, 37s for 20 on 30 Dec); lanes overlap the
+     round trips while the global PUT semaphore still caps S3. */
+  window.__arkpileRunLanes = async (items, lanes, worker) => {
+    let cursor = 0;
+    const lane = async () => {
+      while (cursor < items.length) {
+        const i = cursor++;
+        await worker(items[i], i);
+      }
+    };
+    const n = Math.max(1, Math.min(lanes || 1, items.length));
+    await Promise.all(Array.from({ length: n }, lane));
+  };
   /* Labelled test marker: Andrew taps/asks "debug my recent test",
      everything after this beacon shares the test activity id until
      the next activity starts, and admin timeline can fetch it by
@@ -2390,6 +2405,7 @@
           banner(dropped + " deleted face reference" + (dropped === 1 ? "" : "s") + " removed ✓", 3500); }
       }
       let uploaded = 0, downloaded = 0, failed = 0, repaired = 0;
+      let uploadMs = 0, uploadLanes = 0;
       const skippedNoThumb = {};   // person -> count, reported, never silent
       // A thumb-less reference (e.g. thumbs stripped by an old storage-quota
       // fallback) can sometimes be repaired: if its source photo is in the
@@ -2425,7 +2441,14 @@
           return true;
         } catch (e) { return false; }
       }
-      // upload local crops that the server doesn't have
+      // Upload local crops the server doesn't have. Prep (thumb repair
+      // is detector work) stays sequential; the network part —
+      // presign -> PUT -> POST per crop, ~1.8s each sequentially,
+      // 37s for 20 (enrollment3, 30 Dec) — runs in bounded lanes.
+      // Crops are tiny and latency-bound; 4 lanes overlap round
+      // trips while putWithProgress's global semaphore still caps
+      // concurrent S3 PUTs, and every call keeps the test activity.
+      const uploadJobs = [];
       for (const person of PEOPLE) {
         for (const ref of refs[person] || []) {
           if (!ref.id) ref.id = "ref-" + Math.random().toString(36).slice(2, 10);
@@ -2436,14 +2459,35 @@
           }
           const blob = dataURLToBlob(ref.thumb);
           if (!blob) { skippedNoThumb[person] = (skippedNoThumb[person] || 0) + 1; continue; }
+          uploadJobs.push({ person, ref, blob,
+            key: "face-references/" + person + "/" + ref.id + ".jpg" });
+        }
+      }
+      if (uploadJobs.length) {
+        uploadLanes = Math.min(4, uploadJobs.length);
+        const uploadT0 = Date.now();
+        let uploadDone = 0;
+        beacon("face-refs-up-start", "n=" + uploadJobs.length +
+          " lanes=" + uploadLanes + (testAid ? " test=1" : ""), true, aid);
+        setTask("faces", "Syncing face references 0/" + uploadJobs.length + "…", 0);
+        await window.__arkpileRunLanes(uploadJobs, uploadLanes, async job => {
           try {
-            const key = "face-references/" + person + "/" + ref.id + ".jpg";
-            await putWithProgress(await presign("PUT", key, aid), blob, () => {});
-            await api("/api/refs", { method: "POST", activityId: aid,
-              body: JSON.stringify({ id: ref.id, person, src: ref.src, key }) });
+            /* Idempotent (same key, ON CONFLICT id): one retry with a
+               fresh presign absorbs a transient lane failure. */
+            await withRetry(async () => {
+              await putWithProgress(await presign("PUT", job.key, aid), job.blob, () => {});
+              await api("/api/refs", { method: "POST", activityId: aid,
+                body: JSON.stringify({ id: job.ref.id, person: job.person,
+                  src: job.ref.src, key: job.key }) });
+            }, 2);
             uploaded++;
           } catch (e) { failed++; }
-        }
+          uploadDone++;
+          setTask("faces", "Syncing face references " + uploadDone + "/" +
+            uploadJobs.length + "…",
+            Math.round(uploadDone / uploadJobs.length * 100));
+        });
+        uploadMs = Date.now() - uploadT0;
       }
       if (uploaded || repaired) saveRefs(refs);
       // download crops this device lacks; descriptors generated locally
@@ -2548,7 +2592,8 @@
         .join("; ");
       try { localStorage.setItem("arkpile_faces_synced_at", new Date().toISOString()); } catch (e) {}
       beacon("face-refs-done", "up=" + uploaded + " learned=" + downloaded +
-        " failed=" + failed + (testAid ? " test=1" : ""), true, aid);
+        " failed=" + failed + " lanes=" + uploadLanes + " upMs=" + uploadMs +
+        (testAid ? " test=1" : ""), true, aid);
       banner("Face references synced: " + uploaded + " up, " + downloaded + " learned here" +
         (repaired ? ", " + repaired + " repaired" : "") +
         (failed ? ", " + failed + " failed" : "") +

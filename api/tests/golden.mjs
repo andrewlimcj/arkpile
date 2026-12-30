@@ -20,7 +20,12 @@
       fire so a future failure is traceable, never silent.
    G6 Labelled test activity survives ref sync: syncRefs reuses
       the test id (enrollment2 sync ran under face- and the
-      recent-test timeline ended at enrol-done). */
+      recent-test timeline ended at enrol-done).
+   G7 Ref sync upload bounded lanes: 4 in flight max, parallel
+      wall-time (enrollment3: 20 crops sequential = 37s).
+   G8 Enrolment selection feedback is immediate: spinner +
+      "Preparing … 0 of N" same tick, counts advance while
+      materializing (30 Dec: ~10s silent after selecting). */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -331,7 +336,7 @@ await test("G6 test activity kept through ref sync", async () => {
   assert(!/const aid = window\.__arkpileNewActivity\("face"\);/.test(seg),
     "syncRefs unconditionally mints a face- activity (clobbers test)");
   for (const m of [/api\("\/api\/bootstrap", \{ activityId: aid \}\)/,
-      /presign\("PUT", key, aid\)/, /activityId: aid,[\s\S]*?\/api\/refs|\/api\/refs[\s\S]*?activityId: aid/,
+      /presign\("PUT", job\.key, aid\)/, /activityId: aid,[\s\S]*?\/api\/refs|\/api\/refs[\s\S]*?activityId: aid/,
       /beacon\("face-refs-done"[^;]*aid\)/])
     assert(m.test(seg), "syncRefs missing explicit test activity: " + m);
   /* Functional: the helper itself, extracted verbatim, recovers the
@@ -353,6 +358,101 @@ await test("G6 test activity kept through ref sync", async () => {
   assert(out.recovered === "test-golden123", "helper recovered " + out.recovered);
   assert(out.expired === "", "expired marker still active: " + out.expired);
   return "syncRefs reuses test aid explicitly; helper recovers clobbered current, expiry honoured";
+});
+
+await test("G7 ref sync upload bounded lanes (parallel, capped)", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const seg = shared.slice(shared.indexOf("async function syncRefs()"),
+    shared.indexOf("/* ---------- hooks into the app ---------- */"));
+  assert(/uploadLanes = Math\.min\(4, uploadJobs\.length\)/.test(seg),
+    "ref upload lanes not bounded at 4");
+  assert(/__arkpileRunLanes\(uploadJobs, uploadLanes/.test(seg),
+    "syncRefs does not run uploads through bounded lanes");
+  assert(/face-refs-up-start/.test(seg) && /upMs=/.test(seg),
+    "ref upload timing beacons missing");
+  /* Functional: the lane runner verbatim, 20 jobs x 60ms. Sequential
+     would be 1200ms; 4 lanes = 5 waves ~300ms, max 4 in flight. */
+  const helper = shared.match(
+    /window\.__arkpileRunLanes = async \(items, lanes, worker\) => \{[\s\S]*?\n  \};/)[0];
+  const out = await evaluate(`(async () => {
+    ${helper}
+    let active = 0, maxActive = 0, done = 0;
+    const t0 = Date.now();
+    await window.__arkpileRunLanes(
+      Array.from({length: 20}, (_, i) => i), 4, async () => {
+        active++; maxActive = Math.max(maxActive, active);
+        await new Promise(r => setTimeout(r, 60));
+        active--; done++;
+      });
+    return {maxActive, done, ms: Date.now() - t0};
+  })()`);
+  assert(out.done === 20, "lanes done=" + out.done);
+  assert(out.maxActive === 4, "max concurrent=" + out.maxActive + ", want exactly 4 (bounded + parallel)");
+  assert(out.ms < 700, "20x60ms in 4 lanes took " + out.ms + "ms (sequential=1200ms)");
+  return `20 jobs, maxConcurrent=${out.maxActive}, ${out.ms}ms vs 1200ms sequential`;
+});
+
+await test("G8 enrolment preparing feedback immediate + counts advance", async () => {
+  await evaluate(`setPeople(["Kid","Tot"]); gotoStep("add"); renderFaceRefs(); renderFaceSetup();
+    loadFaceLib = async () => window.faceapi;
+    detectFacesIn = async () => ({canvas: Object.assign(document.createElement("canvas"),
+      {width:100, height:100}), faces: [], boxes: []});
+    window.__goldenBeacons.length = 0;`);
+  const immediate = await evaluate(`(() => {
+    const mk = name => {
+      const bytes = new Uint8Array([255,216,255,224,0,16,74,70,73,70,0,1]);
+      const f = new File([bytes], name, {type:"image/jpeg"});
+      Object.defineProperty(f, "arrayBuffer", {value: async () => {
+        await new Promise(r => setTimeout(r, 300)); /* slow picker read */
+        return bytes.buffer.slice(0);
+      }});
+      return f;
+    };
+    window.__g8Enrol = enrolFiles("Kid", [mk("a.jpg"), mk("b.jpg"), mk("c.jpg")]);
+    /* Same tick: no await has run yet beyond enrolFiles' sync head. */
+    const status = document.querySelector("#ref-0-status");
+    const btn = document.querySelector('[data-enrol="Kid"]');
+    return {
+      statusText: status?.innerText || "",
+      hasSpinner: !!status?.querySelector(".spinner"),
+      hasProgress: !!status?.querySelector('[role="progressbar"]'),
+      pct: status?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"),
+      btnText: btn?.innerText || "", btnBusy: btn?.getAttribute("aria-busy"),
+      enrolBusy: state.enrolBusy,
+      beacons: window.__goldenBeacons.slice(),
+    };
+  })()`);
+  assert(/Preparing 3 photos for Kid — 0 of 3/.test(immediate.statusText),
+    "no immediate preparing count: " + JSON.stringify(immediate));
+  assert(immediate.hasSpinner && immediate.hasProgress && immediate.pct === "0",
+    "no spinner/progress immediately: " + JSON.stringify(immediate));
+  assert(/Preparing photos/.test(immediate.btnText) && immediate.btnBusy === "true",
+    "button not in preparing state: " + JSON.stringify(immediate));
+  assert(immediate.enrolBusy, "enrolBusy not set immediately");
+  assert(immediate.beacons.some(b => b.startsWith("enrol-preparing")),
+    "enrol-preparing beacon missing: " + JSON.stringify(immediate.beacons));
+  /* Counts advance while materializing (300ms per read). */
+  const advanced = await waitFor(
+    `/Preparing 3 photos for Kid — [12] of 3/.test(document.querySelector("#ref-0-status")?.innerText||"")`,
+    5000);
+  assert(advanced, "preparing count never advanced");
+  /* Drain: skip the no-face picker for each photo until enrol-done. */
+  const t0 = Date.now();
+  let done = false;
+  while (Date.now() - t0 < 30000) {
+    done = await evaluate(
+      "window.__goldenBeacons.some(b=>b.startsWith('enrol-done'))");
+    if (done) break;
+    await evaluate(
+      "if(!document.querySelector('#face-picker').classList.contains('hidden'))" +
+      "document.querySelector('#fp-skip')?.click()");
+    await new Promise(r => setTimeout(r, 400));
+  }
+  assert(done, "enrol-done never fired after preparing phase");
+  const beacons = await evaluate("window.__goldenBeacons.slice()");
+  assert(beacons.some(b => b.startsWith("enrol-materialized") && /n=3/.test(b)),
+    "enrol-materialized n=3 missing: " + JSON.stringify(beacons));
+  return "same-tick spinner+0/3+progress, count advanced, enrol completed";
 });
 
 const failed = results.filter(r => !r.ok);

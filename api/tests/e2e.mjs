@@ -965,7 +965,14 @@ async function main() {
       assert(m.test(shared), "shared missing " + m);
     assert(!/async function syncRefs\(\) \{\s*const aid = window\.__arkpileNewActivity\("face"\);/.test(shared),
       "syncRefs must keep test activity, not mint face- unconditionally");
-    return "enrol bytes materialized, geometry-safe boxes, test activity survives reload + ref sync";
+    /* Immediate preparing feedback + bounded-lane ref upload. */
+    for (const m of [/enrol-preparing/, /renderPreparing\(0,0\)/,
+      /Preparing photos…/, /phase="preparing"/])
+      assert(m.test(bundle), "bundle missing " + m);
+    for (const m of [/__arkpileRunLanes/, /uploadLanes = Math\.min\(4/,
+      /face-refs-up-start/, /upMs=/])
+      assert(m.test(shared), "shared missing " + m);
+    return "enrol bytes materialized with immediate preparing feedback, geometry-safe boxes, test activity + bounded-lane ref sync";
   });
 
   /* ----- browser ----- */

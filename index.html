@@ -7742,7 +7742,8 @@ function renderFaceSetup(){
     const btn=document.querySelector('[data-enrol="'+boy+'"]');
     if(btn){
       if(state.enrolBusy&&state.enrolFor===boy)
-        btn.innerHTML=spinnerHTML+"Checking photos…";
+        btn.innerHTML=spinnerHTML+((state.enrolPending&&state.enrolPending.phase==="preparing")
+          ?"Preparing photos…":"Checking photos…");
       else
         btn.textContent=(n?"Add more photos of ":"Add photos of ")+boy;
       btn.disabled=state.enrolBusy||state.faceBusy;
@@ -10235,24 +10236,6 @@ async function enrolFiles(boy,fileList,mode){
      label (head unreadable), one HEIF decoded. Same fix as upload
      materializePickerFiles, applied to enrolment. */
   let files=Array.from(fileList||[]);
-  if(files.length&&!(state.enrolBusy||state.faceBusy)){
-    let budget=256*1024*1024,matN=0,matMb=0,matFail=0,matErr="";
-    const copies=[];
-    for(const f of files){
-      if(!f||f.size>32*1024*1024||f.size>budget){copies.push(f);continue;}
-      try{
-        const buf=await f.arrayBuffer();
-        if(buf.byteLength!==f.size)throw new Error("short read "+buf.byteLength+"/"+f.size);
-        copies.push(new File([buf],f.name||"file",
-          {type:f.type||"",lastModified:f.lastModified||Date.now()}));
-        budget-=f.size;matN++;matMb+=f.size;
-      }catch(e){matFail++;matErr=(e&&e.name)||"Error";copies.push(f);}
-    }
-    files=copies;
-    if(window.__arkpileBeacon)window.__arkpileBeacon("enrol-materialized",
-      "n="+matN+" mb="+Math.round(matMb/1048576)+" fail="+matFail+
-      (matErr?" err="+matErr:"")+" total="+files.length);
-  }
   const statusEl=refStatusEl(boy);
   if(!files.length){
     faceStatus('<p class="muted">No photos were chosen for '+boy+' — tap “Add photos of '+boy+'” to try again.</p>');
@@ -10262,8 +10245,50 @@ async function enrolFiles(boy,fileList,mode){
     faceStatus('<p class="muted">Already checking faces — wait for that to finish, then add '+boy+'\'s photos.</p>');
     return;
   }
-  state.enrolBusy=true;
-  state.enrolPending={person:boy,total:files.length,done:0};
+  /* Immediate feedback, same tick as selection, BEFORE materializing:
+     reading 37 picker files (~115MB) took ~10s with no loading state
+     at all (Andrew, 30 Dec) because enrolBusy/status were only set
+     after the materialize loop. Spinner + skeleton thumbs + counts
+     first, paint a frame, then read — updating the count per photo. */
+  state.enrolBusy=true;state.enrolFor=boy;
+  state.enrolPending={person:boy,total:files.length,done:0,phase:"preparing"};
+  const totalMb=Math.round(files.reduce((a,f)=>a+(f.size||0),0)/1048576);
+  const renderPreparing=(done,mb)=>{
+    const label="Preparing "+files.length+" photo"+(files.length===1?"":"s")+
+      " for "+boy+" — "+done+" of "+files.length+
+      (totalMb?" ("+Math.round(mb/1048576)+" of "+totalMb+" MB)":"")+"…";
+    const pct=files.length?done/files.length*100:0;
+    if(statusEl)statusEl.innerHTML=statusLine(label,pct)+skelDotsHTML;
+    faceStatus(statusLine(label,pct));
+  };
+  renderFaceSetup(); /* button spinner + skeleton thumbs, immediately */
+  renderPreparing(0,0);
+  if(window.__arkpileBeacon)window.__arkpileBeacon("enrol-preparing",
+    "files="+files.length+" mb="+totalMb);
+  await nextFrame(); /* let the loading state paint before heavy reads */
+  {
+    let budget=256*1024*1024,matN=0,matMb=0,matFail=0,matErr="";
+    const copies=[];
+    for(let i=0;i<files.length;i++){
+      const f=files[i];
+      if(f&&f.size<=32*1024*1024&&f.size<=budget){
+        try{
+          const buf=await f.arrayBuffer();
+          if(buf.byteLength!==f.size)throw new Error("short read "+buf.byteLength+"/"+f.size);
+          copies.push(new File([buf],f.name||"file",
+            {type:f.type||"",lastModified:f.lastModified||Date.now()}));
+          budget-=f.size;matN++;matMb+=f.size;
+        }catch(e){matFail++;matErr=(e&&e.name)||"Error";copies.push(f);}
+      }else copies.push(f);
+      renderPreparing(i+1,matMb);
+      await nextFrame(); /* count paints; never a frozen-looking UI */
+    }
+    files=copies;
+    if(window.__arkpileBeacon)window.__arkpileBeacon("enrol-materialized",
+      "n="+matN+" mb="+Math.round(matMb/1048576)+" fail="+matFail+
+      (matErr?" err="+matErr:"")+" total="+files.length);
+  }
+  if(state.enrolPending)state.enrolPending.phase="checking";
   if(window.__arkpileBeacon)window.__arkpileBeacon("enrol-start",
     "files="+files.length+" heic="+files.filter(f=>/\.(heic|heif|heics|hif|avif)$/i.test(f.name||"")).length+
     " mb="+Math.round(files.reduce((a,f)=>a+(f.size||0),0)/1048576)+

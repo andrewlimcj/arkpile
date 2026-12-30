@@ -76,6 +76,15 @@ events are kept as pile history.
 `python3 deploy.py` first runs `tests/golden.mjs` (HEIC decode,
 HEIC enrolment with a dying picker handle, enrolment-picker and
 Tag face-box geometry — rect identical through selection
-animation, enrolment beacons) plus `scrub_gate.py`, and refuses
-to deploy on failure. `--skip-gate` bypasses in an emergency only.
+animation, enrolment beacons, test activity through ref sync,
+bounded-lane ref upload, immediate enrolment preparing feedback)
+plus `scrub_gate.py`, and refuses to deploy on failure.
+`--skip-gate` bypasses in an emergency only.
 Full suite: `node tests/e2e.mjs`.
+
+Reference sync uploads crops in 4 bounded lanes (presign → PUT →
+POST overlapped; global PUT semaphore still caps S3), with
+`face-refs-up-start` / `face-refs-done … lanes= upMs=` beacons.
+Enrolment shows spinner + "Preparing N photos … done of N (MB)"
+immediately on selection, counts advancing while picker bytes
+materialize (`enrol-preparing` beacon).
