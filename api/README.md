@@ -175,3 +175,7 @@ pending pushes flush (4 lanes) at face-run end so server matches
 local. Speed, staged safe: face model warms idle when refs ready,
 SSD extras grace 5s->3s when tiny found faces, video frame detect
 deadline 7s and thorough best-frame 12s (was unbounded).
+
+Preparing thumbnails removed (v1.46.21): the Preparing hero/card
+shows progress bar, stage counts and ETA only — no preview
+thumbnail strip (lagging/broken thumbs, no decision value).

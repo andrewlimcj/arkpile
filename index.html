@@ -1302,17 +1302,11 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .sort-hero .prep-bar i{background:#fff}
 .prep-meta{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted);font-weight:600}
 .sort-hero .prep-meta{color:rgba(255,255,255,.92)}
-.prep-thumbs{display:flex;gap:6px;margin-top:10px;overflow:hidden}
 .prep-stages{margin-top:12px;text-align:left}
 .prep-stages li{font-size:13px}
 .sort-hero .prep-stages li{color:rgba(255,255,255,.75)}
 .sort-hero .prep-stages li.doing{color:#fff}
 .sort-hero .prep-stages li.done{color:rgba(255,255,255,.92)}
-.prep-thumb{position:relative;width:44px;height:44px;flex:none;border-radius:10px;overflow:hidden;background:var(--surface2)}
-.prep-thumb img{width:100%;height:100%;object-fit:cover;display:block}
-.prep-thumb b{position:absolute;right:3px;bottom:3px;width:16px;height:16px;border-radius:50%;background:var(--green);color:#fff;font-size:10px;display:grid;place-items:center}
-.prep-thumb.pending{opacity:.55}
-.prep-thumb.pending b{background:var(--gold);color:#fff}
 .summary-card .num{font-family:var(--serif);font-size:30px;line-height:1;display:block}
 .summary-card strong{display:block;font-size:13px;margin-top:6px}
 .summary-card small{color:var(--muted);font-size:12px;line-height:1.5;display:block;margin-top:2px}
@@ -5892,19 +5886,9 @@ function stageListHTML(c){
 }
 function preparingHTML(c){
   const p=preparingProgress(c);if(!p)return "";
-  const seen=new Set(),thumbs=[];
-  const push=(x,done)=>{
-    if(!x||seen.has(x.hash)||thumbs.length>=6)return;
-    const src=x.isVideo?(x.keyframeThumb||previewFor(x.hash))
-      :(previewFor(x.hash)||(!x.isHeic?x.url:null));
-    if(!src)return;seen.add(x.hash);
-    thumbs.push('<span class="prep-thumb'+(done?"":" pending")+'"><img src="'+
-      esc(src)+'" alt="" loading="lazy"><b aria-hidden="true">'+
-      (done?"\u2713":"\u2026")+"</b></span>");
-  };
-  [...(c.gatedItems||[])].reverse().forEach(x=>push(x,true));
-  const checkedThumbs=thumbs.length;
-  (c.preparingItems||[]).forEach(x=>push(x,false));
+  /* No preview thumbnails here (Andrew, upload7): lagging/broken
+     thumbs undermined trust and added no decision value — the
+     bar, stage counts and ETA already show activity. */
   return '<div class="prep" role="progressbar" aria-valuemin="0" '+
     'aria-valuemax="100" aria-valuenow="'+p.pct+'" aria-label="'+
     esc(p.stage)+": "+p.checked+" of "+p.total+' checked">'+
@@ -5913,8 +5897,6 @@ function preparingHTML(c){
     p.checked+" of "+p.total+" checked</span><span>"+p.pct+"% \u00b7 "+
     (p.preparing<=10?"finishing last "+p.preparing+"\u2026"
       :fmtEta(p.etaSec))+"</span></div>"+
-    (thumbs.length?'<div class="prep-thumbs" aria-label="'+
-      (checkedThumbs?"Recently checked":"Up next")+'">'+thumbs.join("")+"</div>":"")+
     stageListHTML(c)+"</div>";
 }
 function renderBatchSummary(){

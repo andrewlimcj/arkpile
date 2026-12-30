@@ -1428,9 +1428,11 @@ await test("G20 Checks unique, preparing progress/stages, stale pill, count over
     JSON.stringify(out.stagesMid));
   assert(out.stagesDone.slice(1).every(x => x === "done"),
     "stages done " + JSON.stringify(out.stagesDone));
-  for (const m of [/prep-bar/, /prep-thumbs/, /stageListHTML\(c\)/,
+  for (const m of [/prep-bar/, /stageListHTML\(c\)/,
       /hero-preparing-progress/, /checked.*of.*checked|of "\+p\.total\+" checked/])
     assert(m.test(index), "preparing UX missing: " + m);
+  assert(!/prep-thumbs|prep-thumb/.test(index),
+    "Preparing must not show preview thumbnails (upload7)");
   return "checks=88 unique (was 121), ETA bucketed, stages persist, pill cleared";
 });
 
