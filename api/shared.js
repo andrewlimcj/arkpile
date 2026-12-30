@@ -345,21 +345,206 @@
     clearTimeout(decorateTimer);
     decorateTimer = setTimeout(decorateSyncUI, 250);
   }
-  /* Local-only items: upload automatically while file handles exist;
-     otherwise say exactly how many need re-adding, tappable to Add. */
-  function handleLocalOnly() {
-    if (!me || !syncSettled) return;
-    const c = syncCounts();
-    decorateSyncUI();
-    if (!c.localOnly.length) { clearTask("localonly"); return; }
-    if (c.withFile.length) {
-      clearTask("localonly");
-      uploadNewItems().catch(() => {});
+
+  /* ---------- persistent upload queue + invariants ----------
+     Structural guard for Andrew's 30 Dec stranded batch: originals
+     awaiting upload persist as blobs in IDB (deleted on server
+     confirm), restore as file handles on reopen, and auto-retry with
+     persisted backoff. A local-only item must always be either
+     uploading, queued with its blob, or visibly flagged for re-add —
+     never silently stranded. */
+  const uploadQueueRecords = new Map();
+  let uploadRetryTimer = null, uploadQueueRestored = false, lastInvariantSig = "";
+  const uploadQueueApi = () => window.__arkpileUploadQueue || null;
+  const uploadBackoffMs = attempts =>
+    [30000, 120000, 600000, 1800000][Math.min(3, Math.max(0, attempts - 1))];
+  async function enqueueUploadItems(items, reason) {
+    const apiQ = uploadQueueApi();
+    const todo = (items || []).filter(x => x && x.hash && x.file && !knownRemote.has(x.hash));
+    if (!todo.length) return { queued: 0, refused: 0 };
+    if (!apiQ) {
+      beacon("invariant-alert", "upload-queue-unavailable n=" + todo.length, true);
+      return { queued: 0, refused: todo.length };
+    }
+    let queued = 0, refused = 0;
+    let total = [...uploadQueueRecords.values()].reduce((a, r) => a + (r.size || 0), 0);
+    for (const item of todo) {
+      const prev = uploadQueueRecords.get(item.hash);
+      const size = item.file.size || item.size || 0;
+      let room = total + size <= 1536 * 1024 * 1024;
+      if (room && navigator.storage && navigator.storage.estimate) {
+        try { const est = await navigator.storage.estimate();
+          if (est && est.quota && est.usage != null && !prev &&
+              est.usage + size > est.quota * 0.85) room = false;
+        } catch (e) {}
+      }
+      if (!room && !prev) { refused++; continue; }
+      const rec = { hash: item.hash, blob: item.file, name: item.name || "",
+        type: item.type || item.file.type || "", size,
+        isVideo: !!item.isVideo, isHeic: !!item.isHeic,
+        entry: (typeof catalogEntryFor === "function" ? catalogEntryFor(item)
+          : state.catalog.get(item.hash) || null),
+        attempts: prev ? prev.attempts || 0 : 0,
+        nextRetryAt: prev ? prev.nextRetryAt || 0 : 0,
+        lastError: prev ? prev.lastError || "" : "",
+        queuedAt: prev ? prev.queuedAt || Date.now() : Date.now() };
+      try { await apiQ.put(rec); uploadQueueRecords.set(item.hash, rec);
+        if (!prev) total += size; queued++;
+      } catch (e) { refused++;
+        beacon("invariant-alert", "upload-queue-put-fail " +
+          String(item.name || "").slice(0, 40) + " " + friendly(e), true); }
+    }
+    if (queued) beacon("upload-queue-enqueue",
+      "n=" + queued + " refused=" + refused + " reason=" + (reason || ""), true);
+    if (refused) failTask("localonly",
+      refused + " item" + (refused === 1 ? "" : "s") +
+        " couldn't be kept for auto-upload (storage full) — keep ArkPile open or re-add",
+      openAdd, "Re-add", "queue-refused:" + refused);
+    return { queued, refused };
+  }
+  async function dequeueUpload(hash) {
+    uploadQueueRecords.delete(hash);
+    const apiQ = uploadQueueApi();
+    if (apiQ) { try { await apiQ.delete(hash); } catch (e) {} }
+    try { const q = JSON.parse(localStorage.getItem("arkpile_upload_queue") || "[]")
+      .filter(h => h !== hash);
+      if (q.length) localStorage.setItem("arkpile_upload_queue", JSON.stringify(q));
+      else localStorage.removeItem("arkpile_upload_queue");
+    } catch (e) {}
+  }
+  function scheduleUploadRetry() {
+    clearTimeout(uploadRetryTimer);
+    const waiting = [...uploadQueueRecords.values()]
+      .filter(r => !knownRemote.has(r.hash));
+    if (!waiting.length) return;
+    const due = waiting.filter(r => (r.nextRetryAt || 0) <= Date.now());
+    if (due.length) {
+      if (pageVisible() && navigator.onLine !== false && me && syncSettled)
+        uploadNewItems().catch(() => {});
       return;
     }
-    failTask("localonly",
-      c.localOnly.length + " on this phone \u2014 re-add to share when ready",
-      openAdd, "Re-add", "localonly:" + c.localOnly.length);
+    const nextAt = Math.min(...waiting.map(r => r.nextRetryAt || Date.now()));
+    uploadRetryTimer = setTimeout(() => {
+      beacon("upload-queue-retry-due", "n=" + waiting.length, true);
+      scheduleUploadRetry();
+    }, Math.max(1000, Math.min(nextAt - Date.now(), 2147483647)));
+  }
+  async function restoreUploadQueue(reason) {
+    const apiQ = uploadQueueApi();
+    if (!apiQ) { beacon("invariant-alert", "upload-queue-unavailable restore", true); return 0; }
+    let records = [];
+    try { records = await apiQ.getAll(); }
+    catch (e) { beacon("invariant-alert", "upload-queue-read-fail " + friendly(e), true); return 0; }
+    uploadQueueRecords.clear();
+    let restored = 0, due = 0, bytes = 0;
+    for (const rec of records || []) {
+      if (!rec || !rec.hash) continue;
+      if (knownRemote.has(rec.hash)) { dequeueUpload(rec.hash); continue; }
+      uploadQueueRecords.set(rec.hash, rec); bytes += rec.size || 0;
+      if ((rec.nextRetryAt || 0) <= Date.now()) due++;
+      if (!rec.blob) continue;
+      const file = rec.blob instanceof File ? rec.blob
+        : new File([rec.blob], rec.name || rec.hash, { type: rec.type || rec.blob.type || "" });
+      let item = state.items.find(x => x.hash === rec.hash && !x.isDupExtra);
+      if (!item) {
+        const entry = state.catalog.get(rec.hash) || rec.entry;
+        if (entry && !state.catalog.has(rec.hash)) state.catalog.set(rec.hash, entry);
+        item = (typeof catalogItemFromRow === "function" && entry)
+          ? catalogItemFromRow(entry)
+          : { id: "queue-" + rec.hash, hash: rec.hash, name: rec.name || "",
+              size: rec.size || file.size, type: rec.type || file.type,
+              isVideo: !!rec.isVideo, isHeic: !!rec.isHeic, date: new Date(),
+              people: [], autoPeople: [], fav: false, del: false, keeper: 0, notes: "" };
+        state.items.push(item);
+      }
+      if (!item.file) { item.file = file; item.resumed = false; restored++; }
+      if (!item.url) { try { item.url = URL.createObjectURL(file); } catch (e) {} }
+    }
+    uploadQueueRestored = true;
+    if (records && records.length) beacon("upload-queue-restore",
+      "n=" + uploadQueueRecords.size + " restored=" + restored + " due=" + due +
+      " mb=" + Math.round(bytes / 1048576) + " reason=" + (reason || ""), true);
+    scheduleUploadRetry();
+    return restored;
+  }
+  async function markUploadFailed(hashes, error) {
+    const apiQ = uploadQueueApi(); let nextAt = 0;
+    for (const hash of hashes || []) {
+      const rec = uploadQueueRecords.get(hash); if (!rec) continue;
+      rec.attempts = (rec.attempts || 0) + 1;
+      rec.nextRetryAt = Date.now() + uploadBackoffMs(rec.attempts);
+      rec.lastError = String(error || "").slice(0, 120);
+      nextAt = Math.max(nextAt, rec.nextRetryAt);
+      if (apiQ) { try { await apiQ.put(rec); } catch (e) {} }
+    }
+    if (hashes && hashes.length) beacon("upload-queue-retry",
+      "n=" + hashes.length + " nextRetryInMs=" + Math.max(0, nextAt - Date.now()), true);
+    scheduleUploadRetry();
+  }
+  async function auditUploadInvariants(reason) {
+    if (!me || !syncSettled) return null;
+    if (!uploadQueueRestored) await restoreUploadQueue("audit");
+    const c = syncCounts();
+    const stranded = c.localOnly.filter(h =>
+      !uploadQueueRecords.has(h) && !state.items.some(x => x.hash === h && x.file));
+    const missingBlob = [...uploadQueueRecords.values()]
+      .filter(r => !knownRemote.has(r.hash) && !r.blob).map(r => r.hash);
+    const localFirst = (typeof window.__arkpileAuditLocalFirst === "function")
+      ? window.__arkpileAuditLocalFirst() : [];
+    const summary = { localOnly: c.localOnly.length,
+      queued: uploadQueueRecords.size, stranded: stranded.length,
+      missingBlob: missingBlob.length, localFirst: localFirst.length,
+      known: knownRemote.size, total: serverTotal };
+    const sig = [summary.localOnly, summary.queued, summary.stranded,
+      summary.missingBlob, summary.localFirst].join("/");
+    if ((stranded.length || missingBlob.length || localFirst.length) &&
+        sig !== lastInvariantSig) {
+      lastInvariantSig = sig;
+      beacon("invariant-alert", "reason=" + (reason || "") +
+        " localOnly=" + summary.localOnly + " queued=" + summary.queued +
+        " stranded=" + summary.stranded + " missingBlob=" + summary.missingBlob +
+        " localFirst=" + localFirst.slice(0, 3).join(",") +
+        " known=" + summary.known + " total=" + summary.total, true);
+    }
+    if (stranded.length) failTask("localonly",
+      stranded.length + " on this phone \u2014 re-add to share when ready",
+      openAdd, "Re-add", "localonly:" + stranded.length);
+    return summary;
+  }
+  window.__arkpileUploadQueueState = () => ({
+    queued: uploadQueueRecords.size,
+    due: [...uploadQueueRecords.values()].filter(r => (r.nextRetryAt || 0) <= Date.now()).length,
+    audit: auditUploadInvariants });
+  /* Local-only items: queued originals auto-upload (restored after
+     reopen); only truly stranded items ask for re-add. */
+  function handleLocalOnly() {
+    if (!me || !syncSettled) return;
+    decorateSyncUI();
+    (async () => {
+      await restoreUploadQueue("localonly");
+      const c = syncCounts();
+      if (!c.localOnly.length) { clearTask("localonly"); return; }
+      if (c.withFile.length) {
+        await enqueueUploadItems(
+          state.items.filter(x => x.file && c.localOnly.includes(x.hash)), "localonly");
+        clearTask("localonly");
+        scheduleUploadRetry();
+        return;
+      }
+      const summary = await auditUploadInvariants("localonly");
+      if (summary && !summary.stranded && uploadQueueRecords.size) {
+        const waiting = [...uploadQueueRecords.values()]
+          .filter(r => !knownRemote.has(r.hash));
+        const nextAt = waiting.length
+          ? Math.min(...waiting.map(r => r.nextRetryAt || 0)) : 0;
+        failTask("localonly",
+          waiting.length + " queued to upload" +
+            (nextAt > Date.now() ? " \u2014 retrying automatically" : ""),
+          () => { waiting.forEach(r => { r.nextRetryAt = 0; });
+            scheduleUploadRetry(); },
+          "Retry now", "queued:" + waiting.length + ":" + nextAt);
+      }
+    })().catch(e => beacon("invariant-alert", "localonly " + friendly(e), true));
   }
   async function api(path, opts) {
     opts = opts || {};
@@ -1056,7 +1241,7 @@
   async function createItem(hash, entry, stagingKey) {
     const out = await withRetry(() => api("/api/items", { method: "POST",
       body: JSON.stringify({ hash, entry, staging_key: stagingKey, preview_key: "" }) }));
-    knownRemote.add(hash); saveKnown(); forgetPending(hash);
+    knownRemote.add(hash); saveKnown(); forgetPending(hash); dequeueUpload(hash);
     const pending = pendingPush.get(hash);
     if (pending) queuePush(pending.entry);
     return out;
@@ -1596,7 +1781,7 @@
     const todo = [];
     let recovered = 0;
     for (const item of mine) {
-      if (existing.includes(item.hash)) { knownRemote.add(item.hash); forgetPending(item.hash); continue; }
+      if (existing.includes(item.hash)) { knownRemote.add(item.hash); forgetPending(item.hash); dequeueUpload(item.hash); continue; }
       if (staging[item.hash]) {
         // Original already in the bucket — just create the row.
         try {
@@ -1615,6 +1800,7 @@
       pull(false).catch(() => {});
       return;
     }
+    await enqueueUploadItems(todo, "batch");
     try { localStorage.setItem("arkpile_upload_queue",
       JSON.stringify(todo.map(x => x.hash))); } catch (e) {}
     /* Smallest first: photos land quickly, the big video gets the
@@ -1745,6 +1931,7 @@
         JSON.stringify(remaining));
       else localStorage.removeItem("arkpile_upload_queue");
     } catch (e) {}
+    if (failed) await markUploadFailed(failedHashes, failedNames.join(","));
     if (failed) failTask("upload",
       failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload: " +
         failedNames.slice(0, 3).join(", ") + (failedNames.length > 3 ? " +" + (failedNames.length - 3) + " more" : ""),
@@ -1780,7 +1967,7 @@
       const existing = new Set(out.existing || []), staging = out.staging || {};
       let recovered = 0;
       for (const hash of hashes) {
-        if (existing.has(hash)) { knownRemote.add(hash); forgetPending(hash); continue; }
+        if (existing.has(hash)) { knownRemote.add(hash); forgetPending(hash); dequeueUpload(hash); continue; }
         const key = staging[hash] || candidates.get(hash).staging_key;
         if (!staging[hash]) continue; // original never landed; needs the file again
         const entry = candidates.get(hash).entry;
@@ -2152,6 +2339,7 @@
       try {
         const r = await origAddFiles(fileList, sourceLabel);
         setTask("upload", "Preparing upload…");
+        await enqueueUploadItems(state.items.filter(x => x.file), "add");
         uploadNewItems().catch(e => reportError("upload", e));
         return r;
       } finally { addBatchProcessing = false; renderStatusBar(); }
@@ -2209,7 +2397,9 @@
     beacon("boot-painted", "", true);
     try { await pull(true); beacon("boot-sync-done", "", true);
       window.__arkpileBootStage = "post-sync";
-      const rec = () => { beacon("reconcile-start", "", true); reconcileOrphans(); };
+      const rec = () => { beacon("reconcile-start", "", true);
+        restoreUploadQueue("boot").then(() => auditUploadInvariants("boot")).catch(() => {});
+        reconcileOrphans(); };
       if (window.requestIdleCallback) requestIdleCallback(rec, { timeout: 6000 });
       else setTimeout(rec, 2500);
     }
@@ -2228,11 +2418,14 @@
     }
     document.addEventListener("visibilitychange", () => {
       if (!pageVisible()) pauseInFlightUploads();
-      else { resumeUploads(); pull(false).catch(() => {}); }
+      else { resumeUploads(); restoreUploadQueue("visible").catch(() => {});
+        pull(false).catch(() => {}); }
     });
-    window.addEventListener("focus", () => resumeUploads());
-    window.addEventListener("pageshow", () => resumeUploads());
-    window.addEventListener("online", () => { resumeUploads(); uploadNewItems().catch(() => {}); });
+    window.addEventListener("focus", () => { resumeUploads(); scheduleUploadRetry(); });
+    window.addEventListener("pageshow", () => { resumeUploads();
+      restoreUploadQueue("pageshow").catch(() => {}); });
+    window.addEventListener("online", () => { resumeUploads();
+      restoreUploadQueue("online").then(() => scheduleUploadRetry()).catch(() => {}); });
   }
 
   // boot: who am I?

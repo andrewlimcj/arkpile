@@ -881,6 +881,22 @@ async function main() {
     return "3 PUT cap, deferred previews/face, smallest-first, local hydrate";
   });
 
+
+  await test("persistent upload queue + invariants (code paths)", async () => {
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    const bundle = readFileSync(join(homedir(), "workspace/github-pages/arkpile/index.html"), "utf8");
+    for (const m of [/enqueueUploadItems/, /restoreUploadQueue\("boot"\)/,
+      /uploadBackoffMs/, /markUploadFailed/, /auditUploadInvariants/,
+      /invariant-alert/, /upload-queue-restore/, /dequeueUpload\(hash\)/,
+      /scheduleUploadRetry/])
+      assert(m.test(shared), "shared missing " + m);
+    for (const m of [/createObjectStore\("uploads"/, /__arkpileUploadQueue/,
+      /auditLocalFirstInvariants/, /preview-not-local-first/,
+      /video-not-local-first/, /uploads\.delete\(h\)/])
+      assert(m.test(bundle), "bundle missing " + m);
+    return "queue persist/restore/backoff/dequeue + invariant alerts present";
+  });
+
   /* ----- browser ----- */
   let chrome, mirror;
   try {
@@ -2542,6 +2558,46 @@ async function main() {
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "IDB clip hydrated blob, frame lum "+Math.round(out.lum)+", poster/strip "+
         out.stripNatural+", queue due now, screenshot tag-local-video-hydrate.png";
+    });
+
+
+    await test("upload queue blob survives reload + local-first audit (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const h = "6".padStart(64, "0");
+      await chrome.evaluate(`(async () => {
+        const h = "${h}";
+        const blob = new Blob(["original-bytes"], {type:"image/jpeg"});
+        await window.__arkpileUploadQueue.put({hash:h, blob, name:"15732.jpg",
+          type:"image/jpeg", size:blob.size, attempts:1,
+          nextRetryAt:Date.now()+30000, queuedAt:Date.now(),
+          entry:{hash:h,name:"15732.jpg",size:blob.size,type:"image/jpeg"}});
+        const svg = new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'],
+          {type:"image/svg+xml"});
+        state.previews.set(h, URL.createObjectURL(svg));
+        window.__arkpileSharedPreviews = new Map([[h, "https://example.invalid/p.jpg"]]);
+        window.__auditBefore = window.__arkpileAuditLocalFirst();
+      })()`);
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      const out = await chrome.evaluate(`(async () => {
+        const rows = await window.__arkpileUploadQueue.getAll();
+        const rec = rows.find(r => r.hash === "${h}");
+        const violations = window.__arkpileAuditLocalFirst();
+        if (rec) await window.__arkpileUploadQueue.delete(rec.hash);
+        const after = await window.__arkpileUploadQueue.getAll();
+        return {found:!!rec, size:rec?.blob?.size||0, attempts:rec?.attempts||0,
+          name:rec?.name||"", violations, remaining:after.some(r=>r.hash==="${h}")};
+      })()`);
+      assert(out.found && out.size === 14 && out.attempts === 1 && out.name === "15732.jpg",
+        "queue blob did not survive reload: " + JSON.stringify(out));
+      assert(!out.violations.length, "local-first violations: " + JSON.stringify(out));
+      assert(!out.remaining, "queue delete failed: " + JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "queue original persisted across reload, attempts kept, local-first audit clean, delete works";
     });
 
     await test("draw missed face: visible box, survives re-render, tap/drag, assign+learn (seeded)", async () => {

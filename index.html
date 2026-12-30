@@ -4362,7 +4362,7 @@ function openDB(){
   if(dbPromise)return dbPromise;
   dbPromise=new Promise((resolve,reject)=>{
     if(!("indexedDB" in window)){reject(new Error("IndexedDB unavailable"));return;}
-    const req=indexedDB.open("family-photo-sorter",4);
+    const req=indexedDB.open("family-photo-sorter",5);
     req.onupgradeneeded=()=>{
       const db=req.result;
       if(!db.objectStoreNames.contains("catalog"))db.createObjectStore("catalog",{keyPath:"hash"});
@@ -4371,8 +4371,13 @@ function openDB(){
       if(!db.objectStoreNames.contains("memories"))db.createObjectStore("memories",{keyPath:"id"});
       if(!db.objectStoreNames.contains("settings"))db.createObjectStore("settings",{keyPath:"key"});
       /* v4: playable video copies, so clips still play after a reload.
-         Photo originals are still never stored. */
+         Photo originals are stored only in the upload queue until shared, then deleted. */
       if(!db.objectStoreNames.contains("videos"))db.createObjectStore("videos",{keyPath:"hash"});
+      /* v5: persistent upload queue. Originals awaiting shared upload
+         survive close/reopen (deleted once the server confirms), so a
+         failed batch resumes automatically instead of needing re-add
+         (Andrew 30 Dec: 3 of 5 stranded on-device). */
+      if(!db.objectStoreNames.contains("uploads"))db.createObjectStore("uploads",{keyPath:"hash"});
     };
     req.onsuccess=()=>resolve(req.result);
     req.onerror=()=>reject(req.error);
@@ -4470,7 +4475,7 @@ async function catalogPut(entry){
   }
 }
 /* ---- stored previews: ~800px JPEGs keyed by fingerprint, this browser only.
-   Originals are never stored. A preview failure never touches tags. ---- */
+   Originals live only in the upload queue until shared. A preview failure never touches tags. ---- */
 /* Never revoke a preview blob URL still referenced by the DOM (an
    <img> or a playing clip's poster): revoking under a live element
    is the same class of WebView risk as revoking a video src. An
@@ -4859,7 +4864,7 @@ async function clearStoredPreviews(){
    playable and quietly showed the poster. Now a copy of each added clip
    is kept on this device — capped per clip and in total, and only when
    the browser's storage estimate leaves headroom — so Library playback
-   survives reloads. Photo originals are still never stored. A clip that
+   survives reloads. Photo originals are stored only in the upload queue until shared, then deleted. A clip that
    can't be kept (too large / no room) plays in the session it was added
    and the viewer says so plainly with a re-add button. */
 const MAX_STORED_VIDEO_BYTES=120*1024*1024;
@@ -4901,6 +4906,41 @@ async function hydrateVideo(hash){
   return null;
 }
 window.__arkpileHydrateVideo=hydrateVideo;
+/* Persistent upload queue (shared mode): the original blob itself is
+   kept in IDB until the server confirms the row, then deleted. File
+   handles die on reopen; blobs don't. */
+async function uploadQueuePut(rec){
+  await idbTx("uploads","readwrite",tx=>tx.objectStore("uploads").put(rec));return rec;
+}
+async function uploadQueueGetAll(){
+  const db=await openDB();
+  return new Promise((res,rej)=>{const rq=db.transaction("uploads","readonly")
+    .objectStore("uploads").getAll();rq.onsuccess=()=>res(rq.result||[]);
+    rq.onerror=()=>rej(rq.error);});
+}
+async function uploadQueueDelete(hash){
+  await idbTx("uploads","readwrite",tx=>tx.objectStore("uploads").delete(hash));
+}
+window.__arkpileUploadQueue={put:uploadQueuePut,getAll:uploadQueueGetAll,delete:uploadQueueDelete};
+/* Local-first invariants, auditable at runtime + in tests: a local
+   blob preview/clip must always win over any shared URL, and hydrate
+   must never be gated on a boot index. Violations beacon as
+   invariant-alert from shared mode instead of failing silently. */
+function auditLocalFirstInvariants(){
+  const violations=[];
+  state.previews.forEach((url,hash)=>{
+    if(url&&url.startsWith("blob:")&&previewFor(hash)!==url)
+      violations.push("preview-not-local-first:"+hash.slice(0,8));
+  });
+  state.videos.forEach((url,hash)=>{
+    if(url&&url.startsWith("blob:")){
+      const src=videoPlayableSrc({hash,url:"",isVideo:true});
+      if(src!==url)violations.push("video-not-local-first:"+hash.slice(0,8));
+    }
+  });
+  return violations;
+}
+window.__arkpileAuditLocalFirst=auditLocalFirstInvariants;
 /* Local-first video readiness for Tag/Viewer: hydrate the stored
    clip + poster preview from IDB, and if no poster exists yet make
    one from the local clip (queuePreview -> videoPosterBlob). A
@@ -5051,10 +5091,10 @@ async function deleteLibraryEntries(hashes,all){
   state.previewTotal=Math.max(state.previewDone,state.previewTotal-(queuedBefore-state.previewQueue.length));
   if(!state.previewBusy){state.previewDone=0;state.previewTotal=state.previewQueue.length;}
   try{
-    await idbTx(all?["catalog","previews","memories","videos"]:["catalog","previews","videos"],"readwrite",tx=>{
-      const catalog=tx.objectStore("catalog"),previews=tx.objectStore("previews"),videos=tx.objectStore("videos");
-      if(all){catalog.clear();previews.clear();videos.clear();tx.objectStore("memories").clear();}
-      else hashSet.forEach(h=>{catalog.delete(h);previews.delete(h);videos.delete(h);});
+    await idbTx(all?["catalog","previews","memories","videos","uploads"]:["catalog","previews","videos","uploads"],"readwrite",tx=>{
+      const catalog=tx.objectStore("catalog"),previews=tx.objectStore("previews"),videos=tx.objectStore("videos"),uploads=tx.objectStore("uploads");
+      if(all){catalog.clear();previews.clear();videos.clear();uploads.clear();tx.objectStore("memories").clear();}
+      else hashSet.forEach(h=>{catalog.delete(h);previews.delete(h);videos.delete(h);uploads.delete(h);});
     });
   }catch(e){
     /* nothing was deleted — let previews be made again as before */
