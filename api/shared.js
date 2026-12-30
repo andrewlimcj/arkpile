@@ -492,11 +492,53 @@
      records per wave; a crash mid-Add leaves pendingAdd records
      that restoreUploadQueue hashes and requeues on reopen. */
   // __arkpilePersistFirstStart
+  /* Count invariant (upload3: 7 shared / 64 phone / 81 added /
+     100 preparing / 27 uploading — no two numbers reconciled).
+     Every selected file is exactly one of persisted / refused /
+     cancelled; every unique batch hash is exactly one of shared /
+     queued / stranded (persist-refused count as stranded, never
+     enter catalog or piles). Checked + beaconed after persist
+     and after waves; a mismatch is an invariant-alert, not copy. */
+  window.__arkpileCountInvariant = c => {
+    c = c || {};
+    const n = k => Number(c[k] || 0);
+    const checks = {
+      selected: n("selected") ===
+        n("persisted") + n("refused") + n("cancelled"),
+      batch: c.batchTotal == null || n("shared") + n("queued") +
+        n("stranded") === n("batchTotal"),
+      unique: c.unique == null || n("unique") <= n("persisted"),
+    };
+    return { ok: Object.values(checks).every(Boolean), checks,
+      selected: n("selected"), persisted: n("persisted"),
+      refused: n("refused"), cancelled: n("cancelled"),
+      unique: n("unique"), shared: n("shared"), queued: n("queued"),
+      stranded: n("stranded"), batchTotal: n("batchTotal") };
+  };
+  function beaconCountInvariant(stage, counts) {
+    const inv = window.__arkpileCountInvariant(counts);
+    const detail = "stage=" + stage + " ok=" + (inv.ok ? 1 : 0) +
+      " selected=" + inv.selected + " persisted=" + inv.persisted +
+      " refused=" + inv.refused + " cancelled=" + inv.cancelled +
+      " unique=" + inv.unique + " shared=" + inv.shared +
+      " queued=" + inv.queued + " stranded=" + inv.stranded;
+    beacon(inv.ok ? "add-count-invariant" : "invariant-alert",
+      inv.ok ? detail : "count-invariant " + detail, true);
+    return inv;
+  }
   async function persistPickerFilesFirst(all) {
     /* Immediate preparing screen, same tick as selection (Andrew:
        ~10s delay after choosing 100 before any hashing screen).
        Render spinner + counts and paint a frame before the first
-       heavy read; counts advance per file while persisting. */
+       heavy read; counts advance per file while persisting.
+       8 parallel lanes (upload3): sequential materialize+IDB-put
+       was slower than the Android picker handle lifetime, so
+       later handles expired before their turn. Lanes pull the
+       next index as they finish; in-flight materialize bytes are
+       capped (128MB) so 8 lanes cannot pile up RAM copies.
+       Refused files are excluded entirely — no catalog entry, no
+       pile/preparing count, no dead-handle fallback — only the
+       refused count + re-add prompt. */
     const showPreparing = (done, mb) => {
       const label = "Preparing " + all.length + " photos — saving " +
         done + " of " + all.length + " on this device" +
@@ -516,67 +558,110 @@
     if (!apiQ) return null;
     const batchId = Date.now().toString(36) + "-" +
       Math.random().toString(36).slice(2, 8);
-    const entries = [];
-    let refused = 0, bytes = 0;
+    const entries = all.map((file, i) => ({ index: i, tempKey: "",
+      name: file.name || "", size: file.size || 0,
+      type: file.type || "", lastModified: file.lastModified || 0,
+      file: null, refused: false, cancelled: false }));
+    let refused = 0, cancelled = 0, bytes = 0, reserved = 0;
+    let done = 0, nextIndex = 0, inFlight = 0, maxConcurrent = 0;
+    let inFlightBytes = 0; const byteWaiters = [];
+    const acquireBytes = async size => {
+      if (size > 32 * 1024 * 1024) return; /* IDB-put direct, no RAM */
+      while (inFlightBytes > 0 &&
+          inFlightBytes + size > 128 * 1024 * 1024)
+        await new Promise(r => byteWaiters.push(r));
+      inFlightBytes += size;
+    };
+    const releaseBytes = size => {
+      if (size > 32 * 1024 * 1024) return;
+      inFlightBytes -= size;
+      byteWaiters.splice(0).forEach(r => r());
+    };
     const t0 = Date.now();
-    for (let i = 0; i < all.length; i++) {
-      const file = all[i];
-      if (typeof state !== "undefined" && state.addCancel) break;
-      showPreparing(i, bytes);
-      if (i % 8 === 7 && typeof nextFrame === "function") {
-        try { await nextFrame(); } catch (e) {} /* let counts paint */
+    const lane = async () => {
+      for (;;) {
+        const i = nextIndex++;
+        if (i >= all.length) return;
+        const file = all[i], entry = entries[i];
+        if (typeof state !== "undefined" && state.addCancel) {
+          entry.cancelled = true; cancelled++;
+          showPreparing(++done, bytes); continue;
+        }
+        /* Reserve queue-cap bytes synchronously: parallel lanes
+           must not each pass the cap check against the same total. */
+        if (reserved + entry.size > 1536 * 1024 * 1024) {
+          entry.refused = true; refused++;
+          beacon("add-persist-fail", String(entry.name).slice(0, 40) +
+            " queue cap", true);
+          showPreparing(++done, bytes); continue;
+        }
+        reserved += entry.size;
+        inFlight++; maxConcurrent = Math.max(maxConcurrent, inFlight);
+        try {
+          await acquireBytes(entry.size);
+          try {
+            /* <=32MB: materialize then persist. Larger: IDB put of
+               the picker File itself copies bytes immediately,
+               while the backing file is certainly alive. */
+            let blob = file.size <= 32 * 1024 * 1024
+              ? await materializeFile(file) : file;
+            const tempKey = "pending:" + batchId + ":" + i;
+            await apiQ.put({ hash: tempKey, pendingAdd: true, blob,
+              name: entry.name, type: entry.type, size: entry.size,
+              lastModified: entry.lastModified, queuedAt: Date.now() });
+            blob = null; /* release: IDB is the copy now */
+            entry.tempKey = tempKey; bytes += entry.size;
+          } finally { releaseBytes(entry.size); }
+        } catch (e) {
+          reserved -= entry.size;
+          entry.refused = true; refused++;
+          beacon("add-persist-fail", String(entry.name).slice(0, 40) +
+            " " + friendly(e), true);
+        } finally { inFlight--; }
+        showPreparing(++done, bytes);
+        if (done % 8 === 0 && typeof nextFrame === "function") {
+          try { await nextFrame(); } catch (e) {} /* counts paint */
+        }
       }
-      const entry = { tempKey: "", name: file.name || "",
-        size: file.size || 0, type: file.type || "",
-        lastModified: file.lastModified || 0, file: null };
-      if (bytes + entry.size > 1536 * 1024 * 1024) {
-        refused++; entry.file = file;
-        beacon("add-persist-fail", String(entry.name).slice(0, 40) +
-          " queue cap", true);
-        entries.push(entry); continue;
-      }
-      try {
-        /* <=32MB: materialize then persist. Larger: IDB put of the
-           picker File itself copies bytes immediately, while the
-           backing file is certainly alive, without a RAM copy. */
-        let blob = file.size <= 32 * 1024 * 1024
-          ? await materializeFile(file) : file;
-        const tempKey = "pending:" + batchId + ":" + i;
-        await apiQ.put({ hash: tempKey, pendingAdd: true, blob,
-          name: entry.name, type: entry.type, size: entry.size,
-          lastModified: entry.lastModified, queuedAt: Date.now() });
-        blob = null; /* release: IDB is the copy now */
-        entry.tempKey = tempKey; bytes += entry.size;
-      } catch (e) {
-        refused++; entry.file = file; /* wave fallback, visibly stranded */
-        beacon("add-persist-fail", String(entry.name).slice(0, 40) +
-          " " + friendly(e), true);
-      }
-      entries.push(entry);
-    }
-    showPreparing(entries.length, bytes);
-    beacon("add-persist-first", "n=" + (entries.length - refused) +
-      " refused=" + refused + " total=" + all.length +
+    };
+    const lanes = Math.min(8, all.length);
+    await Promise.all(Array.from({ length: lanes }, () => lane()));
+    showPreparing(done, bytes);
+    beacon("add-persist-first", "n=" + (all.length - refused - cancelled) +
+      " refused=" + refused + " cancelled=" + cancelled +
+      " total=" + all.length + " lanes=" + lanes +
+      " maxConcurrent=" + maxConcurrent +
       " mb=" + Math.round(bytes / 1048576) +
       " ms=" + (Date.now() - t0), true);
+    beaconCountInvariant("persist", { selected: all.length,
+      persisted: all.length - refused - cancelled,
+      refused, cancelled });
     return entries;
   }
   async function loadPersistedWave(entries) {
     const apiQ = uploadQueueApi();
     const files = [];
     for (const entry of entries || []) {
-      if (entry.tempKey && apiQ && apiQ.get) {
-        const rec = await apiQ.get(entry.tempKey);
-        if (rec && rec.blob) {
-          const file = rec.blob instanceof File ? rec.blob
-            : new File([rec.blob], entry.name || rec.name || "file",
-                { type: entry.type || rec.type || rec.blob.type || "",
-                  lastModified: entry.lastModified || rec.lastModified || Date.now() });
-          materializedFiles.add(file); /* IDB-backed: cannot die */
-          files.push(file); continue;
-        }
+      /* Refused/cancelled never enter catalog or piles. */
+      if (entry.refused || entry.cancelled || !entry.tempKey) continue;
+      const rec = apiQ && apiQ.get ? await apiQ.get(entry.tempKey) : null;
+      if (!rec || !rec.blob) {
+        beacon("invariant-alert", "add-persist-missing idx=" +
+          entry.index, true);
+        continue;
       }
-      if (entry.file) files.push(entry.file);
+      const file = rec.blob instanceof File ? rec.blob
+        : new File([rec.blob], entry.name || rec.name || "file",
+            { type: entry.type || rec.type || rec.blob.type || "",
+              lastModified: entry.lastModified || rec.lastModified || Date.now() });
+      materializedFiles.add(file); /* IDB-backed: cannot die */
+      /* Deterministic temp->item link: the item keeps this exact
+         file object, so finalize matches by entry index, never by
+         ambiguous name+size (duplicate names/sizes orphaned or
+         deleted the wrong temp record). */
+      try { Object.defineProperty(file, "__arkpileEntryIndex",
+        { value: entry.index, configurable: true }); } catch (e) {}
+      files.push(file);
     }
     return files;
   }
@@ -585,20 +670,38 @@
     const queued = await enqueueUploadItems(
       (items || []).filter(x => x.file), "add-wave");
     /* Temp record -> hash record conversion done by enqueue; delete
-       temps matched to an item. Unmatched temps (hash failed) stay
-       for boot recovery hashing, never silently dropped. */
-    const pool = (entries || []).slice();
-    let orphans = 0;
+       temps matched to an item. Matching is deterministic: exact
+       entry index first, then one-to-one name+size+lastModified
+       consumption in entry order. Unmatched temps (hash failed)
+       stay for boot recovery hashing, never silently dropped,
+       and the orphan count is exact. */
+    const unmatched = (items || []).slice();
+    const matchedIdx = new Set();
+    for (const item of items || []) {
+      const idx = item.file && item.file.__arkpileEntryIndex;
+      if (typeof idx === "number" &&
+          (entries || []).some(e => e.index === idx)) {
+        matchedIdx.add(idx);
+        unmatched.splice(unmatched.indexOf(item), 1);
+      }
+    }
+    let orphans = 0; const orphanIdx = [];
     for (const entry of entries || []) {
       if (!entry.tempKey) continue;
-      const idx = pool.indexOf(entry);
-      const matched = (items || []).some(x =>
-        x.name === entry.name && (x.size || 0) === entry.size);
-      if (matched) { if (apiQ) { try { await apiQ.delete(entry.tempKey); } catch (e) {} } }
-      else orphans++;
-      if (idx >= 0) pool.splice(idx, 1);
+      let matched = matchedIdx.has(entry.index);
+      if (!matched) {
+        const at = unmatched.findIndex(x => x.name === entry.name &&
+          (x.size || 0) === entry.size &&
+          (!entry.lastModified || !x.file ||
+            (x.file.lastModified || 0) === entry.lastModified));
+        if (at >= 0) { matched = true; unmatched.splice(at, 1); }
+      }
+      if (matched) {
+        if (apiQ) { try { await apiQ.delete(entry.tempKey); } catch (e) {} }
+      } else { orphans++; orphanIdx.push(entry.index); }
     }
-    if (orphans) beacon("add-persist-orphan", "n=" + orphans, true);
+    if (orphans) beacon("add-persist-orphan",
+      "n=" + orphans + " idx=" + orphanIdx.join(","), true);
     return queued;
   }
   // __arkpilePersistFirstEnd
@@ -860,10 +963,10 @@
   /* Batch hero state: green tick only when shared. Uploading while
      any batch hash is queued/unconfirmed; stranded when a hash is
      neither known-remote nor queued (refused/unreadable). */
-  let lastBatchHashes = [];
+  let lastBatchHashes = [], lastBatchRefused = 0;
   function updateBatchUploadState() {
-    if (!lastBatchHashes.length) return null;
-    let shared = 0, queued = 0, stranded = 0;
+    if (!lastBatchHashes.length && !lastBatchRefused) return null;
+    let shared = 0, queued = 0, stranded = lastBatchRefused;
     for (const hash of lastBatchHashes) {
       if (uploadQueueRecords.has(hash)) queued++;
       else if (knownRemote.has(hash)) shared++;
@@ -874,7 +977,8 @@
     const prevShared = window.__arkpileBatchUploadState &&
       window.__arkpileBatchUploadState.shared;
     window.__arkpileBatchUploadState = { state, shared, queued,
-      stranded, total: lastBatchHashes.length };
+      stranded, refused: lastBatchRefused,
+      total: lastBatchHashes.length + lastBatchRefused };
     if (prevShared !== shared) {
       try { if (typeof renderPiles === "function") renderPiles(); } catch (e) {}
       try { if (typeof updateSteps === "function") updateSteps(); } catch (e) {}
@@ -892,6 +996,7 @@
      or face processing has run. */
   window.__arkpilePileGate = item => {
     if (!item || !item.hash) return false;
+    if (queueRefusedAt.has(item.hash)) return false; /* refused: never piles */
     if (item.status === "archived") return true; /* promoted: done */
     if (!me || !syncSettled) return false;
     if (!knownRemote.has(item.hash)) return false;
@@ -2294,7 +2399,7 @@
     for (const p of pendingPush.values()) clearTimeout(p.timer);
     pendingPush.clear();
     pendingCreates.clear(); savePending();
-    lastBatchHashes = [];
+    lastBatchHashes = []; lastBatchRefused = 0;
     window.__arkpileBatchUploadState = null;
     deferredPreviews.clear();
     previewDone.clear(); savePreviewDone();
@@ -3056,14 +3161,52 @@
            blobs; per wave finalize temp->hash queue + release. */
         const all = Array.from(fileList || []);
         const persisted = await persistPickerFilesFirst(all);
-        const entries = persisted || all.map(file => ({ tempKey: "",
-          name: file.name || "", size: file.size || 0,
+        const entries = persisted || all.map((file, i) => ({ index: i,
+          tempKey: "", name: file.name || "", size: file.size || 0,
           type: file.type || "", lastModified: file.lastModified || 0,
-          file }));
-        const waves = window.__arkpilePlanAddWaves(entries, 8, 64 * 1024 * 1024);
-        let prior = { added: 0, failed: 0, alreadyKnown: 0,
-          skipped: 0, failedNames: [] };
-        let offset = 0, result = null;
+          file, refused: false, cancelled: false }));
+        /* Refused/cancelled are excluded from catalog + piles:
+           only persisted originals go through hash/preview waves.
+           Refused still count in the summary + batch stranded
+           total, so selected = persisted + refused + cancelled
+           and shared + queued + stranded = unique + refused. */
+        const refusedEntries = entries.filter(e => e.refused);
+        const cancelledEntries = entries.filter(e => e.cancelled);
+        const liveEntries = entries.filter(e => !e.refused && !e.cancelled);
+        lastBatchRefused = refusedEntries.length;
+        if (persisted && !liveEntries.length) {
+          lastBatchHashes = [];
+          const batchState = updateBatchUploadState();
+          beaconCountInvariant("waves", { selected: all.length,
+            persisted: 0, refused: refusedEntries.length,
+            cancelled: cancelledEntries.length, unique: 0,
+            shared: batchState.shared, queued: batchState.queued,
+            stranded: batchState.stranded,
+            batchTotal: batchState.total });
+          try {
+            state.lastAddSummary = { added: 0, already: 0,
+              skipped: refusedEntries.length + cancelledEntries.length,
+              skippedNames: refusedEntries.map(e => e.name),
+              total: all.length };
+            if (typeof renderBatchSummary === "function") renderBatchSummary();
+            if (typeof updateSteps === "function") updateSteps();
+          } catch (e) {}
+          if (refusedEntries.length) failTask("localonly",
+            refusedEntries.length + " item" +
+              (refusedEntries.length === 1 ? "" : "s") +
+              " couldn't be saved on this phone — re-add to share",
+            openAdd, "Re-add", "persist-refused:" + refusedEntries.length);
+          return { added: 0, failed: refusedEntries.length,
+            alreadyKnown: 0, skipped: cancelledEntries.length,
+            failedNames: refusedEntries.map(e => e.name), items: [],
+            total: all.length };
+        }
+        const waves = window.__arkpilePlanAddWaves(liveEntries, 8, 64 * 1024 * 1024);
+        let prior = { added: 0, failed: refusedEntries.length,
+          alreadyKnown: 0, skipped: cancelledEntries.length,
+          failedNames: refusedEntries.map(e => e.name) };
+        let offset = refusedEntries.length + cancelledEntries.length;
+        let result = null;
         const batchHashes = [];
         for (let wi = 0; wi < waves.length; wi++) {
           const waveEntries = waves[wi];
@@ -3104,7 +3247,19 @@
           if (cancelled) break;
         }
         lastBatchHashes = batchHashes;
-        updateBatchUploadState();
+        const batchState = updateBatchUploadState();
+        if (batchState) beaconCountInvariant("waves", {
+          selected: all.length, persisted: liveEntries.length,
+          refused: refusedEntries.length,
+          cancelled: cancelledEntries.length,
+          unique: batchHashes.length, shared: batchState.shared,
+          queued: batchState.queued, stranded: batchState.stranded,
+          batchTotal: batchState.total });
+        if (refusedEntries.length) failTask("localonly",
+          refusedEntries.length + " item" +
+            (refusedEntries.length === 1 ? "" : "s") +
+            " couldn't be saved on this phone — re-add to share",
+          openAdd, "Re-add", "persist-refused:" + refusedEntries.length);
         setTask("upload", "Preparing upload…");
         uploadNewItems().catch(e => reportError("upload", e));
         return result;

@@ -48,7 +48,13 @@
       batch, queue/stranded and stored previews/videos clear even
       when the in-memory LRU is empty (Andrew 30 Dec screenshot:
       0 shared, 49 on phone, 51 previews, 7 video copies, all
-      Clear buttons greyed out). */
+      Clear buttons greyed out).
+   G15 Picker expiry vs parallel persist: handles expire 400ms
+      after selection; 8 persist lanes save all 100 before expiry
+      (sequential upload3 lost most), refused files excluded from
+      catalog/piles, orphan temp matching deterministic by entry
+      index, count invariant selected=persisted+refused+cancelled
+      and shared+queued+stranded=unique+refused. */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -550,7 +556,7 @@ await test("G10 Add waves: 100 dying handles, persist+release per wave", async (
   /* Code-path: wrapper must wave, wait previews, queue-persist and
      release per wave; app core must support wave mode. */
   for (const m of [/persistPickerFilesFirst\(all\)/,
-      /__arkpilePlanAddWaves\(entries, 8, 64 \* 1024 \* 1024\)/,
+      /__arkpilePlanAddWaves\(liveEntries, 8, 64 \* 1024 \* 1024\)/,
       /loadPersistedWave\(waveEntries\)/, /__arkpileWaitPreviewsFor\(/,
       /finalizePersistedWave\(items, waveEntries\)/,
       /releaseWaveItems\(items\)/, /beacon\("add-wave"/])
@@ -725,13 +731,17 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
     "persisted=" + out.persisted + " refused=" + out.refused);
   assert(out.readsMin === 1 && out.readsMax === 1,
     "picker reads min=" + out.readsMin + " max=" + out.readsMax);
-  assert(out.maxAlive <= 1, "materialized alive max=" + out.maxAlive + ", want <=1");
+  assert(out.maxAlive <= 8, "materialized alive max=" + out.maxAlive + ", want <=8 lanes");
   assert(out.temps === 100 && out.tempsAfter === 92,
     "temps=" + out.temps + " afterFinalize=" + out.tempsAfter);
   assert(out.waveFiles === 8 && out.queued === 8,
     "waveFiles=" + out.waveFiles + " queued=" + out.queued);
   assert(out.order[0] === "persist-all" && out.order[1] === "hash-preview",
     "order " + JSON.stringify(out.order));
+  assert(out.beacons.some(b => b.startsWith("add-persist-first n=100") &&
+      b.includes("lanes=8")), "persist lanes beacon " + JSON.stringify(out.beacons));
+  assert(out.beacons.some(b => b.startsWith("add-count-invariant") &&
+      b.includes("ok=1")), "count invariant beacon " + JSON.stringify(out.beacons));
   assert(out.beacons.some(b => b.startsWith("add-persist-first n=100")),
     "beacons " + JSON.stringify(out.beacons));
   return "100 persisted first, reads=1, maxAlive=" + out.maxAlive +
@@ -911,6 +921,122 @@ await test("G14 Clear device: 0 shared, stranded + stored media clearable", asyn
   assert(out.clearDisabledAfter && out.previewsDisabledAfter &&
     out.videosDisabledAfter, "buttons should disable once empty");
   return "enabled at 0 shared/49 phone, catalog+batch+queue+51 previews+7 videos cleared";
+});
+
+await test("G15 Picker expiry: 8 persist lanes, refused excluded, deterministic orphans, count invariant", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/Math\.min\(8, all\.length\)/, /lanes=" \+ lanes/,
+      /entry\.refused = true/, /liveEntries = entries\.filter/,
+      /__arkpilePlanAddWaves\(liveEntries/,
+      /__arkpileEntryIndex/, /__arkpileCountInvariant/,
+      /add-count-invariant/, /queueRefusedAt\.has\(item\.hash\)/])
+    assert(m.test(shared), "shared picker-expiry path missing: " + m);
+  assert(!/entry\.file = file; \/\* wave fallback/.test(shared),
+    "refused files must not fall back into catalog/piles");
+  const block = shared.match(
+    /\/\/ __arkpilePersistFirstStart([\s\S]*?)\/\/ __arkpilePersistFirstEnd/)[1];
+  const mat = shared.match(
+    /async function materializeFile\(file\) \{[\s\S]*?\n  \}/)[0];
+  const out = await evaluate(`(async () => {
+    const beacons = [];
+    const beacon = (stage, detail) => beacons.push(stage + " " + (detail || ""));
+    const setTask = () => {};
+    const friendly = e => String(e && e.message || e);
+    const materializedFiles = new WeakSet();
+    ${mat}
+    const enqueueUploadItems = async items =>
+      ({queued: items.length, refused: 0});
+    const uploadQueueApi = () => window.__arkpileUploadQueue;
+    ${block}
+    /* Picker handles expire 400ms after selection; each read takes
+       20ms. Sequential persist needs ~2s (most expire, upload3);
+       8 lanes finish in ~13 rounds (~260ms). */
+    const t0 = Date.now();
+    let concurrent = 0, maxConcurrent = 0;
+    const reads = new Array(100).fill(0);
+    const files = Array.from({length: 100}, (_, i) => {
+      const bytes = new Uint8Array([i, i >> 8, 4, 5, 6]);
+      const f = new File([bytes], "golden-expiry-" + i + ".png",
+        {type: "image/png"});
+      Object.defineProperty(f, "arrayBuffer", {value: async () => {
+        reads[i]++;
+        if (Date.now() - t0 > 400)
+          throw new DOMException("picker handle expired", "NotReadableError");
+        concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent);
+        await new Promise(r => setTimeout(r, 20));
+        concurrent--;
+        return bytes.buffer.slice(0);
+      }});
+      return f;
+    });
+    const entries = await persistPickerFilesFirst(files);
+    const elapsed = Date.now() - t0;
+    const persisted = entries.filter(e => e.tempKey).length;
+    const refused = entries.filter(e => e.refused).length;
+    const orderOk = entries.every((e, i) => e.index === i);
+    const inv = window.__arkpileCountInvariant({selected: 100,
+      persisted, refused, cancelled: 0, unique: persisted,
+      shared: 7, queued: persisted - 7, stranded: refused,
+      batchTotal: persisted + refused});
+    const invBad = window.__arkpileCountInvariant({selected: 100,
+      persisted: 81, refused: 0, cancelled: 0});
+    for (const e of entries)
+      if (e.tempKey) await window.__arkpileUploadQueue.delete(e.tempKey);
+    /* Refused excluded: 3 dead handles never load into a wave. */
+    const dead = Array.from({length: 3}, (_, i) => {
+      const f = new File([new Uint8Array([9, i])], "dead-" + i + ".png",
+        {type: "image/png"});
+      Object.defineProperty(f, "arrayBuffer", {value: async () => {
+        throw new DOMException("expired", "NotReadableError"); }});
+      return f;
+    });
+    const deadEntries = await persistPickerFilesFirst(dead);
+    const deadWave = await loadPersistedWave(deadEntries);
+    /* Deterministic orphans: duplicate name+size+lastModified,
+       only entry 1 becomes an item -> entry 0 temp stays orphan,
+       entry 1 temp deleted. Name+size matching deleted both. */
+    const dupBytes = new Uint8Array([7, 7, 7]);
+    const dupFiles = [0, 1].map(() => new File([dupBytes], "dup.png",
+      {type: "image/png", lastModified: 12345}));
+    const dupEntries = await persistPickerFilesFirst(dupFiles);
+    const dupWave = await loadPersistedWave(dupEntries);
+    const dupItems = [{hash: "duphash", name: "dup.png", size: 3,
+      file: dupWave[1]}];
+    await finalizePersistedWave(dupItems, dupEntries);
+    const tempsLeft = [];
+    for (const e of dupEntries) {
+      const rec = await window.__arkpileUploadQueue.get(e.tempKey);
+      tempsLeft.push(!!rec);
+      if (rec) await window.__arkpileUploadQueue.delete(e.tempKey);
+    }
+    return {persisted, refused, elapsed, maxConcurrent, orderOk,
+      readsMax: Math.max(...reads), invOk: inv.ok, invBadOk: invBad.ok,
+      deadRefused: deadEntries.filter(e => e.refused).length,
+      deadFileNull: deadEntries.every(e => e.file === null),
+      deadWave: deadWave.length, tempsLeft,
+      waveEntryIdx: dupWave.map(f => f.__arkpileEntryIndex), beacons};
+  })()`);
+  assert(out.persisted === 100 && out.refused === 0,
+    "persisted=" + out.persisted + " refused=" + out.refused +
+    " elapsed=" + out.elapsed + "ms (picker expiry 400ms)");
+  assert(out.maxConcurrent > 1 && out.maxConcurrent <= 8,
+    "maxConcurrent=" + out.maxConcurrent + ", want 2..8 lanes");
+  assert(out.orderOk && out.readsMax === 1,
+    "entry order/read-once broken: " + JSON.stringify(out));
+  assert(out.invOk && !out.invBadOk,
+    "count invariant ok=" + out.invOk + " badOk=" + out.invBadOk);
+  assert(out.deadRefused === 3 && out.deadFileNull && out.deadWave === 0,
+    "refused not excluded: " + JSON.stringify(out));
+  assert(JSON.stringify(out.tempsLeft) === JSON.stringify([true, false]),
+    "orphan temps left=" + JSON.stringify(out.tempsLeft) +
+    ", want [orphan kept, matched deleted]");
+  assert(JSON.stringify(out.waveEntryIdx) === JSON.stringify([0, 1]),
+    "wave entry indexes " + JSON.stringify(out.waveEntryIdx));
+  assert(out.beacons.some(b => b.startsWith("add-persist-orphan n=1 idx=0")),
+    "orphan beacon " + JSON.stringify(out.beacons));
+  return "100/100 persisted before 400ms expiry, maxConcurrent=" +
+    out.maxConcurrent + ", elapsed=" + out.elapsed +
+    "ms, refused excluded, orphan deterministic, invariant holds";
 });
 
 const failed = results.filter(r => !r.ok);
