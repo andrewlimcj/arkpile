@@ -2923,6 +2923,125 @@ async function main() {
     return JSON.stringify(out).slice(0,260);
   });
 
+
+  await test("show original popup: Tag/Viewer full-res, pinch/pan, video, close/back (seeded)", async () => {
+    await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+      try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+    await chrome.evaluate(`(() => {
+      setPeople(["Kid","Tot"]); state.learnFromTags=false;
+      window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+      const h="c1".padStart(64,"0");
+      const svg=(w,hh,c)=>"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+hh+'"><rect width="'+w+'" height="'+hh+'" fill="'+c+'"/><circle cx="'+(w/2)+'" cy="'+(hh/2)+'" r="'+(w/5)+'" fill="#f4d35e"/></svg>');
+      window.__arkpileSharedPreviews.set(h,svg(400,500,"#7fb3d5"));
+      window.__arkpileOriginalUrl=async()=>{ await new Promise(r=>setTimeout(r,450)); return svg(1600,2000,"#2a9d8f"); };
+      const row={hash:h,name:"original.jpg",size:4200000,type:"image/jpeg",isVideo:false,
+        date:"2026-12-24T00:00:00Z",people:["Kid"],autoPeople:[],faceBoxes:[],fav:false,del:false,
+        keeper:0,notes:"",status:"archived",faceChecked:true,autoReviewed:true};
+      state.catalog.set(h,row);
+      state.items=[{id:"c1",hash:h,name:row.name,size:row.size,type:row.type,isVideo:false,isHeic:false,
+        date:new Date(row.date),people:["Kid"],autoPeople:[],faceBoxes:[],faceResults:[],burstId:"",
+        fav:false,del:false,keeper:0,notes:"",url:"",faceChecked:true,autoReviewed:true,_selection:["Kid"]}];
+      state.queueIds=["c1"];state.idx=0;state.queueLabel="Faces";state.selectedFaceIdx=-1;
+      renderWhoGrid();gotoStep("tag");
+    })()`);
+    await new Promise(r=>setTimeout(r,700));
+    const tagBtn = await chrome.evaluate(`(() => { const b=document.querySelector('#tag-show-original');
+      const r=b?b.getBoundingClientRect():null,pr=document.querySelector('#preview').getBoundingClientRect();
+      return {exists:!!b,text:b?b.textContent.trim():"",h:r?r.height:0,
+        inPreview:!!b&&b.parentElement===document.querySelector('#preview'),
+        leftGap:r?Math.round(r.left-pr.left):-1,bottomGap:r?Math.round(pr.bottom-r.bottom):-1}; })()`);
+    assert(tagBtn.exists&&tagBtn.text==="Show original"&&tagBtn.h>=44&&tagBtn.inPreview,
+      "Tag Show original button "+JSON.stringify(tagBtn));
+    await chrome.evaluate(`document.querySelector('#tag-show-original').click()`);
+    await new Promise(r=>setTimeout(r,120));
+    const loading = await chrome.evaluate(`({open:!document.querySelector('#original-popup').classList.contains('hidden'),
+      loading:!!document.querySelector('#original-loading'),meta:document.querySelector('#original-meta').textContent})`);
+    assert(loading.open&&loading.loading&&/Loading original/.test(loading.meta),
+      "popup loading state "+JSON.stringify(loading));
+    await shot("original-popup-loading.png");
+    assert(await chrome.waitFor("document.querySelector('#original-media')?.naturalWidth===1600",10000),
+      "full-res original did not load");
+    const loaded = await chrome.evaluate(`(() => { const img=document.querySelector('#original-media');
+      const back=document.querySelector('#original-back'),close=document.querySelector('#original-close');
+      return {w:img.naturalWidth,h:img.naturalHeight,meta:document.querySelector('#original-meta').textContent,
+        backH:back.getBoundingClientRect().height,closeW:close.getBoundingClientRect().width,
+        closeH:close.getBoundingClientRect().height,zoom:document.querySelector('#original-stage').dataset.zoom}; })()`);
+    assert(loaded.w===1600&&loaded.h===2000&&/1600×2000/.test(loaded.meta)&&
+      loaded.backH>=44&&loaded.closeW>=44&&loaded.closeH>=44,
+      "loaded original/meta/controls "+JSON.stringify(loaded));
+    await shot("original-popup-photo.png");
+    const pinch = await chrome.evaluate(`(() => {
+      const stage=document.querySelector('#original-stage'),r=stage.getBoundingClientRect();
+      const cx=r.left+r.width/2,cy=r.top+r.height/2;
+      const ev=(type,id,x,y)=>stage.dispatchEvent(new PointerEvent(type,
+        {pointerId:id,clientX:x,clientY:y,bubbles:true,cancelable:true,pointerType:"touch",isPrimary:id===1}));
+      ev("pointerdown",1,cx-40,cy);ev("pointerdown",2,cx+40,cy);
+      ev("pointermove",1,cx-90,cy);ev("pointermove",2,cx+90,cy);
+      const zoomAfterPinch=Number(stage.dataset.zoom);
+      ev("pointerup",1,cx-90,cy);ev("pointerup",2,cx+90,cy);
+      ev("pointerdown",3,cx,cy);ev("pointermove",3,cx+45,cy+25);ev("pointerup",3,cx+45,cy+25);
+      return {zoomAfterPinch,transform:document.querySelector('#original-media-inner').style.transform,
+        resetVisible:!document.querySelector('#original-reset').classList.contains('hidden')};
+    })()`);
+    assert(pinch.zoomAfterPinch>1.8&&/translate\(/.test(pinch.transform)&&pinch.resetVisible,
+      "pinch zoom + pan "+JSON.stringify(pinch));
+    await shot("original-popup-zoomed.png");
+    await chrome.evaluate(`document.querySelector('#original-reset').click()`);
+    const reset = await chrome.evaluate(`document.querySelector('#original-stage').dataset.zoom`);
+    assert(reset==="1","reset zoom "+reset);
+    await chrome.evaluate(`document.querySelector('#original-close').click()`);
+    const closed = await chrome.evaluate(`document.querySelector('#original-popup').classList.contains('hidden')`);
+    assert(closed,"close X did not close popup");
+    /* Viewer path + Escape closes popup only, viewer stays. */
+    await chrome.evaluate(`openViewer([state.items[0].hash],state.items[0].hash)`);
+    await new Promise(r=>setTimeout(r,600));
+    const viewerBtn = await chrome.evaluate(`!!document.querySelector('#viewer-media #viewer-show-original')`);
+    assert(viewerBtn,"Viewer Show original button missing");
+    await chrome.evaluate(`document.querySelector('#viewer-show-original').click()`);
+    assert(await chrome.waitFor("document.querySelector('#original-media')?.naturalWidth===1600",10000),
+      "Viewer original did not load");
+    await chrome.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`);
+    const esc = await chrome.evaluate(`({popup:document.querySelector('#original-popup').classList.contains('hidden'),
+      viewer:!document.querySelector('#viewer').classList.contains('hidden')})`);
+    assert(esc.popup&&esc.viewer,"Escape closes popup only "+JSON.stringify(esc));
+    await chrome.evaluate(`closeViewer()`);
+    /* Video original: recorded WebM clip through the same popup. */
+    await chrome.evaluate(`(async () => {
+      const canvas=document.createElement("canvas");canvas.width=320;canvas.height=240;
+      const ctx=canvas.getContext("2d");ctx.fillStyle="#2a9d8f";ctx.fillRect(0,0,320,240);
+      const stream=canvas.captureStream(10);
+      const rec=new MediaRecorder(stream,{mimeType:"video/webm"});
+      const chunks=[];rec.ondataavailable=e=>chunks.push(e.data);
+      const done=new Promise(r=>rec.onstop=r);rec.start();
+      await new Promise(r=>setTimeout(r,350));rec.stop();await done;
+      const url=URL.createObjectURL(new Blob(chunks,{type:"video/webm"}));
+      const h="c2".padStart(64,"0");
+      state.items=[{id:"c2",hash:h,name:"clip.webm",size:123456,type:"video/webm",isVideo:true,isHeic:false,
+        date:new Date("2026-12-24T00:00:00Z"),people:["Kid"],autoPeople:[],faceBoxes:[],faceResults:[],
+        videoFrames:[],burstId:"",fav:false,del:false,keeper:0,notes:"",url,duration:1,
+        faceChecked:true,autoReviewed:true,_selection:["Kid"]}];
+      state.queueIds=["c2"];state.idx=0;state.queueLabel="Faces";renderWhoGrid();gotoStep("tag");
+    })()`);
+    await new Promise(r=>setTimeout(r,900));
+    await chrome.evaluate(`document.querySelector('#tag-show-original').click()`);
+    assert(await chrome.waitFor("!!document.querySelector('#original-media')&&document.querySelector('#original-media').tagName==='VIDEO'&&document.querySelector('#original-media').videoWidth===320",10000),
+      "video original did not load in popup");
+    const vid = await chrome.evaluate(`({meta:document.querySelector('#original-meta').textContent,
+      controls:document.querySelector('#original-media').controls})`);
+    assert(/Original video · 320×240/.test(vid.meta)&&vid.controls,"video meta/controls "+JSON.stringify(vid));
+    await shot("original-popup-video.png");
+    await chrome.evaluate(`document.querySelector('#original-back').click()`);
+    const backClosed = await chrome.evaluate(`document.querySelector('#original-popup').classList.contains('hidden')`);
+    assert(backClosed,"Back did not close popup");
+    const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+    assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+    return "Tag/Viewer full-res popup, loading, pinch/pan/reset, video, Back/Close/Escape";
+  });
+
   await test("multipart 30MB video (create/parts/complete + CORS POST)", async () => {
     const size = 30 * 1024 * 1024, partSize = 5 * 1024 * 1024;
     const buf = Buffer.alloc(size, 7);
