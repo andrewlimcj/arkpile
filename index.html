@@ -3044,29 +3044,32 @@ html.boxes-hidden .face-box-remove.flip-x.flip-y{transform:translate(-130%,30%) 
 @media (prefers-reduced-motion:reduce){.original-spinner{animation-duration:1.6s}}
 @media (prefers-reduced-motion:reduce){.brand.ark-settles.playing .ark-mark,.brand.ark-settles.playing .ark-wave,.brand.ark-settles.playing .ark-bar1,.brand.ark-settles.playing .ark-bar2,.brand.ark-settles.playing .brand-ark,.brand.ark-settles.playing .brand-pile,.brand.ark-settles.playing .brand-tag{animation:none!important}}
 
-/* Slim sticky header + bottom clearance audit (v1.46.22):
-   small mark, tagline collapses on scroll, shared pill sits in the
-   header row; body 170px + wrap 128px stacked padding made ~298px
-   of empty bottom on every tab. Nav is ~70px + 12px offset + safe
-   area, so one 96px+safe clearance is enough. */
-:root{--nav-clearance:calc(96px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+/* Slim sticky header + bottom clearance audit (v1.46.22, tightened
+   v1.46.23): header is slim ALWAYS on every tab — 26px mark, no
+   tagline under the wordmark (full lockup is splash-only), shared
+   pill in the header row. Bottom: nav is ~67px + 12px offset, so
+   84px+safe clearance is enough, and .wrap must not force
+   min-height:100dvh — short tabs (Sort Add, empty Library/
+   Memories/Search) were scrollable into a screen of blank. */
+:root{--nav-clearance:calc(84px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
 body{padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
-.wrap{padding-bottom:var(--nav-clearance);box-sizing:border-box}
+.wrap{padding-bottom:var(--nav-clearance);box-sizing:border-box;min-height:0}
+.topbar .brand.ark-settles .brand-tag{display:none!important}
 .toast{bottom:calc(var(--nav-clearance) + 8px)}
 .select-bar{bottom:calc(90px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
 .topbar,#view-library .topbar,#view-memories .topbar,#view-search .topbar,#view-sort .topbar{
   position:sticky;top:0;z-index:60;
-  padding:calc(8px + env(safe-area-inset-top,0px)) 16px 8px;
+  padding:calc(6px + env(safe-area-inset-top,0px)) 16px 6px;
   background:color-mix(in srgb,var(--bg) 94%,transparent);
   backdrop-filter:blur(12px);border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent);
   transition:padding .22s ease}
-.mock-strip{padding:0;margin:0;min-height:40px;align-items:center}
+.mock-strip{padding:0;margin:0;min-height:34px;align-items:center}
 html.arkpile-shared-mode .mock-strip{padding-right:min(44vw,196px)}
 .brand.ark-settles{gap:7px}
 .brand.ark-settles .ark-mark,#view-library .brand.ark-settles .ark-mark,
 #view-memories .brand.ark-settles .ark-mark,#view-search .brand.ark-settles .ark-mark{
-  width:30px;height:30px;transition:width .22s ease,height .22s ease}
-.brand.ark-settles .brand-name{font-size:21px;line-height:1.05;transition:font-size .22s ease}
+  width:26px;height:26px;transition:width .22s ease,height .22s ease}
+.brand.ark-settles .brand-name{font-size:20px;line-height:1.05;transition:font-size .22s ease}
 .brand.ark-settles .brand-tag{font-size:11px;margin-top:1px;max-height:16px;overflow:hidden;
   opacity:1;transform:none;transition:max-height .22s ease,opacity .18s ease,transform .22s ease,margin .22s ease}
 body.header-compact .topbar{padding-bottom:6px}

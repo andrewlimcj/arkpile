@@ -1566,9 +1566,12 @@ await test("G24 One surface, slim header, bottom clearance", async () => {
   assert(!/Adding previews " \+/.test(shared),
     "preview denominator must not flip in pill");
   for (const m of [/Slim sticky header \+ bottom clearance/,
-      /--nav-clearance:calc\(96px/, /body\.header-compact \.brand\.ark-settles \.brand-tag/,
+      /--nav-clearance:calc\(84px/, /\.topbar \.brand\.ark-settles \.brand-tag\{display:none!important\}/, /min-height:0\}/,
       /__arkpileHeaderCompact/, /batch-surface phase-/])
     assert(m.test(index), "index surface/header/bottom missing: " + m);
+  assert(index.includes('plural(checks0,"check")+" waiting"'),
+    "resume banner must say checks waiting");
+  assert(!/checks left/.test(index), "checks left copy must be gone");
   assert(!/id="file-list"|id="done-summary"|You can leave — processing carries on/.test(index),
     "duplicate file/summary/leave surfaces must be gone");
   const out = await evaluate(`(() => {
@@ -1606,6 +1609,8 @@ await test("G24 One surface, slim header, bottom clearance", async () => {
     const before={position:getComputedStyle(topbar).position,
       mark:parseFloat(getComputedStyle(mark).width),
       wrapPad:getComputedStyle(document.querySelector(".wrap")).paddingBottom,
+      wrapMinH:getComputedStyle(document.querySelector(".wrap")).minHeight,
+      tagDisplay:getComputedStyle(tag).display,
       bodyPad:getComputedStyle(document.body).paddingBottom,
       navBottom:getComputedStyle(document.querySelector(".bottom-nav")).bottom};
     document.body.classList.add("header-compact");
@@ -1635,11 +1640,12 @@ await test("G24 One surface, slim header, bottom clearance", async () => {
     /Start checking — 23 waiting/.test(out.html)&&
     !/checks to go|All clear|prep-thumb/.test(out.html),
     "complete "+JSON.stringify(out.complete));
-  assert(out.before.position==="sticky"&&out.before.mark===30&&
-    out.before.wrapPad==="96px"&&out.before.bodyPad==="0px"&&
+  assert(out.before.position==="sticky"&&out.before.mark===26&&
+    out.before.tagDisplay==="none"&&out.before.wrapMinH==="0px"&&
+    out.before.wrapPad==="84px"&&out.before.bodyPad==="0px"&&
     out.before.navBottom==="12px"&&out.compactTag==="0px",
     "header/bottom "+JSON.stringify(out.before)+" tag="+out.compactTag);
-  return "6 states, checks waiting, sticky slim header, 96px nav clearance";
+  return "6 states, checks waiting, slim-always header (no tagline), 84px clearance, no forced viewport blank";
 });
 
 

@@ -191,3 +191,11 @@ the surface is visible. Header is slim sticky on every tab: 30px
 mark (26px compact), tagline collapses on scroll, shared pill
 aligned in the header row. Bottom clearance is one 96px+safe-area
 nav allowance (body 170px + wrap 128px stacking removed).
+
+Slim header always + no blank bottom (v1.46.23): tab headers are
+slim at rest, not only on scroll — 26px mark, tagline hidden in
+every topbar (full lockup splash-only), shared pill in the row.
+Bottom clearance 84px+safe and .wrap no longer forces
+min-height:100dvh, so short tabs (Sort Add, empty Library/
+Memories/Search) don't scroll into blank. Resume banner copy is
+"checks waiting", never "checks left" (golden-asserted).
