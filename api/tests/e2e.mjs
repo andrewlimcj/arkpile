@@ -1889,6 +1889,57 @@ async function main() {
       return "one Looks right primary, Later is not Reject, one Reject beside Later, batch scoped, no redundant badge/stat";
     });
 
+    await test("no age label / duplicate pills in Tag, ages stay in Memories (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const out = await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot"]); state.birthdates={Kid:"2023-01-15"}; refreshChildren();
+        state.learnFromTags=false; window.__arkpileSharedPreviews=new Map();
+        state.catalog.clear(); state.memories.clear();
+        const h="b1".padStart(64,"0");
+        window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/></svg>'));
+        const item={id:"b1",hash:h,name:"pool.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+          date:new Date("2026-12-24T00:00:00Z"),people:["Kid"],autoPeople:["Kid"],faceBoxes:[],faceResults:[{label:"Kid",box:{x:.3,y:.2,w:.25,h:.3},score:.95}],
+          burstId:"burst1",burstGroup:"burst1",resumed:true,fav:false,del:false,keeper:0,notes:"",url:"",
+          faceChecked:true,autoReviewed:false,_selection:["Kid"]};
+        const mate={...item,id:"b2",hash:"b2".padStart(64,"0"),name:"pool2.jpg"};
+        state.items=[item,mate]; state.queueIds=["b1"]; state.idx=0; state.queueLabel="Faces";
+        state.selectedFaceIdx=-1; renderWhoGrid(); gotoStep("tag");
+        const tagText=document.querySelector('#panel-tag').innerText;
+        const warn=ageChipsHTML({...item,date:new Date("2022-01-01T00:00:00Z")});
+        const fb=document.querySelector('#btn-toggle-boxes'),prev=document.querySelector('#preview');
+        const fr=fb?fb.getBoundingClientRect():null,pr=prev.getBoundingClientRect();
+        return {tagText,ageChips:document.querySelectorAll('#panel-tag .age-chip').length,
+          fb:{inPreview:!!fb&&fb.parentElement===prev,w:fr?fr.width:0,h:fr?fr.height:0,
+            topGap:fr?Math.round(fr.top-pr.top):-1,rightGap:fr?Math.round(pr.right-fr.right):-1,
+            pressed:fb?fb.getAttribute('aria-pressed'):null,label:fb?fb.getAttribute('aria-label'):null,
+            icon:!!fb&&!!fb.querySelector('svg'),text:fb?fb.textContent.trim():""},
+          pills:[...document.querySelectorAll('#tag-meta .pill')].map(e=>e.textContent.trim()),
+          memoriesAge:ageLabel("Kid",47),warnHas:/Dated before Kid was born/.test(warn)};
+      })()`);
+      assert(!/Kid 3y 11m/.test(out.tagText) && out.ageChips===0, "age label in Tag " + JSON.stringify(out));
+      assert(!out.pills.some(x=>/Library preview|Burst — to review|Auto-tagged/.test(x)),
+        "duplicate pills in Tag " + JSON.stringify(out.pills));
+      assert(out.memoriesAge==="Kid 3y 11m" && out.warnHas, "Memories age / date warning kept " + JSON.stringify(out));
+      assert(out.fb.inPreview&&out.fb.w>=44&&out.fb.h>=44&&out.fb.topGap<=14&&out.fb.rightGap<=14&&
+        out.fb.pressed==="true"&&out.fb.label==="Hide face boxes"&&out.fb.icon&&out.fb.text==="",
+        "face toggle top-right icon aria " + JSON.stringify(out.fb));
+      await chrome.evaluate(`document.querySelector('#btn-toggle-boxes').click()`);
+      await new Promise(r=>setTimeout(r,500));
+      const off = await chrome.evaluate(`({pressed:document.querySelector('#btn-toggle-boxes').getAttribute('aria-pressed'),
+        label:document.querySelector('#btn-toggle-boxes').getAttribute('aria-label'),showBoxes:state.showBoxes,
+        boxes:document.querySelectorAll('#preview .face-box').length})`);
+      assert(off.pressed==="false"&&off.label==="Show face boxes"&&off.showBoxes===false,
+        "face toggle off state " + JSON.stringify(off));
+      await chrome.evaluate(`document.querySelector('#btn-toggle-boxes').click()`);
+      await new Promise(r=>setTimeout(r,500));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "no age chip/pills in Tag; growing-up age + date warning kept";
+    });
+
     await test("back/close/cancel: one component, 44px targets, consistent placement (seeded)", async () => {
       await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
       await chrome.navigate(LOCAL + "/pages");

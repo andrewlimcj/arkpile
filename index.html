@@ -2877,6 +2877,20 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
   .brand.ark-settles .brand-name{font-size:24px}
   .brand.ark-settles .brand-tag{font-size:11px}
 }
+/* Face-boxes toggle: face icon, top-right of the photo/video itself.
+   On = terracotta fill; off = dark + slash. 44px, aria-pressed. */
+.face-boxes-toggle{position:absolute;top:10px;right:10px;z-index:9;width:44px;height:44px;min-height:44px;
+  border-radius:50%;border:1px solid rgba(255,255,255,.4);background:rgba(23,19,16,.82);color:#fff;
+  display:grid;place-items:center;padding:0;cursor:pointer}
+.face-boxes-toggle svg{width:24px;height:24px}
+.face-boxes-toggle[aria-pressed="true"]{background:var(--terra,#a34a28);border-color:rgba(255,255,255,.65)}
+.face-boxes-toggle[aria-pressed="true"] .fb-slash{display:none}
+.face-boxes-toggle[aria-pressed="false"]{color:rgba(255,255,255,.75)}
+.face-boxes-toggle:focus-visible{outline:3px solid #ffd98a;outline-offset:2px}
+.face-boxes-toggle:active{transform:scale(.96)}
+.preview .keyframe-tag{right:62px;top:18px}
+.preview .video-expand-btn,#viewer .video-expand-btn{top:62px}
+.video-wrap:fullscreen .video-expand-btn,#viewer .video-wrap:fullscreen .video-expand-btn{top:max(12px,env(safe-area-inset-top,0px))}
 @media (prefers-reduced-motion:reduce){.brand.ark-settles.playing .ark-mark,.brand.ark-settles.playing .ark-wave,.brand.ark-settles.playing .ark-bar1,.brand.ark-settles.playing .ark-bar2,.brand.ark-settles.playing .brand-ark,.brand.ark-settles.playing .brand-pile,.brand.ark-settles.playing .brand-tag{animation:none!important}}
 </style>
 
@@ -3286,6 +3300,8 @@ const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;"
 const BACK_ICON='<span class="back-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></span>';
 const CLOSE_ICON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
 const backBtnHTML=(label,attrs)=>'<button class="back-btn" '+(attrs||"")+' aria-label="'+(label==="Back"?"Back from photo viewer":"Back to "+esc(label))+'">'+BACK_ICON+'<span>'+esc(label)+'</span></button>';
+const FACE_BOXES_ICON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><circle cx="12" cy="10.2" r="3.1"/><path d="M8.6 16.4c.9-1.5 5.9-1.5 6.8 0"/><path class="fb-slash" d="M4.5 19.5 19.5 4.5"/></svg>';
+const faceBoxesToggleHTML=id=>'<button type="button" class="face-boxes-toggle" id="'+id+'" aria-pressed="'+String(state.showBoxes)+'" aria-label="'+(state.showBoxes?"Hide face boxes":"Show face boxes")+'" title="'+(state.showBoxes?"Hide face boxes":"Show face boxes")+'">'+FACE_BOXES_ICON+'</button>';
 const closeBtnHTML=(attrs,label)=>'<button class="close-btn" '+(attrs||"")+' aria-label="'+esc(label||"Close")+'">'+CLOSE_ICON+'</button>';
 const isSharedMode=()=>!!window.__arkpileSharedMode||document.documentElement.classList.contains("arkpile-shared-mode");
 let toastTimer=null;
@@ -6776,19 +6792,16 @@ function renderTag(direction){
       item.isVideo?$("#video-keyframes"):$("#preview"));
   const kf=$("#video-keyframes");
   if(kf){kf.innerHTML=videoKeyframesHTML(item);bindVideoKeyframes(item);bindTagFaceBoxes(item);}
+  /* Pills only where they add a decision: duplicate / burst status.
+     No Video (player shows it), Library preview, Burst-to-review
+     (burst card below) or Auto-tagged (the question says it). */
   const pills=[];
-  if(item.isVideo)pills.push('<span class="pill blue">▶ Video'+
-    (item.duration?" · "+fmtDuration(item.duration):"")+'</span>');
-  if(item.resumed)pills.push('<span class="pill blue">Library preview</span>');
   if(item.dupCount>1)pills.push('<span class="pill gold">Exact duplicate ×'+item.dupCount+(item.isDupExtra?" · extra copy":" · first copy")+'</span>');
   if(item.burstId)pills.push(isBurstReject(item)
     ?'<span class="pill red">Burst reject — left out of export</span>'
     :item.fav?'<span class="pill gold">★ Burst keeper</span>'
-    :'<span class="pill blue">Burst — to review</span>');
-  if(autoPeopleOf(item).length)pills.push('<span class="pill green">Auto-tagged</span>');
-  if(faceResultsOf(item).length)
-    pills.push('<button class="btn small-btn boxes-toggle" id="btn-toggle-boxes" aria-pressed="'+String(state.showBoxes)+'">'+
-      (state.showBoxes?"Hide face boxes":"Show face boxes")+'</button>');
+    :"");
+  if(faceResultsOf(item).length)pills.push(faceBoxesToggleHTML("btn-toggle-boxes"));
   $("#tag-meta").innerHTML=pills.join("");
   const boxesBtn=$("#btn-toggle-boxes");
   if(boxesBtn)boxesBtn.addEventListener("click",()=>setShowBoxes(!state.showBoxes));
@@ -10784,16 +10797,18 @@ function coverRowFrom(rows,explicitHash){
     ||members[0];
 }
 function ageCoverHash(child,months){return state.ageCovers[child+":"+months]||"";}
+/* Age labels live only in Memories "growing up" (Andrew, 30 Dec 2026:
+   "Don't need the age label" in Tag). Tag/Viewer keep only the
+   date-before-birth warning, which has a job: fix the date. */
 function ageChipsHTML(row){
   const chips=[];
   CHILDREN.forEach(child=>{
     if(!peopleOf(row).includes(child))return;
-    const label=ageLabelForRow(child,row);
-    if(label)chips.push('<span class="age-chip '+personClass(child)+'">'+esc(label)+'</span>');
-    else if(rowDate(row))chips.push('<span class="age-chip warn">⚠ Dated before '+child+
+    if(!ageLabelForRow(child,row)&&rowDate(row)&&state.birthdates[child])
+      chips.push('<span class="age-chip warn">⚠ Dated before '+child+
       ' was born ('+esc(fmtDay(parseDateOnly(state.birthdates[child])))+') — check the date below</span>');
   });
-  return chips.length?'<div class="memory-chips" aria-label="Ages in this item">'+chips.join("")+'</div>':"";
+  return chips.length?'<div class="memory-chips" aria-label="Date warning">'+chips.join("")+'</div>':"";
 }
 function dateSourceLabel(row){
   if(row&&row.dateSource==="corrected by you")return "corrected by you";
@@ -11800,10 +11815,6 @@ function restoreOriginalDate(hash){
   });
   return row;
 }
-function ageSummaryText(row){
-  const labels=CHILDREN.map(child=>ageLabelForRow(child,row)).filter(Boolean);
-  return labels.length?" Now in "+labels.join(" · ")+".":"";
-}
 function bindViewerDate(row){
   const saveBtn=$("#viewer-save-date");
   if(saveBtn)saveBtn.addEventListener("click",()=>{
@@ -11814,7 +11825,7 @@ function bindViewerDate(row){
     const updated=applyDateCorrection(row.hash,parsed);
     renderViewer();renderLibrary();updateSteps();renderBatchSummary();
     if(state.step==="tag")renderTag();
-    toast("✓ Date corrected to "+fmtDate(parsed)+"."+ageSummaryText(updated||row),4600);
+    toast("✓ Date corrected to "+fmtDate(parsed)+".",4600);
   });
   const restoreBtn=$("#viewer-restore-date");
   if(restoreBtn)restoreBtn.addEventListener("click",()=>{
@@ -11822,7 +11833,7 @@ function bindViewerDate(row){
     const updated=restoreOriginalDate(row.hash);
     renderViewer();renderLibrary();
     if(state.step==="tag")renderTag();
-    toast("Original date restored."+ageSummaryText(updated||row),4200);
+    toast("Original date restored.",4200);
   });
 }
 
@@ -12367,9 +12378,7 @@ function renderViewer(direction){
           unknownFacesOf(viewerBulkSource(row,batch)).length)
       :"")+
     '<div class="row" style="margin-top:12px">'+
-      (viewerFaceList.length
-        ?'<button class="btn small-btn boxes-toggle" id="viewer-toggle-boxes" aria-pressed="'+String(state.showBoxes)+'">'+
-          (state.showBoxes?"Hide face boxes":"Show face boxes")+'</button>':"")+
+      (viewerFaceList.length?faceBoxesToggleHTML("viewer-toggle-boxes"):"")+
       (imgSrc
         ?'<button class="btn small-btn" id="viewer-add-missed-face">＋ Add a missed face</button>':"")+
       (state.viewerUndo.length&&state.viewerUndo[state.viewerUndo.length-1].hash===row.hash
@@ -13391,7 +13400,7 @@ function init(){
     if(!state.catalog.has(it.hash))saveItem(it);
     const row=applyDateCorrection(it.hash,parsed);
     updateSteps();renderLibrary();renderBatchSummary();renderTag();
-    toast("✓ Date corrected to "+fmtDate(parsed)+"."+ageSummaryText(row||it),4600);
+    toast("✓ Date corrected to "+fmtDate(parsed)+".",4600);
   });
 
   document.addEventListener("keydown",e=>{
@@ -13771,10 +13780,6 @@ function shortMonthLabel(mk){
   const d=new Date(mk+"-01T00:00:00");
   return isNaN(d)?mk:d.toLocaleDateString(undefined,{month:"short",year:"numeric"});
 }
-function agesAtDate(d){
-  if(!d)return "";
-  return CHILDREN.map(c=>{const m=ageMonthsAt(c,d);return m==null?"":ageLabel(c,m);}).filter(Boolean).join(" · ");
-}
 function justifiedTile(tile){
   const hash=tile.dataset&&tile.dataset.libOpen;
   const row=hash?state.catalog.get(hash):null;
@@ -13806,7 +13811,7 @@ function justifiedTile(tile){
     },{once:true});
   }
 }
-function annotateMosaic(root,hideAges){
+function annotateMosaic(root){
   if(!root)return;
   root.querySelectorAll(".lib-grid").forEach(grid=>{
     Array.from(grid.children).forEach(child=>{
@@ -13822,9 +13827,7 @@ function annotateMosaic(root,hideAges){
     const first=tiles.length?state.catalog.get(tiles[0].dataset.libOpen):null;
     const d=first?rowDate(first):null;
     const label=d?shortMonthLabel(monthKey(first)):h.textContent.trim();
-    const ages=hideAges?"":agesAtDate(d);
-    h.innerHTML=esc(label)+'<span class="month-age">'+plural(tiles.length,"item")+
-      (ages?" · "+esc(ages):"")+"</span>";
+    h.innerHTML=esc(label)+'<span class="month-age">'+plural(tiles.length,"item")+"</span>";
   });
 }
 const SCREEN_ORDER=["sort","library","memories","search"];
@@ -14068,7 +14071,7 @@ function afterLibrary(){
   renderPeopleChips(rows);
   renderActiveFilters(rows);
   renderSpotlight(rows);
-  annotateMosaic($("#lib-list"),true); /* Library month headers: month + item count, no ages */
+  annotateMosaic($("#lib-list")); /* month headers: month + item count, no ages */
   annotateMosaic($("#lib-detail"));
   annotateMosaic($("#search-results"));
   const pill=$("#lib-count-pill");
@@ -14837,7 +14840,6 @@ function afterTag(){
   if(!item)return;
   const prev=$("#preview");
   if(prev&&!prev.querySelector(".stage-cap,.keyframe-tag")){
-    const ages=agesAtDate(item.date);
     const auto=autoPeopleOf(item).length;
     prev.insertAdjacentHTML("beforeend",
       
@@ -14845,6 +14847,8 @@ function afterTag(){
       (item.isVideo?"":'<div class="stage-cap"><small>'+
       esc(fmtDate(item.date))+"</small></div>"));
   }
+  const tagBoxesBtn=$("#btn-toggle-boxes");
+  if(prev&&tagBoxesBtn&&tagBoxesBtn.parentElement!==prev)prev.appendChild(tagBoxesBtn);
   const q=$("#who-question");
   if(q){
     const uncertain=faceResultsOf(item).filter(f=>f.label==="too-close"||f.label==="unmatched").length;
@@ -14993,13 +14997,8 @@ function afterViewer(){
   if(close){close.className="back-btn";close.innerHTML=BACK_ICON+"<span>Back</span>";close.setAttribute("aria-label","Back from photo viewer");}
   if(head&&close&&head.firstElementChild!==close)head.insertBefore(close,head.firstElementChild);
   const boxesBtn=$("#viewer-toggle-boxes");
-  if(head&&boxesBtn){
-    boxesBtn.className="btn small-btn";
-    boxesBtn.textContent=state.showBoxes?"☺ Boxes on":"☺ Boxes off";
-    boxesBtn.title="Face boxes";
-    boxesBtn.setAttribute("aria-label","Toggle face boxes, currently "+(state.showBoxes?"on":"off"));
-    head.appendChild(boxesBtn);
-  }
+  const media=card.querySelector("#viewer-media");
+  if(media&&boxesBtn&&boxesBtn.parentElement!==media)media.appendChild(boxesBtn);
   const prev=$("#viewer-prev"),next=$("#viewer-next");
   if(prev)prev.textContent="‹";
   if(next)next.textContent="›";
@@ -15025,7 +15024,7 @@ function afterViewer(){
     const row=viewerRow();
     if(row){
       const d=rowDate(row);
-      info.innerHTML=[d&&agesAtDate(d)?esc(agesAtDate(d)):"",
+      info.innerHTML=[
         autoPeopleOf(row).length?"Auto-tagged "+esc(autoPeopleOf(row).join(" + ")):""]
         .filter(Boolean).join("<br>");
     }
