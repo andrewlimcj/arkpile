@@ -10275,6 +10275,7 @@ async function enrolFiles(boy,fileList,mode){
     if(state.enrolPending&&state.enrolPending.person===boy)
       state.enrolPending.done=results.length;
     const pct=files.length?Math.round(results.length/files.length*100):0;
+    if(!statusEl)return; /* enrol UI not on screen: never wedge enrolBusy */
     statusEl.innerHTML='<p class="small status-line">'+(state.enrolBusy?spinnerHTML:"")+'<span><b>'+esc(headline)+'</b></span></p>'+
       '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+pct+'" aria-label="'+esc(headline)+'"><div style="width:'+pct+'%"></div></div>'+
       (results.length?'<ul class="enrol-results">'+results.map(r=>

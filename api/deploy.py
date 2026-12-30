@@ -3,6 +3,20 @@ import json,os,sys,urllib.request,urllib.error,uuid
 sys.path.insert(0,"/opt/muse/skills/custom-connector-setup/bin")
 from dynamic_credentials import add_surrogate_to_request,read_json_response
 ACCOUNT=os.environ.get("CLOUDFLARE_ACCOUNT_ID","<your-cloudflare-account-id>");SCRIPT="arkpile-api"
+# Deploy gate: golden regression suite + scrub gate must pass first.
+# --skip-gate is for emergencies only and says so loudly.
+import subprocess as _sp
+if "--skip-gate" in sys.argv:
+    print("WARNING: deploy gate SKIPPED (--skip-gate) — golden tests not run")
+else:
+    _here=os.path.dirname(os.path.abspath(__file__))
+    for _cmd in (["node", os.path.join(_here,"tests","golden.mjs")],
+                 [sys.executable, os.path.join(_here,"scrub_gate.py")]):
+        print("gate:", " ".join(_cmd))
+        if _sp.run(_cmd).returncode != 0:
+            raise SystemExit("DEPLOY GATE FAILED — not deploying. Fix, or --skip-gate in an emergency.")
+    print("deploy gate passed")
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a):raise RuntimeError("redirect refused")
 import json as _j

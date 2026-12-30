@@ -70,3 +70,12 @@ Nightly cron prunes diag rows after 30 days, other upload_log after
 90 days, invariant/error/fail stages after 180 days
 (`POST /api/admin/diag/prune` runs it manually). Family activity
 events are kept as pile history.
+
+## Deploy gate (golden tests)
+
+`python3 deploy.py` first runs `tests/golden.mjs` (HEIC decode,
+HEIC enrolment with a dying picker handle, enrolment-picker and
+Tag face-box geometry — rect identical through selection
+animation, enrolment beacons) plus `scrub_gate.py`, and refuses
+to deploy on failure. `--skip-gate` bypasses in an emergency only.
+Full suite: `node tests/e2e.mjs`.

@@ -1,0 +1,326 @@
+#!/usr/bin/env node
+/* ArkPile GOLDEN regression tests — the never-again suite.
+   Fast, local, deterministic: serves the local bundle + assets,
+   headless Chromium, embedded fixtures, no production data, no
+   network. deploy.py runs this as a gate and refuses to deploy
+   on failure (--skip-gate exists for emergencies only).
+
+   Golden cases (each is a bug Andrew hit on his phone):
+   G1 HEIC decode: bundled libheif decodes a real HEIC to canvas.
+   G2 HEIC enrolment, dying picker handle: bytes materialized at
+      selection, so enrolment still decodes + reaches the picker
+      after the handle dies (30 Dec: 8/26 enrolled, 17 HEIF +
+      1 JPG skipped "couldn't decode" with unreadable heads).
+   G3 Enrolment picker geometry: chosen face box rect identical
+      idle / mid-animation / settled (ui-pop scale overrode the
+      centring translate and the box jerked off the face).
+   G4 Tag face-box geometry: selected box rect identical through
+      its animation; label settles without moving the box.
+   G5 Enrolment beacons: enrol-materialized/start/skip-or-done
+      fire so a future failure is traceable, never silent. */
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { readFileSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BUNDLE_DIR = join(homedir(), "workspace/github-pages/arkpile");
+const results = [];
+function record(name, ok, evidence = "") {
+  results.push({ name, ok });
+  console.log(`${ok ? "PASS" : "FAIL"}  GOLDEN ${name}${evidence ? " — " + evidence : ""}`);
+}
+async function test(name, fn) {
+  try { record(name, true, await fn()); }
+  catch (e) { record(name, false, e.message); }
+}
+const assert = (c, m) => { if (!c) throw new Error(m); };
+
+/* 640x480 HEIC (ftyp heic/mif1/miaf), embedded so the gate never
+   depends on the network or a fixture file surviving. */
+const HEIC_B64 = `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`.replace(/\s+/g, "");
+
+/* ---------- local mirror: bundle + assets only ---------- */
+const mirror = createServer((req, res) => {
+  try {
+    const path = new URL(req.url, "http://x").pathname;
+    if (path === "/" || path === "/index.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      return res.end(readFileSync(join(BUNDLE_DIR, "index.html")));
+    }
+    if (path.startsWith("/assets/") && existsSync(join(BUNDLE_DIR, path))) {
+      const ext = path.split(".").pop();
+      const mime = { js: "text/javascript", json: "application/json",
+        bin: "application/octet-stream" }[ext] || "application/octet-stream";
+      res.writeHead(200, { "Content-Type": mime });
+      return res.end(readFileSync(join(BUNDLE_DIR, path)));
+    }
+    res.writeHead(404); res.end("nf");
+  } catch (e) { res.writeHead(502); res.end(String(e)); }
+});
+await new Promise(r => mirror.listen(0, "127.0.0.1", r));
+const LOCAL = `http://127.0.0.1:${mirror.address().port}`;
+
+/* ---------- headless Chromium via CDP ---------- */
+const shell = join(homedir(),
+  ".cache/ms-playwright/chromium_headless_shell-1200/chrome-headless-shell-linux64/chrome-headless-shell");
+const proc = spawn(existsSync(shell) ? shell : "chromium",
+  ["--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
+   "--user-data-dir=/tmp/arkpile-golden-chrome", "about:blank"],
+  { stdio: ["ignore", "pipe", "pipe"] });
+const wsUrl = await new Promise((res, rej) => {
+  let buf = "";
+  proc.stderr.on("data", d => {
+    buf += d;
+    const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
+    if (m) res(m[1]);
+  });
+  setTimeout(() => rej(new Error("chrome start timeout: " + buf.slice(-200))), 20000);
+});
+const ws = new WebSocket(wsUrl);
+await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+let id = 0; const pending = new Map(), consoleErrors = [];
+ws.onmessage = ev => {
+  const m = JSON.parse(ev.data);
+  if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+  else if (m.method === "Runtime.exceptionThrown")
+    consoleErrors.push(m.params.exceptionDetails?.exception?.description || "exception");
+};
+const send = (method, params = {}, sessionId) => new Promise(res => {
+  const mid = ++id; pending.set(mid, res);
+  ws.send(JSON.stringify({ id: mid, method, params, ...(sessionId ? { sessionId } : {}) }));
+});
+const { result: { targetId } } = await send("Target.createTarget", { url: "about:blank" });
+const { result: { sessionId } } = await send("Target.attachToTarget", { targetId, flatten: true });
+const page = (method, params) => send(method, params, sessionId);
+await page("Page.enable"); await page("Runtime.enable");
+await page("Emulation.setDeviceMetricsOverride",
+  { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+const evaluate = async expr => {
+  const r = await page("Runtime.evaluate",
+    { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.result?.exceptionDetails)
+    throw new Error(r.result.exceptionDetails.exception?.description || "eval error");
+  return r.result?.result?.value;
+};
+const waitFor = async (expr, ms = 60000) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await evaluate(expr).catch(() => false)) return true;
+    await new Promise(r => setTimeout(r, 400));
+  }
+  return false;
+};
+
+await page("Page.navigate", { url: LOCAL + "/" });
+assert(await waitFor("typeof enrolFiles==='function' && typeof heicToCanvas==='function'", 30000),
+  "app did not boot");
+await evaluate(`window.__goldenBeacons=[];
+  window.__arkpileBeacon=(stage,detail)=>{window.__goldenBeacons.push(stage+" "+(detail||""));};
+  window.__goldenHeicBytes=Uint8Array.from(atob("${HEIC_B64}"),c=>c.charCodeAt(0));`);
+
+await test("G1 HEIC decode to canvas (bundled libheif)", async () => {
+  const out = await evaluate(`(async () => {
+    const file = new File([window.__goldenHeicBytes], "golden.heic", {type:"image/heic"});
+    const info = await heifInfo(file);
+    const canvas = await imageToCanvas(file, 1024);
+    const px = canvas.getContext("2d").getImageData(0,0,canvas.width,canvas.height).data;
+    let sum=0,sum2=0,n=0;
+    for (let i=0;i<px.length;i+=4000){const v=px[i];sum+=v;sum2+=v*v;n++;}
+    const mean=sum/n, sd=Math.sqrt(Math.max(0,sum2/n-mean*mean));
+    return {label:info&&info.label, w:canvas.width, h:canvas.height, sd:Math.round(sd)};
+  })()`);
+  assert(out.label && /HEIF/.test(out.label), "heifInfo label " + JSON.stringify(out));
+  assert(out.w === 640 && out.h === 480, "canvas " + out.w + "x" + out.h);
+  assert(out.sd > 5, "decoded canvas looks blank, sd=" + out.sd);
+  return `label=${out.label} canvas=${out.w}x${out.h} pixelSd=${out.sd}`;
+});
+
+await test("G2+G5 HEIC enrolment survives dying picker handle, beacons fire", async () => {
+  /* Detector stubbed (headless TF backend hangs; detector quality is
+     covered by seeded E2E + phone). HEIC decode, materialize, picker
+     and beacons under test are all real. */
+  await evaluate(`setPeople(["Kid","Tot"]); gotoStep("add"); renderFaceRefs(); renderFaceSetup();
+    loadFaceLib = async () => window.faceapi;
+    detectFacesIn = async (source) => {
+      const canvas = await imageToCanvas(source, 1024);
+      return { canvas, faces: [], boxes: [] };
+    };`);
+  const started = await evaluate(`(() => {
+    const bytes = window.__goldenHeicBytes;
+    let reads = 0;
+    const dying = new File([bytes], "golden.heif", {type:"image/heif"});
+    /* Picker temp file dies after first read: materialize-at-selection
+       is the only read that may touch the original handle. */
+    Object.defineProperty(dying, "arrayBuffer", { value: async () => {
+      reads++;
+      if (reads > 1) throw new DOMException("backing file gone", "NotReadableError");
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    }});
+    window.__goldenReads = () => reads;
+    window.__goldenEnrol = enrolFiles("Kid", [dying]);
+    return true;
+  })()`);
+  assert(started, "enrolment did not start");
+  /* Sample has no face: decode success = picker modal, not a skip.
+     A decode failure would end enrolment with a Skipped line and
+     no modal — that is the regression this guards. */
+  const modal = await waitFor(
+    "!document.querySelector('#face-picker').classList.contains('hidden')", 90000);
+  const state1 = await evaluate(`({
+    modalText: document.querySelector('#fp-card')?.innerText.slice(0,200) || "",
+    beacons: window.__goldenBeacons.slice(),
+    reads: window.__goldenReads(),
+    status: document.querySelector('#face-status')?.innerText.slice(0,300) || "",
+    enrolBusy: state.enrolBusy, faceBusy: state.faceBusy,
+    headline: document.body.innerText.slice(0,400),
+  })`);
+  assert(modal, "picker modal never appeared (decode failed?): " + JSON.stringify(state1));
+  assert(state1.reads === 1, "original handle read " + state1.reads + "x, want exactly 1 (materialize)");
+  assert(state1.beacons.some(b => b.startsWith("enrol-materialized") && /n=1/.test(b) && /fail=0/.test(b)),
+    "enrol-materialized beacon " + JSON.stringify(state1.beacons));
+  assert(state1.beacons.some(b => b.startsWith("enrol-start")), "enrol-start beacon missing");
+  assert(!state1.beacons.some(b => b.startsWith("enrol-skip")),
+    "enrol-skip fired: " + JSON.stringify(state1.beacons));
+  await evaluate("document.querySelector('#fp-skip')?.click()");
+  const done = await waitFor(
+    "window.__goldenBeacons.some(b=>b.startsWith('enrol-done'))", 30000);
+  assert(done, "enrol-done beacon missing");
+  return "modal reached after handle death, reads=1, beacons=" +
+    state1.beacons.map(b => b.split(" ")[0]).join(",");
+});
+
+await test("G3 enrolment picker chosen box never jerks (rect identical)", async () => {
+  const out = await evaluate(`(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 768; canvas.height = 1024;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#7a9a6d"; ctx.fillRect(0,0,768,1024);
+    const boxes = [{x:150,y:300,w:200,h:240},{x:450,y:320,w:180,h:220}];
+    const choice = enrolChoiceModal({person:"Kid", fileName:"golden.jpg",
+      canvas, boxes, faces:[new Array(128).fill(0), new Array(128).fill(0)],
+      index:0, total:1});
+    await new Promise(r=>setTimeout(r,350));
+    const btn = document.querySelector('.fp-face[data-fp-pick="0"]');
+    if (!btn) return {error:"no fp-face", html:document.querySelector('#fp-card')?.innerText.slice(0,200)};
+    const rect = () => { const r=btn.getBoundingClientRect();
+      return [r.x,r.y,r.width,r.height].map(v=>Math.round(v*10)/10); };
+    const before = rect();
+    btn.click();
+    const animNow = getComputedStyle(btn).animationName;
+    const samples = [];
+    for (const wait of [0,40,80,140,200]) {
+      await new Promise(r=>setTimeout(r,wait)); samples.push(rect());
+    }
+    const anim = animNow;
+    const result = await choice;
+    return {before, samples, anim, action:result.action, faceIndex:result.faceIndex};
+  })()`);
+  assert(!out.error, JSON.stringify(out));
+  assert(out.anim === "fpChosen", "chosen animation is " + out.anim + ", want fpChosen");
+  for (const s of out.samples)
+    assert(JSON.stringify(s) === JSON.stringify(out.before),
+      `box jerked: before=${out.before} sample=${s}`);
+  assert(out.action === "pick" && out.faceIndex === 0, "choice " + JSON.stringify(out));
+  return `rect=${out.before} identical across ${out.samples.length} samples, anim=${out.anim}`;
+});
+
+await test("G4 Tag selected face box never jerks (rect identical)", async () => {
+  const out = await evaluate(`(async () => {
+    const stage = document.createElement("div");
+    stage.style.cssText = "position:relative;width:360px;height:480px";
+    stage.innerHTML = '<button class="face-box selected" style="position:absolute;left:20%;top:30%;width:25%;height:20%"></button>' +
+      '<span class="face-tag-label">Kid</span>';
+    document.body.appendChild(stage);
+    const btn = stage.querySelector(".face-box");
+    const rect = () => { const r=btn.getBoundingClientRect();
+      return [r.x,r.y,r.width,r.height].map(v=>Math.round(v*10)/10); };
+    const samples = [];
+    for (const wait of [0,50,110,220,420]) {
+      await new Promise(r=>setTimeout(r,wait)); samples.push(rect());
+    }
+    const anim = getComputedStyle(btn).animationName;
+    stage.remove();
+    return {samples, anim};
+  })()`);
+  assert(/faceSelectPulse/.test(out.anim), "selected animation is " + out.anim);
+  const first = JSON.stringify(out.samples[0]);
+  for (const s of out.samples)
+    assert(JSON.stringify(s) === first, `tag box jerked: ${first} vs ${s}`);
+  return `rect=${first} identical across ${out.samples.length} samples, anim=${out.anim}`;
+});
+
+const failed = results.filter(r => !r.ok);
+console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +
+  (consoleErrors.length ? ` (console exceptions: ${consoleErrors.length})` : ""));
+proc.kill(); mirror.close();
+process.exit(failed.length ? 1 : 0);
