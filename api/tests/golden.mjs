@@ -35,8 +35,9 @@
       -> release), never more than one wave of in-memory copies
       alive, each picker handle read exactly once (upload1:
       100 added, upload stuck, later handles/memory at risk).
-   G11 Persist-first Add stream: ALL picker files materialize ->
-      IDB temp put -> release before any hash/preview; waves read
+   G11 Persist-first Add stream: ALL picker Files put directly
+      into IDB (no JS materialize read) before any hash/preview;
+      waves read
       IDB blobs, finalize temp->hash queue (known items included
       until server confirms — known-but-missing requeue), multipart
       create/complete stall-guarded (upload2: stuck 47/48).
@@ -49,12 +50,18 @@
       when the in-memory LRU is empty (Andrew 30 Dec screenshot:
       0 shared, 49 on phone, 51 previews, 7 video copies, all
       Clear buttons greyed out).
-   G15 Picker expiry vs parallel persist: handles expire 400ms
-      after selection; 8 persist lanes save all 100 before expiry
-      (sequential upload3 lost most), refused files excluded from
-      catalog/piles, orphan temp matching deterministic by entry
-      index, count invariant selected=persisted+refused+cancelled
-      and shared+queued+stranded=unique+refused. */
+   G15 Picker expiry vs gentle persist: provider puts expire
+      1400ms after selection; 3 direct-File IDB lanes save all 100
+      before expiry, refused files excluded from catalog/piles,
+      orphan temp matching deterministic by entry index, count
+      invariant selected=persisted+refused+cancelled and
+      shared+queued+stranded=unique+refused.
+   G16 Google Photos provider (upload4: 22 saved, 78 failed under
+      8-lane arrayBuffer materialize; copy claimed saving 100/100
+      and "78 skipped … All clear"): direct File->IDB in 3 lanes,
+      transient failures retry sequentially with backoff, beacons
+      carry entry index, copy distinguishes saved / waiting to
+      retry / couldn't be saved. */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -667,7 +674,7 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
       /const todo = \(items \|\| \[\]\)\.filter\(x => x && x\.hash && x\.file\);/,
       /fetchMp\(await mpUrl\("create"\)/, /fetchMp\(await mpUrl\("complete"\)/,
       /beacon\("mp-stall"/, /multipart-.* stalled/,
-      /showPreparing\(0, 0\)/, /Preparing " \+ all\.length \+ " photos/])
+      /showPreparing\(\)/, /saved " \+ saved \+/, /waiting to retry/])
     assert(m.test(shared), "shared persist-first path missing: " + m);
   assert(!/knownRemote\.has\(rec\.hash\)\) \{ dequeueUpload/.test(shared),
     "restore must not dequeue known-remote records");
@@ -682,15 +689,14 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
     const friendly = e => String(e && e.message || e);
     const materializedFiles = new WeakSet();
     ${mat}
-    let alive = 0, maxAlive = 0;
-    const origMat = materializeFile;
     const enqueueUploadItems = async (items, reason) => {
       order.push("enqueue:" + items.length + ":" + reason);
       return {queued: items.length, refused: 0};
     };
     const uploadQueueApi = () => window.__arkpileUploadQueue;
     ${block}
-    /* 100 dying handles: read exactly once, during persist stream. */
+    /* 100 provider handles: JS reads are forbidden — the File
+       itself goes into IDB, so arrayBuffer must never be called. */
     const reads = new Array(100).fill(0);
     const files = Array.from({length: 100}, (_, i) => {
       const bytes = new Uint8Array([i, i >> 8, 1, 2, 3]);
@@ -698,11 +704,7 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
         {type: "image/png"});
       Object.defineProperty(f, "arrayBuffer", {value: async () => {
         reads[i]++;
-        if (reads[i] > 1)
-          throw new DOMException("backing file gone", "NotReadableError");
-        alive++; maxAlive = Math.max(maxAlive, alive);
-        queueMicrotask(() => alive--);
-        return bytes.buffer.slice(0);
+        throw new DOMException("provider read failed", "NotReadableError");
       }});
       return f;
     });
@@ -724,14 +726,14 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
       persisted: entries.filter(e => e.tempKey).length,
       refused: entries.filter(e => !e.tempKey).length,
       readsMin: Math.min(...reads), readsMax: Math.max(...reads),
-      maxAlive, temps, tempsAfter, queued: queued.queued,
+      temps, tempsAfter, queued: queued.queued,
       waveFiles: waveFiles.length, order, beacons};
   })()`);
   assert(out.persisted === 100 && out.refused === 0,
     "persisted=" + out.persisted + " refused=" + out.refused);
-  assert(out.readsMin === 1 && out.readsMax === 1,
-    "picker reads min=" + out.readsMin + " max=" + out.readsMax);
-  assert(out.maxAlive <= 8, "materialized alive max=" + out.maxAlive + ", want <=8 lanes");
+  assert(out.readsMin === 0 && out.readsMax === 0,
+    "direct IDB put must not JS-read picker files, reads min=" +
+    out.readsMin + " max=" + out.readsMax);
   assert(out.temps === 100 && out.tempsAfter === 92,
     "temps=" + out.temps + " afterFinalize=" + out.tempsAfter);
   assert(out.waveFiles === 8 && out.queued === 8,
@@ -739,12 +741,12 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
   assert(out.order[0] === "persist-all" && out.order[1] === "hash-preview",
     "order " + JSON.stringify(out.order));
   assert(out.beacons.some(b => b.startsWith("add-persist-first n=100") &&
-      b.includes("lanes=8")), "persist lanes beacon " + JSON.stringify(out.beacons));
+      b.includes("lanes=3") && b.includes("direct=1")), "persist lanes beacon " + JSON.stringify(out.beacons));
   assert(out.beacons.some(b => b.startsWith("add-count-invariant") &&
       b.includes("ok=1")), "count invariant beacon " + JSON.stringify(out.beacons));
   assert(out.beacons.some(b => b.startsWith("add-persist-first n=100")),
     "beacons " + JSON.stringify(out.beacons));
-  return "100 persisted first, reads=1, maxAlive=" + out.maxAlive +
+  return "100 persisted first direct-to-IDB, JS reads=0" +
     ", temps 100->92 after wave finalize";
 });
 
@@ -766,16 +768,25 @@ await test("G12 Batch hero: tick only when shared", async () => {
       shared: 47, queued: 53, stranded: 0, total: 100};
     window.__arkpileRefreshAddSummary(true);
     const uploading = read();
+    state.lastAddSummary = {added: 47, already: 0, skipped: 0,
+      failed: 53, failedNames: ["x.jpg"], skippedNames: ["x.jpg"],
+      total: 100};
     window.__arkpileBatchUploadState = {state: "stranded",
       shared: 47, queued: 0, stranded: 53, total: 100};
     window.__arkpileRefreshAddSummary(true);
     const stranded = read();
+    state.lastAddSummary = {added: 100, already: 0, skipped: 0,
+      failed: 0, failedNames: [], skippedNames: [], total: 100};
+    window.__arkpileBatchUploadState = {state: "preparing",
+      shared: 0, queued: 100, saved: 100, stranded: 0, total: 100};
+    window.__arkpileRefreshAddSummary(true);
+    const preparing = read();
     window.__arkpileBatchUploadState = {state: "shared",
       shared: 100, queued: 0, stranded: 0, total: 100};
     window.__arkpileRefreshAddSummary(true);
     const sharedState = read();
     window.__arkpileBatchUploadState = null;
-    return {uploading, stranded, sharedState};
+    return {uploading, stranded, preparing, sharedState};
   })()`);
   assert(out.uploading.title.includes("Uploading") &&
     out.uploading.tick !== "✓" && out.uploading.cls.includes("uploading") &&
@@ -783,14 +794,20 @@ await test("G12 Batch hero: tick only when shared", async () => {
     "uploading hero " + JSON.stringify(out.uploading));
   assert(out.stranded.title.includes("re-adding") &&
     out.stranded.tick === "!" && out.stranded.cls.includes("stranded") &&
-    out.stranded.sub.includes("53 on this phone only"),
-    "stranded hero " + JSON.stringify(out.stranded));
+    out.stranded.sub.includes("53 couldn't be saved") &&
+    !out.stranded.sub.includes("skipped") &&
+    !out.stranded.sub.includes("All clear"),
+    "stranded hero honest copy " + JSON.stringify(out.stranded));
+  assert(out.preparing.title.includes("Preparing") &&
+    out.preparing.tick !== "✓" &&
+    out.preparing.sub.includes("100 saved on this device"),
+    "preparing hero " + JSON.stringify(out.preparing));
   assert(out.sharedState.title.includes("Batch shared") &&
     out.sharedState.tick === "✓" &&
     !out.sharedState.cls.includes("uploading") &&
     out.sharedState.sub.includes("100 of 100 shared"),
     "shared hero " + JSON.stringify(out.sharedState));
-  return "uploading/stranded/shared hero copy + tick verified";
+  return "preparing/uploading/stranded/shared hero copy + tick verified";
 });
 
 await test("G13 Pile gate: preparing, not 100 Needs", async () => {
@@ -923,9 +940,9 @@ await test("G14 Clear device: 0 shared, stranded + stored media clearable", asyn
   return "enabled at 0 shared/49 phone, catalog+batch+queue+51 previews+7 videos cleared";
 });
 
-await test("G15 Picker expiry: 8 persist lanes, refused excluded, deterministic orphans, count invariant", async () => {
+await test("G15 Picker expiry: 3 direct persist lanes, refused excluded, deterministic orphans, count invariant", async () => {
   const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
-  for (const m of [/Math\.min\(8, all\.length\)/, /lanes=" \+ lanes/,
+  for (const m of [/Math\.min\(3, all\.length\)/, /lanes=" \+ lanes/, /blob: all\[entry\.index\]/,
       /entry\.refused = true/, /liveEntries = entries\.filter/,
       /__arkpilePlanAddWaves\(liveEntries/,
       /__arkpileEntryIndex/, /__arkpileCountInvariant/,
@@ -946,13 +963,27 @@ await test("G15 Picker expiry: 8 persist lanes, refused excluded, deterministic 
     ${mat}
     const enqueueUploadItems = async items =>
       ({queued: items.length, refused: 0});
-    const uploadQueueApi = () => window.__arkpileUploadQueue;
-    ${block}
-    /* Picker handles expire 400ms after selection; each read takes
-       20ms. Sequential persist needs ~2s (most expire, upload3);
-       8 lanes finish in ~13 rounds (~260ms). */
+    /* Provider-backed Files: JS reads always fail; direct IDB put
+       copies the File. Expiry puts take 20ms and die after 1400ms:
+       sequential needs ~2s, 3 lanes finish in ~34 rounds. */
+    const realQ = window.__arkpileUploadQueue;
     const t0 = Date.now();
     let concurrent = 0, maxConcurrent = 0;
+    const uploadQueueApi = () => ({
+      put: async rec => {
+        if ((rec.name || "").startsWith("dead-"))
+          throw new DOMException("expired", "NotReadableError");
+        if ((rec.name || "").startsWith("golden-expiry-") &&
+            Date.now() - t0 > 1400)
+          throw new DOMException("picker handle expired", "NotReadableError");
+        concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent);
+        await new Promise(r => setTimeout(r, 20));
+        concurrent--;
+        return realQ.put(rec);
+      },
+      get: k => realQ.get(k), delete: k => realQ.delete(k),
+      getAll: () => realQ.getAll()});
+    ${block}
     const reads = new Array(100).fill(0);
     const files = Array.from({length: 100}, (_, i) => {
       const bytes = new Uint8Array([i, i >> 8, 4, 5, 6]);
@@ -960,12 +991,7 @@ await test("G15 Picker expiry: 8 persist lanes, refused excluded, deterministic 
         {type: "image/png"});
       Object.defineProperty(f, "arrayBuffer", {value: async () => {
         reads[i]++;
-        if (Date.now() - t0 > 400)
-          throw new DOMException("picker handle expired", "NotReadableError");
-        concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent);
-        await new Promise(r => setTimeout(r, 20));
-        concurrent--;
-        return bytes.buffer.slice(0);
+        throw new DOMException("provider read failed", "NotReadableError");
       }});
       return f;
     });
@@ -987,7 +1013,7 @@ await test("G15 Picker expiry: 8 persist lanes, refused excluded, deterministic 
       const f = new File([new Uint8Array([9, i])], "dead-" + i + ".png",
         {type: "image/png"});
       Object.defineProperty(f, "arrayBuffer", {value: async () => {
-        throw new DOMException("expired", "NotReadableError"); }});
+        throw new DOMException("provider read failed", "NotReadableError"); }});
       return f;
     });
     const deadEntries = await persistPickerFilesFirst(dead);
@@ -1013,20 +1039,22 @@ await test("G15 Picker expiry: 8 persist lanes, refused excluded, deterministic 
       readsMax: Math.max(...reads), invOk: inv.ok, invBadOk: invBad.ok,
       deadRefused: deadEntries.filter(e => e.refused).length,
       deadFileNull: deadEntries.every(e => e.file === null),
-      deadWave: deadWave.length, tempsLeft,
+      deadWave: deadWave.length, deadAttempts: deadEntries.map(e => e.attempts), tempsLeft,
       waveEntryIdx: dupWave.map(f => f.__arkpileEntryIndex), beacons};
   })()`);
   assert(out.persisted === 100 && out.refused === 0,
     "persisted=" + out.persisted + " refused=" + out.refused +
-    " elapsed=" + out.elapsed + "ms (picker expiry 400ms)");
-  assert(out.maxConcurrent > 1 && out.maxConcurrent <= 8,
-    "maxConcurrent=" + out.maxConcurrent + ", want 2..8 lanes");
-  assert(out.orderOk && out.readsMax === 1,
-    "entry order/read-once broken: " + JSON.stringify(out));
+    " elapsed=" + out.elapsed + "ms (picker expiry 1400ms)");
+  assert(out.maxConcurrent > 1 && out.maxConcurrent <= 3,
+    "maxConcurrent=" + out.maxConcurrent + ", want 2..3 lanes");
+  assert(out.orderOk && out.readsMax === 0,
+    "entry order/direct-put broken: " + JSON.stringify(out));
   assert(out.invOk && !out.invBadOk,
     "count invariant ok=" + out.invOk + " badOk=" + out.invBadOk);
-  assert(out.deadRefused === 3 && out.deadFileNull && out.deadWave === 0,
-    "refused not excluded: " + JSON.stringify(out));
+  assert(out.deadRefused === 3 && out.deadFileNull && out.deadWave === 0 &&
+    JSON.stringify(out.deadAttempts) === JSON.stringify([4, 4, 4]) &&
+    out.beacons.some(b => b.startsWith("add-persist-fail idx=2 attempts=4")),
+    "refused/retry attempts/beacon index: " + JSON.stringify(out));
   assert(JSON.stringify(out.tempsLeft) === JSON.stringify([true, false]),
     "orphan temps left=" + JSON.stringify(out.tempsLeft) +
     ", want [orphan kept, matched deleted]");
@@ -1034,9 +1062,117 @@ await test("G15 Picker expiry: 8 persist lanes, refused excluded, deterministic 
     "wave entry indexes " + JSON.stringify(out.waveEntryIdx));
   assert(out.beacons.some(b => b.startsWith("add-persist-orphan n=1 idx=0")),
     "orphan beacon " + JSON.stringify(out.beacons));
-  return "100/100 persisted before 400ms expiry, maxConcurrent=" +
+  return "100/100 persisted before 1400ms expiry, maxConcurrent=" +
     out.maxConcurrent + ", elapsed=" + out.elapsed +
     "ms, refused excluded, orphan deterministic, invariant holds";
+});
+
+await test("G16 Google Photos provider: 3-lane direct put, sequential retry backoff, honest copy", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/Math\.min\(3, all\.length\)/,
+      /blob: all\[entry\.index\]/, /retryDelays = \[400, 1200, 3000\]/,
+      /add-persist-retry-needed.*idx=/, /add-persist-retry/, /lanes=1 delayMs=/,
+      /add-persist-retry-ok.*idx=/, /add-persist-fail.*idx=/,
+      /waiting to retry/, /retrying " \+ waiting \+\n?\s*" one by one/,
+      /couldn't be saved and/])
+    assert(m.test(shared), "shared provider-retry path missing: " + m);
+  assert(!/materializeFile\(file\) : file/.test(shared),
+    "persist must put the picker File directly, not materialize it");
+  const block = shared.match(
+    /\/\/ __arkpilePersistFirstStart([\s\S]*?)\/\/ __arkpilePersistFirstEnd/)[1];
+  const mat = shared.match(
+    /async function materializeFile\(file\) \{[\s\S]*?\n  \}/)[0];
+  const out = await evaluate(`(async () => {
+    const beacons = [], labels = [];
+    const beacon = (stage, detail) => beacons.push(stage + " " + (detail || ""));
+    const setTask = (kind, label) => labels.push(label);
+    const friendly = e => String(e && e.message || e);
+    const materializedFiles = new WeakSet();
+    ${mat}
+    const enqueueUploadItems = async items =>
+      ({queued: items.length, refused: 0});
+    /* Google Photos provider model (upload4): JS arrayBuffer reads
+       fail; direct IDB put works, but the first attempt for files
+       22..99 fails under contention (22 saved, 78 failed). Once
+       retries run one-by-one, every file succeeds. */
+    const realQ = window.__arkpileUploadQueue;
+    const attempts = new Map();
+    let concurrent = 0, maxConcurrent = 0;
+    let retryConcurrent = 0, maxRetryConcurrent = 0;
+    const uploadQueueApi = () => ({
+      put: async rec => {
+        const idx = Number(String(rec.hash).split(":").pop());
+        const attempt = (attempts.get(idx) || 0) + 1;
+        attempts.set(idx, attempt);
+        const isRetry = attempt > 1;
+        if (isRetry) {
+          retryConcurrent++;
+          maxRetryConcurrent = Math.max(maxRetryConcurrent, retryConcurrent);
+        } else {
+          concurrent++;
+          maxConcurrent = Math.max(maxConcurrent, concurrent);
+        }
+        await new Promise(r => setTimeout(r, 5));
+        if (isRetry) retryConcurrent--; else concurrent--;
+        if (attempt === 1 && idx >= 22)
+          throw new DOMException(
+            "file could not be read due to permission problems",
+            "NotReadableError");
+        return realQ.put(rec);
+      },
+      get: k => realQ.get(k), delete: k => realQ.delete(k),
+      getAll: () => realQ.getAll()});
+    ${block}
+    let reads = 0;
+    const files = Array.from({length: 100}, (_, i) => {
+      const f = new File([new Uint8Array([i, 8, 8])],
+        "provider-" + i + ".jpg", {type: "image/jpeg"});
+      Object.defineProperty(f, "arrayBuffer", {value: async () => {
+        reads++;
+        throw new DOMException("provider read failed", "NotReadableError");
+      }});
+      return f;
+    });
+    const t0 = Date.now();
+    const entries = await persistPickerFilesFirst(files);
+    const elapsed = Date.now() - t0;
+    const persisted = entries.filter(e => e.tempKey).length;
+    const refused = entries.filter(e => e.refused).length;
+    const recovered = entries.filter(e => e.recovered).length;
+    for (const e of entries)
+      if (e.tempKey) await realQ.delete(e.tempKey);
+    return {persisted, refused, recovered, reads, elapsed,
+      maxConcurrent, maxRetryConcurrent,
+      attempts22: attempts.get(22), attempts99: attempts.get(99),
+      labels, beacons};
+  })()`);
+  assert(out.persisted === 100 && out.refused === 0 && out.recovered === 78,
+    "persisted=" + out.persisted + " refused=" + out.refused +
+    " recovered=" + out.recovered + ", want 100/0/78");
+  assert(out.reads === 0, "JS provider reads=" + out.reads + ", want 0");
+  assert(out.maxConcurrent > 1 && out.maxConcurrent <= 3,
+    "initial maxConcurrent=" + out.maxConcurrent + ", want 2..3");
+  assert(out.maxRetryConcurrent === 1,
+    "retry maxConcurrent=" + out.maxRetryConcurrent + ", want sequential 1");
+  assert(out.attempts22 === 2 && out.attempts99 === 2 && out.elapsed >= 400,
+    "retry attempts/backoff: " + JSON.stringify(out));
+  assert(out.beacons.some(b =>
+      b.startsWith("add-persist-retry round=1 n=78 lanes=1 delayMs=400")) &&
+    out.beacons.some(b =>
+      b.startsWith("add-persist-retry-needed idx=99 attempt=1")) &&
+    out.beacons.some(b =>
+      b.startsWith("add-persist-retry-ok idx=99 attempts=2")) &&
+    out.beacons.some(b => b.startsWith("add-persist-first n=100") &&
+      b.includes("lanes=3") && b.includes("direct=1") &&
+      b.includes("recovered=78")),
+    "provider beacons " + JSON.stringify(out.beacons.slice(-6)));
+  assert(out.labels.some(l => l.includes("waiting to retry")) &&
+    out.labels.some(l => l.includes("retrying 78 one by one") &&
+      l.includes("saved 22 of 100")) &&
+    out.labels[out.labels.length - 1].startsWith("Saved 100 of 100"),
+    "honest preparing copy " + JSON.stringify(out.labels.slice(-4)));
+  return "22 saved + 78 sequential-retry recovered, lanes=" +
+    out.maxConcurrent + "->1, JS reads=0, elapsed=" + out.elapsed + "ms";
 });
 
 const failed = results.filter(r => !r.ok);

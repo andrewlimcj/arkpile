@@ -485,8 +485,11 @@
      47/48): waves still hashed/previewed between materializing
      waves, so later picker handles died during preview waits, and
      known-remote items dropped their file before any server check.
-     Now stream ALL files first: materialize one -> IDB put under a
-     temp key -> release the copy, repeat. Only when every original
+     Now stream ALL files first: picker File -> IDB put under a
+     temp key directly (3 lanes, no JS materialize read; Google
+     Photos provider files failed 78/100 under 8-lane arrayBuffer
+     reads in upload4), transient failures retrying sequentially
+     with backoff. Only when every original
      is durable do hash/preview waves run, reading IDB-backed blobs
      that cannot die. Temp records convert to hash-keyed queue
      records per wave; a crash mid-Add leaves pendingAdd records
@@ -530,28 +533,45 @@
     /* Immediate preparing screen, same tick as selection (Andrew:
        ~10s delay after choosing 100 before any hashing screen).
        Render spinner + counts and paint a frame before the first
-       heavy read; counts advance per file while persisting.
-       8 parallel lanes (upload3): sequential materialize+IDB-put
-       was slower than the Android picker handle lifetime, so
-       later handles expired before their turn. Lanes pull the
-       next index as they finish; in-flight materialize bytes are
-       capped (128MB) so 8 lanes cannot pile up RAM copies.
+       heavy read; counts distinguish checked / saved / waiting to
+       retry, so the copy never claims failed files were saved.
+       Google Photos provider files (upload4: 22 saved, 78 failed)
+       do not tolerate 8 concurrent JS arrayBuffer() materialize
+       reads. Put each picker File directly into IDB instead — the
+       browser copies the Blob without a JS read — in only 3 lanes.
+       Transient failures then retry strictly one-by-one with
+       backoff between rounds, after provider contention settles.
        Refused files are excluded entirely — no catalog entry, no
        pile/preparing count, no dead-handle fallback — only the
        refused count + re-add prompt. */
-    const showPreparing = (done, mb) => {
-      const label = "Preparing " + all.length + " photos — saving " +
-        done + " of " + all.length + " on this device" +
-        (mb ? " (" + Math.round(mb / 1048576) + " MB)" : "") + "…";
-      setTask("upload", label, all.length ? Math.round(done / all.length * 100) : 0);
+    let saved = 0, checked = 0, waiting = 0, refused = 0;
+    let cancelled = 0, bytes = 0, reserved = 0, phase = "saving";
+    const showPreparing = () => {
+      const total = all.length;
+      const mb = bytes ? " (" + Math.round(bytes / 1048576) + " MB)" : "";
+      const label = phase === "retrying"
+        ? "Preparing " + total + " photos — retrying " + waiting +
+          " one by one · saved " + saved + " of " + total +
+          " on this device" + mb + "…"
+        : phase === "done"
+          ? "Saved " + saved + " of " + total + " on this device" +
+            (refused ? " — " + refused + " couldn't be saved and " +
+              (refused === 1 ? "needs" : "need") + " re-adding." : ".")
+          : "Preparing " + total + " photos — saved " + saved +
+            " of " + total + " on this device · checked " + checked +
+            (waiting ? " · " + waiting + " waiting to retry" : "") +
+            mb + "…";
+      const pct = total
+        ? Math.round((phase === "saving" ? checked
+            : saved + refused + cancelled) / total * 100) : 0;
+      setTask("upload", label, pct);
       try {
         const el = document.querySelector("#add-status");
         if (el && typeof statusLine === "function")
-          el.innerHTML = statusLine(label,
-            all.length ? done / all.length * 100 : 0);
+          el.innerHTML = statusLine(label, pct);
       } catch (e) {}
     };
-    showPreparing(0, 0);
+    showPreparing();
     if (typeof setAddBusy === "function") { try { setAddBusy(true, "Preparing…"); } catch (e) {} }
     if (typeof nextFrame === "function") { try { await nextFrame(); } catch (e) {} }
     const apiQ = uploadQueueApi();
@@ -561,81 +581,122 @@
     const entries = all.map((file, i) => ({ index: i, tempKey: "",
       name: file.name || "", size: file.size || 0,
       type: file.type || "", lastModified: file.lastModified || 0,
-      file: null, refused: false, cancelled: false }));
-    let refused = 0, cancelled = 0, bytes = 0, reserved = 0;
-    let done = 0, nextIndex = 0, inFlight = 0, maxConcurrent = 0;
-    let inFlightBytes = 0; const byteWaiters = [];
-    const acquireBytes = async size => {
-      if (size > 32 * 1024 * 1024) return; /* IDB-put direct, no RAM */
-      while (inFlightBytes > 0 &&
-          inFlightBytes + size > 128 * 1024 * 1024)
-        await new Promise(r => byteWaiters.push(r));
-      inFlightBytes += size;
-    };
-    const releaseBytes = size => {
-      if (size > 32 * 1024 * 1024) return;
-      inFlightBytes -= size;
-      byteWaiters.splice(0).forEach(r => r());
+      file: null, refused: false, cancelled: false,
+      attempts: 0, recovered: false }));
+    const retryQueue = [];
+    let nextIndex = 0, inFlight = 0, maxConcurrent = 0;
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const tryPersist = async (entry, attempt) => {
+      entry.attempts = attempt;
+      const tempKey = "pending:" + batchId + ":" + entry.index;
+      /* Direct File -> IDB for every size. No arrayBuffer(), no
+         in-memory materialized copy for the provider to choke on. */
+      await apiQ.put({ hash: tempKey, pendingAdd: true,
+        blob: all[entry.index], name: entry.name, type: entry.type,
+        size: entry.size, lastModified: entry.lastModified,
+        queuedAt: Date.now() });
+      entry.tempKey = tempKey; saved++; bytes += entry.size;
     };
     const t0 = Date.now();
     const lane = async () => {
       for (;;) {
         const i = nextIndex++;
         if (i >= all.length) return;
-        const file = all[i], entry = entries[i];
+        const entry = entries[i];
         if (typeof state !== "undefined" && state.addCancel) {
-          entry.cancelled = true; cancelled++;
-          showPreparing(++done, bytes); continue;
+          entry.cancelled = true; cancelled++; checked++;
+          showPreparing(); continue;
         }
         /* Reserve queue-cap bytes synchronously: parallel lanes
-           must not each pass the cap check against the same total. */
+           must not each pass the cap check against the same total.
+           The reservation is held across retries and released only
+           on final refusal/cancel. */
         if (reserved + entry.size > 1536 * 1024 * 1024) {
-          entry.refused = true; refused++;
-          beacon("add-persist-fail", String(entry.name).slice(0, 40) +
-            " queue cap", true);
-          showPreparing(++done, bytes); continue;
+          entry.refused = true; refused++; checked++;
+          beacon("add-persist-fail", "idx=" + entry.index +
+            " attempts=0 queue-cap", true);
+          showPreparing(); continue;
         }
         reserved += entry.size;
         inFlight++; maxConcurrent = Math.max(maxConcurrent, inFlight);
         try {
-          await acquireBytes(entry.size);
-          try {
-            /* <=32MB: materialize then persist. Larger: IDB put of
-               the picker File itself copies bytes immediately,
-               while the backing file is certainly alive. */
-            let blob = file.size <= 32 * 1024 * 1024
-              ? await materializeFile(file) : file;
-            const tempKey = "pending:" + batchId + ":" + i;
-            await apiQ.put({ hash: tempKey, pendingAdd: true, blob,
-              name: entry.name, type: entry.type, size: entry.size,
-              lastModified: entry.lastModified, queuedAt: Date.now() });
-            blob = null; /* release: IDB is the copy now */
-            entry.tempKey = tempKey; bytes += entry.size;
-          } finally { releaseBytes(entry.size); }
+          await tryPersist(entry, 1);
         } catch (e) {
-          reserved -= entry.size;
-          entry.refused = true; refused++;
-          beacon("add-persist-fail", String(entry.name).slice(0, 40) +
-            " " + friendly(e), true);
+          waiting++; retryQueue.push(entry);
+          beacon("add-persist-retry-needed", "idx=" + entry.index +
+            " attempt=1 " + friendly(e), true);
         } finally { inFlight--; }
-        showPreparing(++done, bytes);
-        if (done % 8 === 0 && typeof nextFrame === "function") {
+        checked++; showPreparing();
+        if (checked % 8 === 0 && typeof nextFrame === "function") {
           try { await nextFrame(); } catch (e) {} /* counts paint */
         }
       }
     };
-    const lanes = Math.min(8, all.length);
+    const lanes = Math.min(3, all.length);
     await Promise.all(Array.from({ length: lanes }, () => lane()));
-    showPreparing(done, bytes);
-    beacon("add-persist-first", "n=" + (all.length - refused - cancelled) +
+
+    /* Sequential retry with backoff between rounds. One provider
+       read at a time is the point: upload4's failures were
+       contention, and hammering retries in parallel would repeat
+       the original mistake. */
+    const retryDelays = [400, 1200, 3000];
+    let retryAttempts = 0, recovered = 0;
+    for (let round = 0; round < retryDelays.length && retryQueue.length;
+        round++) {
+      if (typeof state !== "undefined" && state.addCancel) break;
+      phase = "retrying"; waiting = retryQueue.length; showPreparing();
+      beacon("add-persist-retry", "round=" + (round + 1) +
+        " n=" + retryQueue.length + " lanes=1 delayMs=" +
+        retryDelays[round], true);
+      await sleep(retryDelays[round]);
+      const roundQueue = retryQueue.splice(0);
+      waiting = roundQueue.length; showPreparing();
+      for (const entry of roundQueue) {
+        if (typeof state !== "undefined" && state.addCancel) {
+          entry.cancelled = true; cancelled++; waiting--;
+          reserved -= entry.size; showPreparing(); continue;
+        }
+        retryAttempts++;
+        inFlight = 1; maxConcurrent = Math.max(maxConcurrent, inFlight);
+        try {
+          await tryPersist(entry, round + 2);
+          entry.recovered = true; recovered++; waiting--;
+          beacon("add-persist-retry-ok", "idx=" + entry.index +
+            " attempts=" + entry.attempts, true);
+        } catch (e) {
+          if (round === retryDelays.length - 1) {
+            entry.refused = true; refused++; waiting--;
+            reserved -= entry.size;
+            beacon("add-persist-fail", "idx=" + entry.index +
+              " attempts=" + entry.attempts + " " + friendly(e), true);
+          } else {
+            retryQueue.push(entry);
+            beacon("add-persist-retry-fail", "idx=" + entry.index +
+              " attempt=" + entry.attempts + " " + friendly(e), true);
+          }
+        } finally { inFlight = 0; }
+        showPreparing();
+        if (typeof nextFrame === "function") {
+          try { await nextFrame(); } catch (e) {} /* counts paint */
+        }
+      }
+      waiting = retryQueue.length; showPreparing();
+    }
+    /* Cancelled with retries still queued: count them honestly as
+       cancelled, never as saved or refused. */
+    for (const entry of retryQueue.splice(0)) {
+      entry.cancelled = true; cancelled++; reserved -= entry.size;
+    }
+    waiting = 0; phase = "done"; showPreparing();
+    beacon("add-persist-first", "n=" + saved +
       " refused=" + refused + " cancelled=" + cancelled +
       " total=" + all.length + " lanes=" + lanes +
-      " maxConcurrent=" + maxConcurrent +
+      " maxConcurrent=" + maxConcurrent + " direct=1" +
+      " retryAttempts=" + retryAttempts + " recovered=" + recovered +
       " mb=" + Math.round(bytes / 1048576) +
       " ms=" + (Date.now() - t0), true);
     beaconCountInvariant("persist", { selected: all.length,
-      persisted: all.length - refused - cancelled,
-      refused, cancelled });
+      persisted: saved, refused, cancelled });
     return entries;
   }
   async function loadPersistedWave(entries) {
@@ -3155,7 +3216,7 @@
       addBatchProcessing = true; renderStatusBar();
       try {
         /* Persist-first stream, then waves: stream ALL picker files
-           to IDB (materialize one -> put -> release) before any
+           directly to IDB (3 lanes + sequential retry) before any
            hash/preview work, so no picker handle has to survive
            preview waits. Hash/preview waves then read IDB-backed
            blobs; per wave finalize temp->hash queue + release. */
@@ -3174,6 +3235,22 @@
         const cancelledEntries = entries.filter(e => e.cancelled);
         const liveEntries = entries.filter(e => !e.refused && !e.cancelled);
         lastBatchRefused = refusedEntries.length;
+        if (persisted) {
+          /* Provisional state before hash/preview waves render the
+             summary: never a green "Batch added" while the batch
+             is still preparing or some files couldn't be saved. */
+          lastBatchHashes = [];
+          window.__arkpileBatchUploadState = {
+            state: refusedEntries.length ? "stranded" : "preparing",
+            shared: 0, queued: liveEntries.length,
+            saved: liveEntries.length,
+            stranded: refusedEntries.length,
+            refused: refusedEntries.length,
+            total: liveEntries.length + refusedEntries.length };
+          if (typeof window.__arkpileRefreshAddSummary === "function") {
+            try { window.__arkpileRefreshAddSummary(); } catch (e) {}
+          }
+        }
         if (persisted && !liveEntries.length) {
           lastBatchHashes = [];
           const batchState = updateBatchUploadState();
@@ -3185,7 +3262,9 @@
             batchTotal: batchState.total });
           try {
             state.lastAddSummary = { added: 0, already: 0,
-              skipped: refusedEntries.length + cancelledEntries.length,
+              skipped: cancelledEntries.length,
+              failed: refusedEntries.length,
+              failedNames: refusedEntries.map(e => e.name),
               skippedNames: refusedEntries.map(e => e.name),
               total: all.length };
             if (typeof renderBatchSummary === "function") renderBatchSummary();

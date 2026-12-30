@@ -91,13 +91,16 @@ Enrolment shows spinner + "Preparing N photos … done of N (MB)"
 immediately on selection, counts advancing while picker bytes
 materialize (`enrol-preparing` beacon).
 
-Add runs in waves (≤8 files / ≤64MB): per wave materialize picker
-bytes → hash → preview → queue-persist originals to IDB → release
-the in-memory copies (swap in IDB-backed blobs) before the next
-wave, with `add-wave wave=i/n … queued= released=` beacons. A
-100-file batch never holds more than one wave of materialized
-bytes, and every wave is persisted before later picker handles
-are touched.
+Add persist-first streams every picker File directly into IDB
+(3 lanes, no JS `arrayBuffer()` materialize read — Google Photos
+provider files failed 78/100 under 8-lane reads in upload4), with
+transient failures retrying strictly one-by-one and backoff
+between rounds (`add-persist-retry … lanes=1 delayMs=`, failure
+beacons carry `idx=`). Preparing copy distinguishes saved /
+checked / waiting to retry / couldn't be saved. Hash/preview then
+runs in waves (≤8 files / ≤64MB) from IDB-backed blobs:
+hash → preview → queue-persist → release, with
+`add-wave wave=i/n … queued= released=` beacons.
 
 Clear library ("Clear this device") enables on any local data —
 catalog, Sort batch, upload queue/stranded, stored previews/video

@@ -713,11 +713,15 @@ async function main() {
 
   await test("stall watchdog + stale BG cleanup + boot watchdog (code paths)", async () => {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
-    /* Add waves: materialize -> hash -> preview -> queue-persist
-       -> release per wave, never whole-batch in memory. */
-    for (const m of [/persistPickerFilesFirst\(all\)/, /showPreparing\(0, 0\)/,
+    /* Add: direct File->IDB persist (3 lanes, sequential retry
+       with backoff for Google Photos provider files), then
+       hash/preview waves -> queue-persist -> release per wave. */
+    for (const m of [/persistPickerFilesFirst\(all\)/, /showPreparing\(\)/,
+      /Math\.min\(3, all\.length\)/, /blob: all\[entry\.index\]/,
+      /retryDelays = \[400, 1200, 3000\]/, /add-persist-retry/, /lanes=1 delayMs=/,
+      /add-persist-fail.*idx=/, /waiting to retry/, /couldn't be saved/,
       /add-persist-first/, /pendingAdd: true/, /add-persist-recovered/,
-      /__arkpilePlanAddWaves\(entries, 8, 64 \* 1024 \* 1024\)/,
+      /__arkpilePlanAddWaves\(liveEntries, 8, 64 \* 1024 \* 1024\)/,
       /loadPersistedWave\(waveEntries\)/, /__arkpileWaitPreviewsFor\(/,
       /finalizePersistedWave\(items, waveEntries\)/,
       /releaseWaveItems\(items\)/, /beacon\("add-wave"/,
@@ -728,7 +732,8 @@ async function main() {
       assert(m.test(shared), "shared missing " + m);
     for (const m of [/waveOpts/, /__arkpileWaitPreviewsFor/,
       /uploadQueueGet/, /get:uploadQueueGet/, /localClearCounts/,
-      /hasLocalClearData/, /storedPreviewCount/, /storedVideoCount/])
+      /hasLocalClearData/, /storedPreviewCount/, /storedVideoCount/,
+      /couldn't be saved\/read — re-add them/, /Preparing batch…/])
       assert(m.test(bundle), "bundle missing " + m);
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
     assert(/Stall watchdog/.test(shared), "stall watchdog missing");

@@ -5471,8 +5471,8 @@ async function addFiles(fileList,sourceLabel,waveOpts){
       (state.items.some(it=>it.isVideo&&it.videoStoreNote==="too-large")
         ? '. A clip over '+fmtSize(MAX_STORED_VIDEO_BYTES)+' plays only this session' : '')+
       '.</p>';
-    state.lastAddSummary={added:added,already:prior.alreadyKnown+alreadyKnown,skipped:prior.skipped+skipped+prior.failed+failed,skippedNames:prior.failedNames.concat(failedNames),total:waveTotal||files.length};renderBatchSummary();updateSteps();
-    toast(window.__arkpileSharedMode?added+" read — uploading to shared pile…":added+" added — check your piles");
+    state.lastAddSummary={added:added,already:prior.alreadyKnown+alreadyKnown,skipped:prior.skipped+skipped,failed:prior.failed+failed,failedNames:prior.failedNames.concat(failedNames),skippedNames:prior.failedNames.concat(failedNames),total:waveTotal||files.length};renderBatchSummary();updateSteps();
+    toast(window.__arkpileSharedMode?added+" read — uploading to shared pile…"+((prior.failed+failed)?" "+(prior.failed+failed)+" couldn't be saved — re-add them.":""):added+" added — check your piles"+((prior.failed+failed)?" · "+(prior.failed+failed)+" couldn't be read — re-add them":""));
     if(state.step==="add")gotoStep("piles"); /* don't yank them if they wandered off */
     maybeAutoAnalyseFaces();
     return{added:done-failed,failed,alreadyKnown,skipped,items:waveItems,
@@ -15469,9 +15469,17 @@ function refreshAddSummary(enter){
   const checks=checksTotal(c);
   const cards=addSummaryCards(c);
   const ls=state.lastAddSummary;
+  const upEarly=window.__arkpileBatchUploadState||null;
+  const failedCount=ls?(ls.failed||0):0;
+  const failedNames=ls?(ls.failedNames||ls.skippedNames||[]):[];
+  /* Honest copy: files that couldn't be saved/read are never
+     "skipped" and never "All clear" (upload4: 22 added, 78 failed,
+     hero said "78 skipped … All clear ✓"). When the shared hero
+     already carries the stranded count, don't repeat it here. */
   const heroSub=ls?(ls.added+" added"+(ls.already?" · "+ls.already+" already in your pile":"")+
-    (ls.skipped?" · "+ls.skipped+" skipped"+(ls.skippedNames&&ls.skippedNames.length?" ("+ls.skippedNames.slice(0,3).join(", ")+")":""):"")+". "+
-    (checks?plural(checks,"check")+" to go.":"All clear ✓"))
+    (failedCount&&!(upEarly&&upEarly.state==="stranded")?" · "+failedCount+" couldn't be saved/read — re-add them"+(failedNames.length?" ("+failedNames.slice(0,3).join(", ")+")":""):"")+
+    (ls.skipped?" · "+ls.skipped+" skipped":"")+". "+
+    (checks?plural(checks,"check")+" to go.":failedCount?"Re-add the missing items to finish.":"All clear ✓"))
     :plural(c.batchCount,"item")+" in. "+(checks?plural(checks,"check")+" to go.":"All clear ✓");
   const noteReady=plural(c.ready.length,"item")+" ready.";
   /* Shared mode: green tick only when actually shared. Uploading /
@@ -15494,12 +15502,15 @@ function refreshAddSummary(enter){
     if(tick)setText(tick,up.state==="shared"?"✓":up.state==="stranded"?"!":"↑");
     if(title)setText(title,up.state==="shared"?"Batch shared ✓"
       :up.state==="stranded"?"Some items need re-adding"
+      :up.state==="preparing"?"Preparing batch…"
       :"Uploading to shared pile…");
     const upSub=up.state==="shared"
       ?up.shared+" of "+up.total+" shared ✓. "
       :up.state==="stranded"
-        ?up.shared+" shared · "+up.stranded+" on this phone only — re-add to share. "
-        :up.shared+" of "+up.total+" shared · "+up.queued+" uploading/queued — keep ArkPile open. ";
+        ?up.shared+" shared · "+up.stranded+" couldn't be saved — re-add them. "
+        :up.state==="preparing"
+          ?(up.saved!=null?up.saved:up.queued)+" saved on this device — hashing and checking faces… "
+          :up.shared+" of "+up.total+" shared · "+up.queued+" uploading/queued — keep ArkPile open. ";
     setText($("#done-hero-sub"),upSub+heroSub);
     if(up.state==="shared"&&window.__arkpileLastBatchState!=="shared"&&!reducedMotion()){
       hero.classList.remove("celebrate");void hero.offsetWidth;
