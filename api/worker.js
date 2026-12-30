@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.17";
+const APP_VERSION = "1.46.18";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261231.checks-preparing-progress";
+const APP_BUILD = "20261231.d1-diag-diet";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -212,15 +212,25 @@ async function ensureTraceSchema(env) {
     await env.DB.batch([
       env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_upload_log_session ON upload_log(session_id,id)"),
       env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_upload_log_activity ON upload_log(activity_id,id)"),
-      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_upload_log_ts ON upload_log(ts)"),
-      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_upload_log_stage ON upload_log(stage,ts)"),
+      /* D1 rows-written diet: ts/stage indexes cost 2 extra row
+         writes per diag insert/delete (30 Dec: 86,902 written).
+         Timeline reads use session/activity indexes; nightly
+         prune scans a few thousand rows. Drop them. */
+      env.DB.prepare("DROP INDEX IF EXISTS idx_upload_log_ts"),
+      env.DB.prepare("DROP INDEX IF EXISTS idx_upload_log_stage"),
       env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id,id)"),
       env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_events_activity ON events(activity_id,id)"),
     ]);
     traceSchemaAt = Date.now();
   } catch (e) { /* tracing must never break the action */ }
 }
+const ROUTINE_LOG_STAGES = new Set(["sync-bootstrap", "preview-attached",
+  "upload-presign", "upload-multipart-part", "heartbeat"]);
 async function logTrace(env, req, o) {
+  /* Per-file/per-poll server rows only inside a labelled test;
+     errors and lifecycle stages always log. */
+  if (ROUTINE_LOG_STAGES.has(o.stage) &&
+      !/^test-/.test((o.trace && o.trace.activity) || "")) return;
   try {
     await ensureTraceSchema(env);
     const t = o.trace || {};
@@ -1255,6 +1265,9 @@ export default {
         const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
         if (!BOOT_STAGE_RE.test(stage))
           return json({ ok: true, dropped: "stage" }, 200, traceHeaders(trace));
+        if (/^(painted|shell|sync-done|heartbeat)$/.test(stage) &&
+            !/^test-/.test(trace.activity))
+          return json({ ok: true, dropped: "routine" }, 200, traceHeaders(trace));
         if (!(await diagRateOk(req, "boot", 120)))
           return json({ ok: true, dropped: "rate" }, 429, traceHeaders(trace));
         await logTrace(env, req, { trace, stage: "boot-" + stage, kind: "diag",
@@ -1278,9 +1291,26 @@ export default {
         // Client diagnostic beacon under session+activity ids, so a
         // hang is visible in the same timeline as server actions.
         const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 48);
-        if (!stage) return json({ ok: true, dropped: "stage" }, 200, traceHeaders(trace));
+        if (!stage && !Array.isArray(body.batch)) return json({ ok: true, dropped: "stage" }, 200, traceHeaders(trace));
         if (!(await diagRateOk(req, "diag-" + user.id, 600)))
           return json({ ok: true, dropped: "rate" }, 429, traceHeaders(trace));
+        if (Array.isArray(body.batch)) {
+          const rows = body.batch.slice(0, 50).filter(b => b && b.stage);
+          await ensureTraceSchema(env);
+          await env.DB.batch(rows.map(b => env.DB.prepare(
+            `INSERT INTO upload_log (ts,hash_prefix,status,reason,content_type,content_length,auth,kind,session_id,activity_id,stage,source)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(nowISO(), "", 0,
+            redactDetail(String(b.stage).slice(0, 48) + ": " +
+              String(b.detail || "").slice(0, 200) +
+              (b.n > 1 ? " x" + b.n : "") + " seq=" + (Number(b.seq) || 0) +
+              " elapsedMs=" + (Number(b.elapsed_ms) || 0) +
+              " hidden=" + !!b.hidden + " v=" + APP_VERSION),
+            "", 0, "diag:u-" + String(user.id).slice(0, 8), "diag",
+            trace.session, String(b.activity_id || trace.activity).slice(0, 80),
+            String(b.stage).replace(/[^a-z0-9-]/gi, "").slice(0, 48),
+            "client"))).catch(() => {});
+          return json({ ok: true, logged: rows.length }, 200, traceHeaders(trace));
+        }
         await logTrace(env, req, { trace, stage, kind: "diag", source: "client",
           hash: /^[a-f0-9]{64}$/.test(String(body.hash || "")) ? body.hash : "",
           auth: "diag:u-" + String(user.id).slice(0, 8),

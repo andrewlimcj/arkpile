@@ -63,6 +63,8 @@
    G17 Restore guard + chunked check + deduped jobs (upload5):
       restore deferred during Add (pendingAdd temps untouched),
       items/check chunked at 50 hashes, one upload job per hash.
+   G21 D1 diag diet: routine diag dropped outside labelled tests,
+      beacons batched/coalesced, ts/stage indexes dropped.
    G20 Checks semantics + preparing progress + stale pill: unique
       items (100 photos showed 121 checks), progress bar/stage/ETA/
       thumbs + persistent 4-step panel, Checking-100 pill cleared,
@@ -517,13 +519,18 @@ await test("G9 routine poll beacons suppressed under labelled test, errors pass"
     "worker sync-bootstrap dedupe missing");
   /* Functional: the beacon block verbatim, fetch captured. Simulate
      poll cycles during a labelled test (human face-pick time). */
-  const block = shared.slice(shared.indexOf("const beaconSeen"),
+  const guard = shared.match(
+    /\/\/ __arkpileUploadGuardStart([\s\S]*?)\/\/ __arkpileUploadGuardEnd/)[1];
+  const block = guard + shared.slice(shared.indexOf("const beaconSeen"),
     shared.indexOf("window.__arkpileBeacon = beacon;"));
   const out = await evaluate(`(() => {
     const sent = [];
     const realFetch = window.fetch;
     window.fetch = (url, opts) => {
-      sent.push(JSON.parse(opts.body).stage);
+      const body = JSON.parse(opts.body);
+      if (Array.isArray(body.batch))
+        body.batch.forEach(b => sent.push(b.stage));
+      else sent.push(body.stage);
       return Promise.resolve({ ok: true });
     };
     window.__arkpileSessionId = "s-golden";
@@ -541,6 +548,7 @@ await test("G9 routine poll beacons suppressed under labelled test, errors pass"
     beacon("invariant-alert", "reason=golden", true);
     beacon("window-error", "stage=golden boom", true);
     beacon("enrol-done", "added=1 total=1 skipped=0", true);
+    window.__arkpileFlushBeacons();
     const duringTest = sent.slice();
     /* Outside a test: routine repeats throttled to 5 min, not forever. */
     window.__arkpileCurrentActivity = "sync-golden9";
@@ -548,6 +556,7 @@ await test("G9 routine poll beacons suppressed under labelled test, errors pass"
     sent.length = 0;
     beacon("merge-done", "changed=0 seen=0 catalog=0", true);
     beacon("merge-done", "changed=0 seen=0 catalog=0", true);
+    window.__arkpileFlushBeacons();
     const outsideTest = sent.slice();
     window.fetch = realFetch;
     return { duringTest, outsideTest };
@@ -565,8 +574,8 @@ await test("G9 routine poll beacons suppressed under labelled test, errors pass"
     "summary rows want exactly 1: " + JSON.stringify(out.duringTest));
   for (const s of ["invariant-alert", "window-error", "enrol-done"])
     assert(count(out.duringTest, s) === 1, s + " must always pass");
-  assert(out.outsideTest.length === 1,
-    "outside test routine repeat not throttled: " +
+  assert(out.outsideTest.length === 0,
+    "outside test routine diag must drop (D1 diet): " +
     JSON.stringify(out.outsideTest));
   return "13 poll cycles -> 3 routine rows + 1 summary; " +
     "meaningful/errors/enrol all passed";
@@ -1413,6 +1422,35 @@ await test("G20 Checks unique, preparing progress/stages, stale pill, count over
       /hero-preparing-progress/, /checked.*of.*checked|of "\+p\.total\+" checked/])
     assert(m.test(index), "preparing UX missing: " + m);
   return "checks=88 unique (was 121), ETA 39s, stages persist, pill cleared";
+});
+
+
+await test("G21 D1 diag diet: routine dropped, batched, indexes dropped", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  for (const m of [/DROP INDEX IF EXISTS idx_upload_log_ts/,
+      /DROP INDEX IF EXISTS idx_upload_log_stage/,
+      /ROUTINE_LOG_STAGES/, /Array\.isArray\(body\.batch\)/,
+      /dropped: "routine"/])
+    assert(m.test(worker), "worker diag diet missing: " + m);
+  assert(!/CREATE INDEX IF NOT EXISTS idx_upload_log_(ts|stage)/.test(worker),
+    "ts/stage indexes must not be recreated");
+  for (const m of [/beaconQueue/, /flushBeacons/, /__arkpileDiagDecision/])
+    assert(m.test(shared), "shared diag diet missing: " + m);
+  const block = shared.match(
+    /\/\/ __arkpileUploadGuardStart([\s\S]*?)\/\/ __arkpileUploadGuardEnd/)[1];
+  const out = await evaluate(`(() => { ${block}
+    return [
+      window.__arkpileDiagDecision("heartbeat", "s-1"),
+      window.__arkpileDiagDecision("heartbeat", "test-upload9-x"),
+      window.__arkpileDiagDecision("invariant-alert", "s-1"),
+      window.__arkpileDiagDecision("preview-attached", "upload-1"),
+      window.__arkpileDiagDecision("fg-done", "upload-1")];
+  })()`);
+  assert(JSON.stringify(out) === JSON.stringify(
+    ["drop-routine","log","log","drop-routine","log"]),
+    "diag decision " + JSON.stringify(out));
+  return "routine dropped outside tests, errors/tests log, batch+index diet";
 });
 
 

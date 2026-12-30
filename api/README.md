@@ -139,3 +139,10 @@ thumbnails, and the persistent 4-step stage panel through upload
 upload clears its "Checking N items to upload" pill. Count
 animations are transform-free with reserved digit width (no
 overlap/reflow).
+
+D1 diag diet (v1.46.18): 30 Dec ArkPile wrote 86,902 D1 rows
+(CanLinkMeh 1,067 same day) — diag inserts x4 indexes, per-file
+server rows, wipe/prune deletes. Routine diag (poll/boot/per-file)
+now logs only inside labelled tests; errors/invariants always log.
+Client beacons batch (2s/25, coalesced repeats) into one D1 batch
+insert. idx_upload_log_ts/stage dropped (insert 5->3 row writes).

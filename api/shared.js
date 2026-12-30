@@ -509,6 +509,20 @@
     }
     return [...byHash.values()];
   };
+  /* D1 rows-written diet (30 Dec: 86,902 rows written, 87% of free
+     daily; CanLinkMeh same day 1,067): routine diag is only worth
+     storing inside a labelled test. Errors/invariants/fails and
+     test timelines always log; routine poll/boot/per-file stages
+     outside a test are dropped client+server. */
+  window.__arkpileDiagDecision = (stage, activityId) => {
+    const st = String(stage || "");
+    if (/error|invariant|fail|rejection|watchdog|test-start/.test(st))
+      return "log";
+    if (/^test-/.test(String(activityId || ""))) return "log";
+    if (/^(heartbeat|merge-done|render-done|backfill-check|backfill-candidates|tag-preview|sync-bootstrap|preview-attached|upload-presign|upload-multipart-part|boot-painted|boot-shell|boot-sync-done|boot-heartbeat)$/
+        .test(st)) return "drop-routine";
+    return "log";
+  };
   // __arkpileUploadGuardEnd
   let restoreInFlight = null, restoreDeferredReason = "";
   /* Picker File handles can die under us (Andrew 30 Dec 17:04 SGT:
@@ -1311,6 +1325,23 @@
      in upload_log (kind=diag) so a hang is diagnosable without the phone.
      Fire-and-forget, throttled, never blocks or throws. */
   const beaconSeen = new Map();
+  const beaconQueue = []; let beaconTimer = null;
+  function flushBeacons() {
+    clearTimeout(beaconTimer); beaconTimer = null;
+    if (!beaconQueue.length) return;
+    const batch = beaconQueue.splice(0, beaconQueue.length);
+    fetch("/api/diag", { method: "POST", credentials: "same-origin",
+      keepalive: true,
+      headers: { "Content-Type": "application/json",
+        "X-ArkPile-Session": window.__arkpileSessionId,
+        "X-ArkPile-Activity": batch[0].activity_id },
+      body: JSON.stringify({ batch, version: window.__arkpileVersion || "",
+        build: window.__arkpileBuild || "",
+        session_id: window.__arkpileSessionId }) }).catch(() => {});
+  }
+  window.__arkpileFlushBeacons = flushBeacons;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) flushBeacons(); });
   /* Routine poll noise: the 30s sync poll re-emits merge/render/
      backfill/heartbeat rows every cycle, which buried the real
      story in labelled-test timelines while Andrew was face-picking
@@ -1358,22 +1389,29 @@
         }
         routineSeen.set(rKey, now);
       }
+      if (window.__arkpileDiagDecision(stage, aid) === "drop-routine" &&
+          !routineMeaningful(stage, detail)) return;
       const key = stage + "|" + aid;
       if (!force && now - (beaconSeen.get(key) || 0) < 10000) return;
       beaconSeen.set(key, now);
       window.__arkpileBeaconSeq = (window.__arkpileBeaconSeq || 0) + 1;
-      fetch("/api/diag", { method: "POST", credentials: "same-origin", keepalive: true,
-        headers: { "Content-Type": "application/json",
-          "X-ArkPile-Session": window.__arkpileSessionId,
-          "X-ArkPile-Activity": aid },
-        body: JSON.stringify({ stage, version: window.__arkpileVersion || "",
-          build: window.__arkpileBuild || "",
-          detail: String(detail || "").slice(0, 260),
-          session_id: window.__arkpileSessionId, activity_id: aid,
-          seq: window.__arkpileBeaconSeq,
-          elapsed_ms: window.__arkpileBootAt ? now - window.__arkpileBootAt : 0,
-          hidden: !!document.hidden, vis: document.visibilityState || "" }) })
-        .catch(() => {});
+      /* Batch beacons (flush 2s / 25) and coalesce repeats of the
+         same stage+activity inside the window into one row with a
+         count — one D1 batch insert instead of a request per row. */
+      const entry = { stage, detail: String(detail || "").slice(0, 260),
+        activity_id: aid, seq: window.__arkpileBeaconSeq,
+        elapsed_ms: window.__arkpileBootAt ? now - window.__arkpileBootAt : 0,
+        hidden: !!document.hidden, vis: document.visibilityState || "" };
+      const dup = routineMeaningful(stage, detail) ? null :
+        beaconQueue.find(e => e.stage === stage &&
+        e.activity_id === aid &&
+        !/error|invariant|fail/.test(stage));
+      if (dup) { dup.detail = entry.detail; dup.seq = entry.seq;
+        dup.n = (dup.n || 1) + 1; }
+      else beaconQueue.push(entry);
+      if (beaconQueue.length >= 25) flushBeacons();
+      else if (!beaconTimer)
+        beaconTimer = setTimeout(flushBeacons, 2000);
     } catch (e) {}
   }
   window.__arkpileBeacon = beacon;
