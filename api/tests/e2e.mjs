@@ -1884,6 +1884,74 @@ async function main() {
       return "one Looks right primary, Later is not Reject, one Reject beside Later, batch scoped, no redundant badge/stat";
     });
 
+    await test("back/close/cancel: one component, 44px targets, consistent placement (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot","Parent"]); state.learnFromTags=false;
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        const h="b1".padStart(64,"0");
+        window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/></svg>'));
+        const row={hash:h,name:"one.jpg",size:1000,type:"image/jpeg",isVideo:false,date:"2026-12-24T00:00:00Z",
+          people:["Kid"],autoPeople:["Kid"],faceBoxes:[],fav:true,del:false,keeper:0,notes:"",status:"archived",faceChecked:true,autoReviewed:true};
+        state.catalog.set(h,row);
+        state.items=[{id:"b1",hash:h,name:"one.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+          date:new Date(row.date),people:["Kid"],autoPeople:["Kid"],faceBoxes:[],faceResults:[],burstId:"",
+          fav:true,del:false,keeper:0,notes:"",url:"",faceChecked:true,autoReviewed:true,_selection:["Kid"]}];
+        state.queueIds=["b1"];state.idx=0;state.queueLabel="Faces";state.selectedFaceIdx=-1;
+        state.memories.set("m1",{id:"m1",name:"Swimming",date:null,memberHashes:[h],coverHash:"",coverFocal:null});
+        renderWhoGrid();gotoStep("tag");
+      })()`);
+      await new Promise(r=>setTimeout(r,700));
+      const measure = sel => chrome.evaluate(`(() => { const b=document.querySelector(${JSON.stringify(sel)});
+        if(!b) return null; const r=b.getBoundingClientRect(),cs=getComputedStyle(b);
+        return {cls:b.className,text:b.textContent.trim(),aria:b.getAttribute("aria-label"),
+          w:Math.round(r.width),h:Math.round(r.height),x:Math.round(r.left),y:Math.round(r.top),
+          radius:cs.borderRadius,font:cs.fontSize,weight:cs.fontWeight,
+          icon:!!b.querySelector("svg"),chip:!!b.querySelector(".back-ic")}; })()`);
+      const tagBack = await measure("#panel-tag .back-btn");
+      await shot("back-tag.png");
+      await chrome.evaluate(`gotoStep("export")`);
+      await new Promise(r=>setTimeout(r,500));
+      const promoteBack = await measure("#panel-export .back-btn");
+      await shot("back-promote.png");
+      await chrome.evaluate(`document.querySelector('[data-nav="library"]').click();openMemoryDetail("m1")`);
+      await new Promise(r=>setTimeout(r,600));
+      const detailBack = await measure("#lib-detail [data-detail-back]");
+      await shot("back-detail.png");
+      await chrome.evaluate(`openViewer([state.items[0].hash],state.items[0].hash)`);
+      await new Promise(r=>setTimeout(r,600));
+      const viewerBack = await measure("#viewer-close");
+      await shot("back-viewer.png");
+      await chrome.evaluate(`closeViewer();openMemoryForm(null,{})`);
+      await new Promise(r=>setTimeout(r,500));
+      const modalClose = await measure("#memory-modal-card [data-memory-close].close-btn");
+      const modalCancel = await measure("#memory-modal-card .cancel-btn");
+      await shot("back-memory-sheet.png");
+      await chrome.evaluate(`closeMemoryModal();document.querySelector('[data-nav="sort"]').click();renderCollection("favourites",true)`);
+      await new Promise(r=>setTimeout(r,500));
+      const collectionBack = await measure("#collection-close");
+      const backs=[tagBack,promoteBack,detailBack,viewerBack,collectionBack];
+      for (const b of backs) {
+        assert(b&&/back-btn/.test(b.cls)&&b.h>=44&&b.w>=44&&b.icon&&b.chip&&b.radius==="999px"&&b.font==="15px",
+          "back component inconsistent "+JSON.stringify(b));
+      }
+      assert(tagBack.text==="Sort"&&promoteBack.text==="Sort"&&detailBack.text==="Library"&&viewerBack.text==="Back",
+        "back destination labels "+JSON.stringify(backs));
+      assert(Math.abs(tagBack.x-promoteBack.x)<=2,"flow back placement differs "+JSON.stringify([tagBack,promoteBack]));
+      assert(modalClose&&/close-btn/.test(modalClose.cls)&&modalClose.w===44&&modalClose.h===44&&modalClose.icon&&modalClose.x>300,
+        "modal close component "+JSON.stringify(modalClose));
+      assert(modalCancel&&/cancel-btn/.test(modalCancel.cls)&&modalCancel.h>=44&&modalCancel.text==="Cancel",
+        "modal cancel component "+JSON.stringify(modalCancel));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "Tag/Promote/detail/Viewer/collection back pill + 44px sheet close/cancel, screenshots back-*.png";
+    });
+
     await test("tainted canvas learning: cross-origin preview untainted + tag applies on learning failure (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);

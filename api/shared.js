@@ -92,7 +92,8 @@
     #shared-statusbar button{position:relative;pointer-events:auto;border:0;border-radius:999px;
       background:#b5452f;color:#fff;font:700 12px inherit;padding:5px 11px;cursor:pointer;flex:none}
     #shared-statusbar button.dismiss{background:transparent;color:#6b6250;font-size:15px;
-      line-height:1;padding:6px 7px;margin:-4px -8px -4px -4px}
+      line-height:1;width:44px;height:44px;min-width:44px;min-height:44px;padding:0;margin:-8px -10px -8px -6px;
+      display:grid;place-items:center;border-radius:50%}
     .mock-pill{visibility:hidden}
     .shared-phone-only{position:absolute;left:6px;bottom:6px;z-index:3;background:rgba(61,54,39,.88);
       color:#fff8e8;border-radius:999px;padding:3px 8px;font:700 12px inherit;pointer-events:none}
@@ -553,7 +554,7 @@
           "<div style=\"opacity:.65;font-size:12px\">" + (a.created_at || "") + "</div></div>").join("");
         panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Faces: " + (localStorage.getItem("arkpile_faces_synced_at") ? "last synced " + new Date(localStorage.getItem("arkpile_faces_synced_at")).toLocaleString() : "not synced yet on this device") + "</p>" +
           (rows || "<p>No activity yet.</p>") +
-          '<button id="sh-activity-close" style="margin-top:12px;border:0;border-radius:999px;background:#a34a28;color:#fff;padding:10px 18px;font-weight:700">Close</button>';
+          '<button id="sh-activity-close" class="cancel-btn" style="margin-top:12px">Close</button>';
       } catch (e) { panel.innerHTML = "<strong>Activity</strong><p>Couldn't load activity.</p>"; }
       const c = panel.querySelector("#sh-activity-close");
       if (c) c.onclick = () => { panel.style.display = "none"; };

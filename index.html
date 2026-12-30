@@ -2810,6 +2810,40 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 #btn-tag-batch:disabled{opacity:.45}
 #panel-tag .tag-more .tag-swipe-hint{margin:10px 0 0}
 #panel-tag.face-picking .tag-more{display:none}
+
+/* Back / close / cancel: one component language everywhere (v1.42.2).
+   Back = destination pill top-left; Close = 44px circle top-right in
+   sheets; Cancel = quiet pill beside the primary. Same icon, type,
+   radius, shadow and 44px target on every surface. */
+.back-btn,.close-btn,.cancel-btn{font-family:var(--sans);font-size:15px;font-weight:700;
+  line-height:1;color:var(--ink);background:var(--card);border:1px solid var(--line);
+  box-shadow:var(--sh1);cursor:pointer;-webkit-tap-highlight-color:transparent;
+  transition:transform var(--d-micro) ease,background .16s ease,border-color .16s ease,color .16s ease}
+.back-btn{display:inline-flex;align-items:center;gap:8px;min-width:44px;min-height:44px;
+  border-radius:999px;padding:5px 15px 5px 6px;flex:none;white-space:nowrap}
+.back-btn .back-ic{width:32px;height:32px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:var(--terra-soft);color:var(--terra-d)}
+.back-btn .back-ic svg,.close-btn svg{width:18px;height:18px;display:block}
+.back-btn:hover,.close-btn:hover,.cancel-btn:hover{border-color:color-mix(in srgb,var(--terra) 45%,var(--line));background:var(--surface)}
+.back-btn:active,.close-btn:active,.cancel-btn:active{transform:scale(.96)}
+.back-btn:focus-visible,.close-btn:focus-visible,.cancel-btn:focus-visible{outline:3px solid color-mix(in srgb,var(--terra) 55%,transparent);outline-offset:2px}
+.close-btn{width:44px;height:44px;min-width:44px;min-height:44px;border-radius:50%;padding:0;
+  display:grid;place-items:center;flex:none;color:var(--muted)}
+.cancel-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;
+  border-radius:999px;padding:10px 18px;color:var(--muted);background:transparent;box-shadow:none}
+.cancel-btn--wide{width:calc(100% - 32px);margin:8px 16px 0}
+.flow-head .back-btn,.detail-head .back-btn{margin-top:0}
+#panel-tag .flow-head{padding-inline:16px}
+.sheet-actions{align-items:center}
+.sheet-actions .cancel-btn{min-height:52px}
+.memory-modal-card .close-btn{margin-left:auto}
+#viewer .viewer-head .back-btn{flex:none}
+@media (prefers-color-scheme:dark){
+  .back-btn,.close-btn{background:var(--surface);color:var(--ink)}
+  .back-btn .back-ic{background:var(--terra-soft);color:var(--terra)}
+  .cancel-btn{color:var(--muted)}
+}
+@media (prefers-reduced-motion:reduce){.back-btn,.close-btn,.cancel-btn{transition:none}}
 </style>
 
 </head>
@@ -2928,7 +2962,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
     <div class="topbar">
       <div class="mock-strip"><span class="brand"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span class="brand-word"><span class="brand-name slim-tab">Search</span></span></span><span class="mock-pill">ON THIS DEVICE</span></div>
     </div>
-    <div class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="People, memories, captions, ages…" aria-label="Search photos by people, Memory, age, filename, caption or date" autocomplete="off"><button class="search-clear" id="search-clear" aria-label="Clear search">✕</button></div>
+    <div class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="People, memories, captions, ages…" aria-label="Search photos by people, Memory, age, filename, caption or date" autocomplete="off"><button class="close-btn search-clear" id="search-clear" aria-label="Clear search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
     <p class="results" id="search-results-line"></p>
     <div id="search-home"></div>
     <div id="search-results" aria-live="polite"></div>
@@ -3017,7 +3051,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
         </div>
         <div class="file-list" id="file-list"></div>
         <p class="add-status-note" style="text-align:center">You can leave — processing carries on.</p>
-        <button class="ghost-cta" id="btn-cancel-add" style="margin-top:8px">Stop adding — keep what's read so far</button>
+        <button class="cancel-btn cancel-btn--wide" id="btn-cancel-add">Stop adding — keep what's read so far</button>
       </div>
       <div id="add-done" hidden>
         <div class="done-hero">
@@ -3038,7 +3072,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
     <!-- TAG / BURST / DUPLICATES (mock flow screens) -->
     <section id="panel-tag" class="hidden">
       <div class="flow-head">
-        <button class="back-btn" data-goto="piles" aria-label="Back to Sort piles">← Sort</button>
+        <button class="back-btn" data-goto="piles" aria-label="Back to Sort piles"><span class="back-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></span><span>Sort</span></button>
         <div><h2 id="tag-title">Tag</h2><small id="tag-subtitle">Step 3 of 4</small></div>
         <span class="mock-pill">ON THIS DEVICE</span>
       </div>
@@ -3136,7 +3170,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
           <p class="small muted" style="margin-top:10px">5–15 clear photos each, facing the camera.</p>
           <div class="row" style="margin-top:14px">
             <button class="btn primary" id="btn-face-on">Turn on &amp; auto-tag faces</button>
-            <button class="btn hidden" id="btn-face-cancel">Cancel face check</button>
+            <button class="cancel-btn hidden" id="btn-face-cancel">Cancel face check</button>
             <button class="btn" id="btn-face-clear">Clear all reference sets</button>
           </div>
           <div id="face-status" class="small" style="margin-top:12px" aria-live="polite"></div>
@@ -3158,7 +3192,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
     <!-- PROMOTE / EXPORT (mock step 4) -->
     <section id="panel-export" class="hidden">
       <div class="flow-head">
-        <button class="back-btn" data-goto="piles" aria-label="Back to Sort piles">← Sort</button>
+        <button class="back-btn" data-goto="piles" aria-label="Back to Sort piles"><span class="back-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></span><span>Sort</span></button>
         <div><h2>Promote</h2><small>Step 4 of 4</small></div>
         <span class="mock-pill">ON THIS DEVICE</span>
       </div>
@@ -3215,6 +3249,10 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 /* ============ helpers ============ */
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const BACK_ICON='<span class="back-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></span>';
+const CLOSE_ICON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+const backBtnHTML=(label,attrs)=>'<button class="back-btn" '+(attrs||"")+' aria-label="'+(label==="Back"?"Back from photo viewer":"Back to "+esc(label))+'">'+BACK_ICON+'<span>'+esc(label)+'</span></button>';
+const closeBtnHTML=(attrs,label)=>'<button class="close-btn" '+(attrs||"")+' aria-label="'+esc(label||"Close")+'">'+CLOSE_ICON+'</button>';
 const isSharedMode=()=>!!window.__arkpileSharedMode||document.documentElement.classList.contains("arkpile-shared-mode");
 let toastTimer=null;
 function toast(msg,ms){const t=$("#toast");t.textContent=msg;t.classList.remove("hidden");clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.add("hidden"),ms||3400);}
@@ -5446,9 +5484,10 @@ function renderCollection(kind,keepScroll){
   const note=kind==="favourites"
     ?"Incl. burst keepers (same star)."
     :"Delete-marked only. Delete all permanently removes staging originals + previews and the catalog entry; a promoted item's Glacier archive original is kept, never deleted.";
-  box.innerHTML='<div class="row between"><h3>'+title+' · '+items.length+'</h3>'+
+  box.innerHTML='<div class="row between">'+backBtnHTML("Sort",'id="collection-close"')+
+    '<h3 style="flex:1">'+title+' · '+items.length+'</h3>'+
     '<span class="row">'+(state.undoStack.length?'<button class="btn small-btn" id="collection-undo">↩ Undo</button>':"")+
-    '<button class="btn small-btn ghost" id="collection-close">Close</button></span></div>'+
+    '</span></div>'+
     '<p class="small muted" style="margin-top:6px">'+note+'</p>'+
     (kind==="del"?'<button class="btn danger" id="collection-delete-all" style="margin:10px 16px 4px;min-height:44px">Delete all '+items.length+' rejects permanently</button>':"")+
     '<div class="collection-grid">'+items.map(it=>
@@ -5603,7 +5642,7 @@ function renderBurstReview(){
     box.innerHTML='<div class="empty"><div class="big" aria-hidden="true">🌿</div>'+
       '<h3 style="margin-top:8px">No bursts here</h3>'+
       '<p class="muted" style="margin-top:6px">No similar shots in this batch.</p>'+
-      '<p style="margin-top:14px"><button class="btn" data-goto="piles">Back to piles</button></p></div>';
+      '<p style="margin-top:14px">'+backBtnHTML("Piles",'data-goto="piles"')+'</p></div>';
     bindGoto(box);return;
   }
   state.burstIdx=Math.max(0,Math.min(state.burstIdx,groups.length-1));
@@ -5666,7 +5705,7 @@ function renderBurstReview(){
       '<button class="btn" id="burst-keep-all">Keep all ★</button>'+
       '<button class="btn" id="burst-reject-all">Reject all</button>'+
       (group.reviewed?'<button class="btn ghost" id="burst-reopen">Reopen this burst</button>':"")+
-      '<button class="btn ghost" data-goto="piles">Piles ('+left+' left)</button>'+
+      backBtnHTML("Piles ("+left+" left)",'data-goto="piles"')+
     '</div>'+
     '<p class="tiny muted" style="margin:10px 16px 0">Nothing is deleted here.</p>';
   bindGoto(box);
@@ -6328,7 +6367,7 @@ function facePickerHTML(x,idx,rememberId,canRemember,bulkCountOverride){
         '✕ Dismiss all '+unknownCount+' unknown boxes in this '+(isVid?"video":"photo")+'</button></p>'
       :"")+
     learnHTML+
-    '<p style="margin-top:10px"><button class="btn small-btn ghost" data-face-choice="cancel">Cancel</button></p></div>';
+    '<p style="margin-top:10px"><button class="cancel-btn" data-face-choice="cancel">Cancel</button></p></div>';
 }
 
 /* ---- add a missed face: draw a box around a face the detector missed ----
@@ -6375,7 +6414,7 @@ function startMissedFaceDraw(opts){
       '<button class="btn" data-missed-choice="not-family">Not family</button>'+
     '</div>'+learnHTML+
     '<div class="missed-status" aria-live="polite"></div>'+
-    '<p style="margin-top:10px"><button class="btn small-btn ghost" data-missed-choice="cancel">Cancel</button></p>';
+    '<p style="margin-top:10px"><button class="cancel-btn" data-missed-choice="cancel">Cancel</button></p>';
   opts.panelAnchorEl.insertAdjacentElement("afterend",panel);
   stage.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});
 
@@ -9598,7 +9637,7 @@ function enrolChoiceModal(opts){
         '<div class="fp-actions">'+
         '<button class="btn grow" id="fp-to-crop">Crop manually instead</button>'+
         '<button class="btn grow" id="fp-skip">Skip this photo</button>'+
-        '<button class="btn ghost" id="fp-stop">Stop adding</button></div>';
+        '<button class="cancel-btn" id="fp-stop">Stop adding</button></div>';
       const stage=$("#fp-stage");
       boxes.forEach((b,i)=>{
         const btn=document.createElement("button");
@@ -9632,7 +9671,7 @@ function enrolChoiceModal(opts){
         '<div class="fp-actions">'+
         '<button class="btn primary grow" id="fp-to-crop">Crop around '+esc(person)+'’s face</button>'+
         '<button class="btn grow" id="fp-skip">Skip this photo</button>'+
-        '<button class="btn ghost" id="fp-stop">Stop adding</button></div>';
+        '<button class="cancel-btn" id="fp-stop">Stop adding</button></div>';
       $("#fp-to-crop").addEventListener("click",()=>{if(!busy)renderCrop(false);});
       wireCommon();
     }
@@ -9649,9 +9688,9 @@ function enrolChoiceModal(opts){
         '<div class="fp-status" id="fp-status" aria-live="polite"></div>'+
         '<div class="fp-actions">'+
         '<button class="btn primary grow" id="fp-use-crop">Use this crop</button>'+
-        (fromPick?'<button class="btn grow" id="fp-back">Back to faces</button>':"")+
+        (fromPick?backBtnHTML("Faces",'id="fp-back"'):"")+
         '<button class="btn grow" id="fp-skip">Skip this photo</button>'+
-        '<button class="btn ghost" id="fp-stop">Stop adding</button></div>';
+        '<button class="cancel-btn" id="fp-stop">Stop adding</button></div>';
       const stage=$("#fp-stage"),slider=$("#fp-size"),preview=$("#fp-preview");
       const box=document.createElement("div");
       box.className="fp-cropbox";box.id="fp-cropbox";
@@ -10063,7 +10102,7 @@ function openClearLibraryConfirm(){
     '<div class="row" style="margin-top:12px">'+
       '<button class="btn small-btn" id="btn-clear-export-first">Export catalog JSON first</button>'+
       '<span class="grow"></span>'+
-      '<button class="btn small-btn" id="btn-clear-cancel">Cancel</button>'+
+      '<button class="cancel-btn" id="btn-clear-cancel">Cancel</button>'+
       '<button class="btn small-btn danger-solid" id="btn-clear-confirm">Yes, clear '+(n?"all "+n:"previews")+'</button>'+
     '</div>'+
     '<div id="clear-library-status" aria-live="polite" style="margin-top:10px"></div>';
@@ -11050,7 +11089,7 @@ function backToPhotos(){
   showLibDetail({type:"photos"});
 }
 function detailBackHTML(label){
-  return '<button class="btn small-btn ghost" data-detail-back>← '+esc(label)+'</button>';
+  return backBtnHTML(label,"data-detail-back");
 }
 function renderLibDetail(rows){
   const detail=$("#lib-detail"),photos=$("#lib-photos-view");
@@ -11151,7 +11190,7 @@ function renderLibDetail(rows){
     const child=view.child,months=view.months;
     const bucket=ageBucketsFor(child,rows).find(b=>b.months===months);
     const members=bucket?bucket.rows:[];
-    detail.innerHTML='<button class="btn small-btn ghost" data-detail-back>← '+child+' growing up</button>'+
+    detail.innerHTML=backBtnHTML(child+" growing up","data-detail-back")+
       '<div class="detail-head"><div><h3>'+esc(ageLabel(child,months))+'</h3>'+
       '<p class="small muted" style="margin-top:4px">'+members.length+' item'+(members.length===1?"":"s")+
       ' · '+esc(ageBucketRangeText(child,months))+' · oldest first</p>'+
@@ -11206,7 +11245,7 @@ function renderSelectBar(){
     (target
       ?'<button class="btn primary small-btn grow" id="select-add-target" '+(n?"":"disabled")+'>Add to “'+esc(target.name)+'”</button>'
       :'<button class="btn primary small-btn grow" id="select-add-memory" '+(n?"":"disabled")+'>🗂 Add to Memory</button>')+
-    (n?'<button class="btn small-btn" id="select-clear" aria-label="Clear selection">✕</button>':"")+
+    (n?closeBtnHTML('id="select-clear"',"Clear selection"):"")+
     '<button class="btn small-btn ghost" id="select-done">Done</button></div>';
   const addBtn=$("#select-add-memory");
   if(addBtn)addBtn.addEventListener("click",e=>{
@@ -11286,7 +11325,7 @@ function openMemoryPicker(hashes,opts){
   openMemoryModal(
     '<div class="row between"><div><h3 id="memory-modal-title">Add to Memory</h3>'+
     '<p class="small muted" style="margin-top:3px">'+list.length+' item'+(list.length===1?"":"s")+' · tap to add/remove</p></div>'+
-    '<button class="btn nav-arrow" data-memory-close aria-label="Close">✕</button></div>'+
+    closeBtnHTML("data-memory-close","Close")+'</div>'+
     '<div id="memory-pick-status" class="small" style="margin-top:10px" aria-live="polite"></div>'+
     (mems.length
       ?'<div class="memory-pick-list">'+mems.map(mem=>memoryPickerRowHTML(mem,list)).join("")+'</div>'
@@ -11371,7 +11410,7 @@ function openCoverPicker(title,members,currentHash,onPick,returnFocus,currentFoc
     openMemoryModal(
       '<div class="row between"><div><h3 id="memory-modal-title">'+esc(title)+'</h3>'+
       '<p class="small muted" style="margin-top:3px">Tap a photo, then tap where the faces are.</p></div>'+
-      '<button class="btn nav-arrow" data-memory-close aria-label="Close">✕</button></div>'+
+      closeBtnHTML("data-memory-close","Close")+'</div>'+
       '<div class="cover-picker"><button type="button" class="cover-pick" data-cover-choice="" aria-pressed="'+
         String(!currentHash)+'">Auto</button>'+
       members.slice(0,120).map(r=>{
@@ -11404,7 +11443,7 @@ function openCoverPicker(title,members,currentHash,onPick,returnFocus,currentFoc
     openMemoryModal(
       '<div class="row between"><div><h3 id="memory-modal-title">Where are the faces?</h3>'+
       '<p class="small muted" style="margin-top:3px">Tap or drag the marker onto the faces.</p></div>'+
-      '<button class="btn nav-arrow" data-memory-close aria-label="Close">✕</button></div>'+
+      closeBtnHTML("data-memory-close","Close")+'</div>'+
       '<div class="focal-stage" id="focal-stage" tabindex="0" role="slider" '+
       'aria-label="Cover focal point. Use arrow keys to move it." aria-valuetext="">'+
       '<img id="focal-img" src="'+preview+'" alt="Cover photo — tap where the faces are">'+
@@ -11415,7 +11454,7 @@ function openCoverPicker(title,members,currentHash,onPick,returnFocus,currentFoc
       '<figure class="focal-preview focal-square"><div class="fp-crop"><img data-focal-preview src="'+preview+'" alt=""></div><figcaption>Square</figcaption></figure>'+
       '</div>'+
       '<div class="focal-actions">'+
-      '<button type="button" class="btn" id="focal-back">← Photos</button>'+
+      backBtnHTML("Photos",'type="button" id="focal-back"')+
       (faceFocal?'<button type="button" class="btn" id="focal-faces">◎ Centre on faces</button>':"")+
       '<button type="button" class="btn primary" id="focal-save">Save cover</button></div>',
       "#focal-stage",()=>{refreshAfterMemoryChange();},returnFocus);
@@ -11509,7 +11548,7 @@ function openMemoryForm(mem,opts){
   openMemoryModal(
     '<div class="row between"><div><h3 id="memory-modal-title">'+(isEdit?"Edit Memory":"New Memory")+'</h3>'+
     (isEdit?"":'<p class="small muted" style="margin-top:3px">e.g. Swimming, 4th birthday</p>')+'</div>'+
-    '<button class="btn nav-arrow" data-memory-close aria-label="Close">✕</button></div>'+
+    closeBtnHTML("data-memory-close","Close")+'</div>'+
     '<form id="memory-form" class="memory-form">'+
     '<label class="field" for="memory-name">Name</label>'+
     '<input type="text" id="memory-name" maxlength="80" placeholder="e.g. Swimming" autocomplete="off" value="'+
@@ -11532,7 +11571,7 @@ function openMemoryForm(mem,opts){
     '<div id="memory-form-status" class="small" style="margin-top:12px" aria-live="polite"></div>'+
     '<div class="sheet-actions"><button class="btn primary grow" type="submit" id="memory-form-submit">'+
       (isEdit?"Save Memory":"Create & pick photos")+'</button>'+
-    '<button class="btn" type="button" data-memory-close>Cancel</button></div></form>'+
+    '<button class="cancel-btn" type="button" data-memory-close>Cancel</button></div></form>'+
     (isEdit?'<div class="viewer-remove"><div class="row between"><div><b>Delete this Memory</b>'+
       '<p class="tiny muted" style="margin-top:2px">Photos stay in your Library.</p></div>'+
       '<button class="btn small-btn danger" id="memory-form-delete">Delete Memory</button></div></div>':""),
@@ -11595,7 +11634,7 @@ function openMemoryDeleteConfirm(mem,returnFocus){
     '<h3 id="memory-modal-title">Delete “'+esc(mem.name)+'”?</h3>'+
     '<p class="small" style="margin-top:8px">Its '+n+' item'+(n===1?"":"s")+' stay in your Library. Can\'t be undone.</p>'+
     '<div class="sheet-actions" style="justify-content:flex-end">'+
-    '<button class="btn" data-memory-close>Cancel</button>'+
+    '<button class="cancel-btn" data-memory-close>Cancel</button>'+
     '<button class="btn danger-solid" id="memory-delete-yes">Yes, delete Memory</button></div>',
     "[data-memory-close]",
     ()=>{refreshAfterMemoryChange();},
@@ -12255,10 +12294,10 @@ function renderViewer(direction){
         :'Re-add the original and a copy is kept here.')+'</p><button type="button" class="btn primary" id="viewer-readd-video">Re-add original to play</button></div>'
     :"";
   const viewerHTML=
-    '<div class="row between viewer-head"><div><h3>'+esc(d?d.toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"long",year:"numeric"}):"Photo")+'</h3>'+
+    '<div class="row between viewer-head">'+backBtnHTML("Back",'id="viewer-close"')+'<div><h3>'+esc(d?d.toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"long",year:"numeric"}):"Photo")+'</h3>'+
     '<p class="small muted" style="margin-top:2px">'+(state.viewerIdx+1)+' of '+state.viewerHashes.length+'</p>'+
     '<p id="viewer-sync-state" aria-live="polite"></p></div>'+
-    '<button class="btn nav-arrow" id="viewer-close" aria-label="Close viewer">✕</button></div>'+
+    '</div>'+
     '<div class="viewer-media'+(playableSrc?" has-video":"")+'" id="viewer-media"'+
       (!playableSrc&&!imgSrc&&previewPending(row.hash)
         ?' aria-busy="true" aria-label="'+(isHeicRow(row)?"Decoding HEIC":"Making preview")+'"':"")+'>' +
@@ -12360,7 +12399,7 @@ function renderViewer(direction){
         '<p class="small">Tags, marks, caption and preview go. Original and face references stay.'+
         (batch?' It stays in your Sort batch, tags reset.':'')+'</p>'+
         '<div class="row" style="margin-top:12px;justify-content:flex-end">'+
-          '<button class="btn small-btn" id="viewer-remove-cancel">Cancel</button>'+
+          '<button class="cancel-btn" id="viewer-remove-cancel">Cancel</button>'+
           '<button class="btn small-btn danger-solid" id="viewer-remove-yes">Yes, remove this photo</button>'+
         '</div>'+
         '<div id="viewer-remove-status" aria-live="polite" style="margin-top:10px"></div>'+
@@ -14917,7 +14956,7 @@ function afterViewer(){
   if(!card||!card.children.length)return;
   const head=card.querySelector(".viewer-head");
   const close=$("#viewer-close");
-  if(close){close.className="btn ghost small back-btn";close.textContent="← Back";close.setAttribute("aria-label","Back from photo viewer");}
+  if(close){close.className="back-btn";close.innerHTML=BACK_ICON+"<span>Back</span>";close.setAttribute("aria-label","Back from photo viewer");}
   if(head&&close&&head.firstElementChild!==close)head.insertBefore(close,head.firstElementChild);
   const boxesBtn=$("#viewer-toggle-boxes");
   if(head&&boxesBtn){
@@ -15107,9 +15146,9 @@ function afterExport(){
 function decorateDetail(){
   const detail=$("#lib-detail");if(!detail)return;
   const back=detail.querySelector("[data-detail-back]");
-  if(back&&!back.classList.contains("back-btn")){
-    const dest=back.textContent.replace(/^←\s*/,"").trim()||"Back";
-    back.className="back-btn";back.textContent="← "+dest;
+  if(back){
+    const dest=(back.querySelector("span:last-child")?.textContent||back.textContent.replace(/^←\s*/,"")).trim()||"Back";
+    back.className="back-btn";back.innerHTML=BACK_ICON+"<span>"+esc(dest)+"</span>";
     back.setAttribute("aria-label","Back to "+dest);
     const head=detail.querySelector(".detail-head");
     if(head)head.insertBefore(back,head.firstElementChild);
