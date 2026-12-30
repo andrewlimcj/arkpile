@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.5";
+const APP_VERSION = "1.46.6";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261230.enrol-feedback-ref-lanes";
+const APP_BUILD = "20261230.trace-poll-noise";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -1423,9 +1423,21 @@ export default {
           env.DB.prepare("SELECT hash FROM deleted_items").all().catch(() => ({ results: [] })),
         ]);
         const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
-        await slog("sync-bootstrap", "lite=" + !!u.searchParams.get("lite") +
+        /* Routine poll noise (server side): the 30s poll bootstraps
+           every cycle, logging an identical sync-bootstrap row under
+           the labelled-test activity each time. Log the first, and
+           any whose total/refs actually changed; identical repeats
+           within 5 min are suppressed. */
+        const bootDetail = "lite=" + !!u.searchParams.get("lite") +
           " total=" + (totalRow ? totalRow.n : 0) +
-          " refs=" + (refs.results || []).length, { auth: "server" });
+          " refs=" + (refs.results || []).length;
+        const recentBoot = await env.DB.prepare(
+          "SELECT id FROM upload_log WHERE activity_id=? AND stage='sync-bootstrap' AND reason=? AND ts>? LIMIT 1")
+          .bind(trace.activity, bootDetail,
+            new Date(Date.now() - 300000).toISOString())
+          .first().catch(() => null);
+        if (!recentBoot)
+          await slog("sync-bootstrap", bootDetail, { auth: "server" });
         return json({
           user, total: totalRow ? totalRow.n : 0,
           people: (people.results || []).filter(p => !["too-close","unmatched","not-family","family","unknown"].includes(String(p.name).toLowerCase())).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),

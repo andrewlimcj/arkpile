@@ -762,11 +762,53 @@
      in upload_log (kind=diag) so a hang is diagnosable without the phone.
      Fire-and-forget, throttled, never blocks or throws. */
   const beaconSeen = new Map();
+  /* Routine poll noise: the 30s sync poll re-emits merge/render/
+     backfill/heartbeat rows every cycle, which buried the real
+     story in labelled-test timelines while Andrew was face-picking
+     (enrollment4: 168 rows, most of them poll repeats). Routine
+     stages now emit their first occurrence per labelled test (per
+     5 min outside a test) and repeats are counted, not logged; one
+     poll-noise-suppressed summary per 5 min proves polling stayed
+     alive. Meaningful routine rows (changed>0, backfill candidates
+     >0, missing previews >0) and every error/invariant/fail stage
+     always pass — suppression must never hide a real event. */
+  const ROUTINE_POLL_STAGES = new Set(["merge-done", "render-done",
+    "backfill-check", "backfill-candidates", "heartbeat", "tag-preview"]);
+  const routineSeen = new Map();
+  let routineSuppressed = 0, routineSummaryAt = 0;
+  const routineMeaningful = (stage, detail) => {
+    const d = String(detail || "");
+    if (stage === "merge-done") return /changed=[1-9]/.test(d);
+    if (stage === "backfill-candidates") return /^[1-9]/.test(d);
+    if (stage === "tag-preview") return /missing=[1-9]/.test(d);
+    return false;
+  };
   function beacon(stage, detail, force, activityId) {
     try {
       const now = Date.now();
       const aid = activityId || window.__arkpileCurrentActivity ||
         window.__arkpileSessionId;
+      if (ROUTINE_POLL_STAGES.has(stage) &&
+          !routineMeaningful(stage, detail)) {
+        const testAid = /^test-/.test(aid) ? aid :
+          (window.__arkpileActiveTestActivity
+            ? window.__arkpileActiveTestActivity() : "");
+        const rKey = stage + "|" + (testAid || aid);
+        const windowMs = testAid ? Infinity : 300000;
+        if (routineSeen.has(rKey) &&
+            now - routineSeen.get(rKey) < windowMs) {
+          routineSuppressed++;
+          if (testAid && routineSuppressed >= 10 &&
+              now - routineSummaryAt >= 300000) {
+            routineSummaryAt = now;
+            const n = routineSuppressed; routineSuppressed = 0;
+            beacon("poll-noise-suppressed",
+              "n=" + n + " routine poll rows suppressed", true, testAid);
+          }
+          return;
+        }
+        routineSeen.set(rKey, now);
+      }
       const key = stage + "|" + aid;
       if (!force && now - (beaconSeen.get(key) || 0) < 10000) return;
       beaconSeen.set(key, now);

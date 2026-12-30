@@ -25,7 +25,11 @@
       wall-time (enrollment3: 20 crops sequential = 37s).
    G8 Enrolment selection feedback is immediate: spinner +
       "Preparing … 0 of N" same tick, counts advance while
-      materializing (30 Dec: ~10s silent after selecting). */
+      materializing (30 Dec: ~10s silent after selecting).
+   G9 Trace poll noise suppressed: routine sync/backfill/heartbeat
+      repeats under a labelled test emit once + one summary;
+      meaningful changes and errors always pass (enrollment4:
+      168-row timeline, mostly 30s-poll repeats). */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -453,6 +457,71 @@ await test("G8 enrolment preparing feedback immediate + counts advance", async (
   assert(beacons.some(b => b.startsWith("enrol-materialized") && /n=3/.test(b)),
     "enrol-materialized n=3 missing: " + JSON.stringify(beacons));
   return "same-tick spinner+0/3+progress, count advanced, enrol completed";
+});
+
+await test("G9 routine poll beacons suppressed under labelled test, errors pass", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  assert(/ROUTINE_POLL_STAGES/.test(shared) &&
+    /poll-noise-suppressed/.test(shared),
+    "shared.js routine poll suppression missing");
+  assert(/stage='sync-bootstrap' AND reason=\?/.test(worker),
+    "worker sync-bootstrap dedupe missing");
+  /* Functional: the beacon block verbatim, fetch captured. Simulate
+     poll cycles during a labelled test (human face-pick time). */
+  const block = shared.slice(shared.indexOf("const beaconSeen"),
+    shared.indexOf("window.__arkpileBeacon = beacon;"));
+  const out = await evaluate(`(() => {
+    const sent = [];
+    const realFetch = window.fetch;
+    window.fetch = (url, opts) => {
+      sent.push(JSON.parse(opts.body).stage);
+      return Promise.resolve({ ok: true });
+    };
+    window.__arkpileSessionId = "s-golden";
+    window.__arkpileCurrentActivity = "test-golden9";
+    window.__arkpileActiveTestActivity = () => "test-golden9";
+    const beacon = (() => { ${block} return beacon; })();
+    for (let i = 0; i < 5; i++)
+      beacon("merge-done", "changed=0 seen=0 catalog=0", true);
+    for (let i = 0; i < 5; i++)
+      beacon("backfill-candidates", "0/0", true);
+    for (let i = 0; i < 3; i++) beacon("heartbeat", "catalog=0", true);
+    beacon("merge-done", "changed=2 seen=2 catalog=2", true);
+    beacon("merge-done", "changed=2 seen=2 catalog=2", true);
+    beacon("backfill-candidates", "3/3", true);
+    beacon("invariant-alert", "reason=golden", true);
+    beacon("window-error", "stage=golden boom", true);
+    beacon("enrol-done", "added=1 total=1 skipped=0", true);
+    const duringTest = sent.slice();
+    /* Outside a test: routine repeats throttled to 5 min, not forever. */
+    window.__arkpileCurrentActivity = "sync-golden9";
+    window.__arkpileActiveTestActivity = () => "";
+    sent.length = 0;
+    beacon("merge-done", "changed=0 seen=0 catalog=0", true);
+    beacon("merge-done", "changed=0 seen=0 catalog=0", true);
+    const outsideTest = sent.slice();
+    window.fetch = realFetch;
+    return { duringTest, outsideTest };
+  })()`);
+  const count = (arr, s) => arr.filter(x => x === s).length;
+  assert(count(out.duringTest, "merge-done") === 3,
+    "merge-done rows " + JSON.stringify(out.duringTest) +
+    " want 1 routine + 2 meaningful");
+  assert(count(out.duringTest, "backfill-candidates") === 2,
+    "backfill rows want 1 routine + 1 meaningful: " +
+    JSON.stringify(out.duringTest));
+  assert(count(out.duringTest, "heartbeat") === 1,
+    "heartbeat rows want 1: " + JSON.stringify(out.duringTest));
+  assert(count(out.duringTest, "poll-noise-suppressed") === 1,
+    "summary rows want exactly 1: " + JSON.stringify(out.duringTest));
+  for (const s of ["invariant-alert", "window-error", "enrol-done"])
+    assert(count(out.duringTest, s) === 1, s + " must always pass");
+  assert(out.outsideTest.length === 1,
+    "outside test routine repeat not throttled: " +
+    JSON.stringify(out.outsideTest));
+  return "13 poll cycles -> 3 routine rows + 1 summary; " +
+    "meaningful/errors/enrol all passed";
 });
 
 const failed = results.filter(r => !r.ok);

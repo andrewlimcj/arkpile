@@ -972,7 +972,14 @@ async function main() {
     for (const m of [/__arkpileRunLanes/, /uploadLanes = Math\.min\(4/,
       /face-refs-up-start/, /upMs=/])
       assert(m.test(shared), "shared missing " + m);
-    return "enrol bytes materialized with immediate preparing feedback, geometry-safe boxes, test activity + bounded-lane ref sync";
+    /* Routine poll trace noise suppressed under labelled test. */
+    for (const m of [/ROUTINE_POLL_STAGES/, /poll-noise-suppressed/,
+      /routineMeaningful/])
+      assert(m.test(shared), "shared missing " + m);
+    const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
+    assert(/stage='sync-bootstrap' AND reason=\?/.test(worker),
+      "worker sync-bootstrap dedupe missing");
+    return "enrol bytes materialized with immediate preparing feedback, geometry-safe boxes, test activity + bounded-lane ref sync, poll trace noise suppressed";
   });
 
   /* ----- browser ----- */
