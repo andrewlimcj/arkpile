@@ -3156,8 +3156,8 @@ body.header-compact .brand.ark-settles .brand-tag{max-height:0;opacity:0;margin-
         <summary>Manage library &amp; stored previews</summary>
         <div class="details-body">
           <div class="row">
-            <button class="btn small-btn" id="btn-catalog-export">Export catalog JSON</button>
-            <button class="btn small-btn" id="btn-catalog-import">Import catalog JSON</button>
+            <button class="btn small-btn" id="btn-catalog-export">Back up tags and Memories</button>
+            <button class="btn small-btn" id="btn-catalog-import">Restore tags and Memories</button>
           </div>
           <p class="small muted" id="preview-storage-note" style="margin-top:14px">Checking stored previews…</p>
           <p style="margin-top:10px"><button class="btn small-btn" id="btn-clear-previews">Clear stored previews</button>
@@ -3165,7 +3165,7 @@ body.header-compact .brand.ark-settles .brand-tag{max-height:0;opacity:0;margin-
           <p class="small muted" id="video-storage-note" style="margin-top:8px"></p>
           <p style="margin-top:16px"><button class="btn small-btn danger" data-clear-library>Clear library</button></p>
           <p class="small muted" style="margin-top:8px">Removes the catalog, tags, Memories, previews, video copies and queued uploads from this device. Originals and face enrolments kept. You'll confirm first.</p>
-          <details style="margin-top:10px"><summary>What's stored on this device</summary><div class="details-body"><p class="small muted">Tags, Memories, previews, video copies and face data — only in this browser, never uploaded. Each device starts fresh. Catalog JSON carries tags and Memories only, no photos or face data. Clearing this site's browser data removes it all.</p></div></details>
+          <details style="margin-top:10px"><summary>What's stored on this device</summary><div class="details-body"><p class="small muted">Tags, Memories, previews, video copies and face data — only in this browser, never uploaded. Each device starts fresh. The tags backup may include names, birthdays, captions and face locations, but no originals, enrolment images or face descriptors. Clearing this site's browser data removes it all.</p></div></details>
         </div>
       </details>
     </div>
@@ -11146,9 +11146,9 @@ function exportCatalogJSON(){
     return false;
   }
   downloadBlob(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}),"arkpile-catalog.json");
-  $("#lib-status").innerHTML='<p><b>✓ Catalog downloaded</b> <span class="muted">'+data.entries.length+' entries, '+
-    data.memories.length+' Memor'+(data.memories.length===1?"y":"ies")+'. No photos or face data inside.</span></p>';
-  toast("Catalog downloaded ("+data.entries.length+" entries, "+data.memories.length+" Memories)");
+  $("#lib-status").innerHTML='<p><b>Backup download started</b> <span class="muted">'+data.entries.length+' entries, '+
+    data.memories.length+' Memor'+(data.memories.length===1?"y":"ies")+'. May include names, birthdays, captions and face locations — no originals or enrolment images. Check the file saved.</span></p>';
+  toast("Backup download started — check the file saved");
   return true;
 }
 function closeClearLibraryConfirm(returnFocus){
@@ -11188,7 +11188,7 @@ function openClearLibraryConfirm(){
     '</ul>'+
     '<p class="small muted" id="clear-export-note">'+(c.catalog||c.memories?"Back up tags first?":"")+'</p>'+
     '<div class="row" style="margin-top:12px">'+
-      (c.catalog||c.memories?'<button class="btn small-btn" id="btn-clear-export-first">Export catalog JSON first</button>':"")+
+      (c.catalog||c.memories?'<button class="btn small-btn" id="btn-clear-export-first">Back up tags and Memories first</button>':"")+
       '<span class="grow"></span>'+
       '<button class="cancel-btn" id="btn-clear-cancel">Cancel</button>'+
       '<button class="btn small-btn danger-solid" id="btn-clear-confirm">Yes, clear this device</button>'+
@@ -11200,7 +11200,7 @@ function openClearLibraryConfirm(){
   if(exportBtn)exportBtn.addEventListener("click",()=>{
     if(exportCatalogJSON()){
       const note=$("#clear-export-note");
-      if(note)note.innerHTML='<b>\u2713 Catalog downloaded.</b> Safe to clear now.';
+      if(note)note.innerHTML='<b>Download requested.</b> Check that the file is saved before clearing.';
     }
   });
   $("#btn-clear-confirm").addEventListener("click",confirmClearLibrary);
@@ -12903,24 +12903,54 @@ function catalogExportData(){
     ageCoverFocals:Object.assign({},state.ageCoverFocals),
   };
 }
-async function importCatalogData(data){
-  const entries=Array.isArray(data)?data:(data&&data.entries||[]);
-  const memoriesIn=Array.isArray(data)?[]:(data&&data.memories||[]);
+function validateCatalogBackup(data){
+  if(Array.isArray(data))return{entries:data,memories:[]};
+  if(!data||typeof data!=="object")throw new Error("unsupported backup format");
+  if(data.app&&data.app!=="arkpile")throw new Error("unsupported backup format");
+  if(data.version!=null&&(!isFinite(Number(data.version))||Number(data.version)>5))
+    throw new Error("unsupported backup version");
+  if(!Array.isArray(data.entries)&&!Array.isArray(data.memories))
+    throw new Error("unsupported backup format");
+  return{entries:Array.isArray(data.entries)?data.entries:[],
+    memories:Array.isArray(data.memories)?data.memories:[]};
+}
+function catalogEntrySig(r){
+  const c=Object.assign({},r);delete c.updated;
+  return JSON.stringify(c,Object.keys(c).sort());
+}
+function planCatalogImport(data){
+  const v=validateCatalogBackup(data);
+  const rows=v.entries.map(sanitizeCatalogEntry).filter(Boolean);
+  let fresh=0,unchanged=0,conflicts=0,newer=0;
+  rows.forEach(r=>{
+    const cur=state.catalog.get(r.hash);
+    if(!cur)fresh++;
+    else if(catalogEntrySig(cur)===catalogEntrySig(r))unchanged++;
+    else if((r.updated||"")>(cur.updated||""))newer++;
+    else conflicts++;
+  });
+  return{rows,memories:v.memories,fresh,unchanged,conflicts,newer,
+    skipped:v.entries.length-rows.length};
+}
+async function importCatalogData(data,opts){
+  opts=opts||{};
+  const plan=planCatalogImport(data);
+  const entries=plan.rows,memoriesIn=plan.memories;
   if(!entries.length&&!memoriesIn.length)throw new Error("no entries");
-  /* people travel with the catalog: adopt before sanitising strips tags */
   const discovered=[].concat(data&&Array.isArray(data.people)?data.people:[],
     Object.keys(cleanBirthdates(data&&data.birthdates)));
   entries.forEach(r=>{
-    if(!r||typeof r!=="object")return;
-    (Array.isArray(r.people)?r.people:[]).forEach(n=>discovered.push(n));
-    (Array.isArray(r.autoPeople)?r.autoPeople:[]).forEach(n=>discovered.push(n));
-    if(typeof r.who==="string"&&r.who!=="Family"&&r.who!=="Both boys")discovered.push(r.who);
+    (r.people||[]).forEach(n=>discovered.push(n));
+    (r.autoPeople||[]).forEach(n=>discovered.push(n));
   });
   adoptPeople(discovered);
-  let n=0,skipped=0,memoriesMerged=0;
-  for(let i=0;i<entries.length;i++){
-    const r=sanitizeCatalogEntry(entries[i]);
-    if(!r){skipped++;continue;}
+  let n=0,keptCurrent=0;
+  for(const r of entries){
+    const cur=state.catalog.get(r.hash);
+    const conflict=cur&&catalogEntrySig(cur)!==catalogEntrySig(r)&&
+      !((r.updated||"")>(cur.updated||""));
+    if(conflict&&!opts.useBackupConflicts){keptCurrent++;continue;}
+    if(cur&&catalogEntrySig(cur)===catalogEntrySig(r))continue;
     await catalogPut(r);n++;
     state.items.filter(it=>it.hash===r.hash).forEach(it=>{
       it.people=peopleOf(r);it.noPeople=isNoPeople(r);it.legacyFamily=!!r.legacyFamily;delete it._selection;
@@ -12944,6 +12974,7 @@ async function importCatalogData(data){
       queuePreview(it);
     });
   }
+  let memoriesMerged=0;
   for(const raw of memoriesIn){
     const incoming=cleanMemory(raw);
     if(!incoming)continue;
@@ -12951,7 +12982,6 @@ async function importCatalogData(data){
     if(!existing){
       await memoryPut(incoming);
     }else{
-      /* merge, never shrink: union of members; newer edit wins name/date/cover */
       const merged=Object.assign({},existing,{
         memberHashes:[...new Set(existing.memberHashes.concat(incoming.memberHashes))],
       });
@@ -12968,7 +12998,12 @@ async function importCatalogData(data){
   let birthdatesChanged=false;
   if(data&&data.birthdates){
     const incoming=cleanBirthdates(data.birthdates);
-    const merged=Object.assign({},state.birthdates,incoming);
+    /* Restore adds missing birthdates; it never overwrites a current
+       one unless the user chose the backup for conflicts. */
+    const merged=Object.assign({},state.birthdates);
+    Object.keys(incoming).forEach(k=>{
+      if(!merged[k]||opts.useBackupConflicts)merged[k]=incoming[k];
+    });
     if(JSON.stringify(merged)!==JSON.stringify(state.birthdates)){
       state.birthdates=merged;
       birthdatesChanged=true;
@@ -12985,13 +13020,15 @@ async function importCatalogData(data){
     }
   }
   if(data&&data.ageCoverFocals){
-    const incoming=cleanAgeCoverFocals(data.ageCoverFocals);
+    const incoming=cleanAgeCovers(data.ageCoverFocals);
     if(Object.keys(incoming).length){
       state.ageCoverFocals=Object.assign({},state.ageCoverFocals,incoming);
       await saveAgeCoversPersist();
     }
   }
-  return{entries:n,skipped,memories:memoriesMerged,birthdatesChanged};
+  return{entries:n,skipped:plan.skipped,memories:memoriesMerged,birthdatesChanged,
+    fresh:plan.fresh,unchanged:plan.unchanged,conflicts:plan.conflicts,
+    newer:plan.newer,keptCurrent};
 }
 
 /* ---- viewer ---- */
@@ -14152,20 +14189,40 @@ function exportPathFor(item){
 /* Same filename twice in one month (two phones, same IMG_ name) must not
    overwrite: later copies get a -2, -3 suffix, and the CSV records the
    exact path each copy was written to. */
-function exportPathsFor(sel){
-  const used=new Map(),paths=new Map();
+function exportPathsFor(sel,reserved){
+  /* Reserve every generated name too: IMG.jpg, IMG.jpg, IMG-2.jpg must
+     yield three distinct paths, never IMG-2 twice (review Increment 1).
+     Case-insensitive: common filesystems fold case. `reserved` seeds
+     names already present at the destination. */
+  const used=new Set((reserved||[]).map(p=>String(p).toLowerCase())),paths=new Map();
   sel.forEach(it=>{
-    let path=exportPathFor(it);
-    const seen=used.get(path)||0;
-    used.set(path,seen+1);
-    if(seen){
-      const dot=path.lastIndexOf(".");
-      path=dot>path.lastIndexOf("/")?path.slice(0,dot)+"-"+(seen+1)+path.slice(dot)
-        :path+"-"+(seen+1);
+    const base=exportPathFor(it);
+    let path=base,n=1;
+    while(used.has(path.toLowerCase())){
+      n++;
+      const dot=base.lastIndexOf(".");
+      path=dot>base.lastIndexOf("/")?base.slice(0,dot)+"-"+n+base.slice(dot)
+        :base+"-"+n;
     }
+    used.add(path.toLowerCase());
     paths.set(it.id,path);
   });
   return paths;
+}
+async function existingExportPaths(root,sel){
+  /* Names already in the destination Year/Month folders, so a repeat
+     export never overwrites an earlier or unrelated file. */
+  const found=[];
+  const dirs=new Set(sel.map(it=>exportPathFor(it).split("/").slice(0,-1).join("/")));
+  for(const d of dirs){
+    let dir=root,ok=true;
+    for(const part of d.split("/")){
+      try{dir=await dir.getDirectoryHandle(part);}catch(e){ok=false;break;}
+    }
+    if(!ok||!dir.values)continue;
+    try{for await(const h of dir.values())if(h.kind==="file")found.push(d+"/"+h.name);}catch(e){}
+  }
+  return found;
 }
 
 function renderReadyPile(c){
@@ -14321,20 +14378,33 @@ async function exportToFolder(){
   const written=[];const status=$("#export-status");
   setExportBusy(true,$("#btn-export-folder"),"Copying…");
   status.innerHTML=statusLine("Copying 0 of "+sel.length+"…",0);
-  const paths=exportPathsFor(sel);
+  const paths=exportPathsFor(sel,await existingExportPaths(root,sel));
   try{
     for(let i=0;i<sel.length;i++){
       const item=sel[i];const parts=paths.get(item.id).split("/");
       let dir=root;
       for(const part of parts.slice(0,-1))dir=await dir.getDirectoryHandle(part,{create:true});
-      const fh=await dir.getFileHandle(parts[parts.length-1],{create:true});
+      /* Never overwrite: if the name appeared since listing, bump it. */
+      let name=parts[parts.length-1],fh=null;
+      for(let n=2;!fh;n++){
+        try{await dir.getFileHandle(name); /* exists */
+          const dot=name.lastIndexOf(".");
+          name=dot>0?name.slice(0,dot)+"-"+n+name.slice(dot):name+"-"+n;
+        }catch(e){fh=await dir.getFileHandle(name,{create:true});}
+      }
       const writable=await fh.createWritable();
       await writable.write(item.file);await writable.close();
-      written.push({dir,name:parts[parts.length-1],path:paths.get(item.id)});
+      const after=await fh.getFile().catch(()=>null);
+      written.push({dir,name,path:parts.slice(0,-1).concat(name).join("/"),
+        itemId:item.id,priorStatus:item.status||"staging",
+        priorPromotedAt:item.promotedAt||"",
+        size:after?after.size:item.file.size,
+        lastModified:after?after.lastModified:0});
       status.innerHTML=statusLine("Copying "+(i+1)+" of "+sel.length+" — "+item.name,Math.round((i+1)/sel.length*100));
     }
     state.lastExport={written};
-    sel.forEach(it=>{it.status="archived";it.promotedAt=new Date().toISOString();saveItem(it);});
+    written.forEach(w=>{const it=sel.find(x=>x.id===w.itemId);
+      if(it){it.status="archived";it.promotedAt=new Date().toISOString();saveItem(it);}});
     renderLibrary();
     setExportBusy(false,$("#btn-export-folder"));
     status.innerHTML="";
@@ -14356,15 +14426,29 @@ async function undoExport(){
   if(!state.lastExport||state.exportBusy)return;
   const written=state.lastExport.written;
   setExportBusy(true,null);
-  let removed=0;
+  let removed=0,kept=0;
   for(let i=0;i<written.length;i++){
-    try{await written[i].dir.removeEntry(written[i].name);removed++;}catch(e){}
-    $("#export-status").innerHTML=statusLine("Removing copies… "+(i+1)+" of "+written.length,Math.round((i+1)/written.length*100));
+    const w=written[i];
+    try{
+      /* Remove only a file this run created and nobody edited since:
+         size/lastModified must still match the journal. */
+      const fh=await w.dir.getFileHandle(w.name);
+      const f=await fh.getFile();
+      if(f.size===w.size&&(!w.lastModified||f.lastModified===w.lastModified)){
+        await w.dir.removeEntry(w.name);removed++;
+        const it=state.items.find(x=>x.id===w.itemId);
+        if(it){it.status=w.priorStatus||"staging";
+          it.promotedAt=w.priorPromotedAt||"";saveItem(it);}
+      }else kept++;
+    }catch(e){kept++;}
+    $("#export-status").innerHTML=statusLine("Removing copies\u2026 "+(i+1)+" of "+written.length,Math.round((i+1)/written.length*100));
   }
   state.lastExport=null;
   setExportBusy(false,null);
+  renderLibrary();
   $("#export-done").innerHTML="";
-  $("#export-status").innerHTML='<p class="small"><b>✓ Undone.</b> '+removed+' exported cop'+(removed===1?"y":"ies")+' removed. Originals were never touched.</p>';
+  $("#export-status").innerHTML='<p class="small"><b>\u2713 Undone.</b> '+removed+' exported cop'+(removed===1?"y":"ies")+' removed'+
+    (kept?'; '+kept+' left in place (changed or missing since export)':"")+'. Originals were never touched.</p>';
   toast("Export undone");
 }
 
@@ -14441,12 +14525,12 @@ async function exportZip(){
       status.innerHTML=statusLine("Packing copies… "+Math.round(frac*100)+"%",frac*100);
     });
     downloadBlob(blob,"arkpile-photos.zip");
-    sel.forEach(it=>{it.status="archived";it.promotedAt=new Date().toISOString();saveItem(it);});
-    renderLibrary();
+    /* A browser download can't be verified here, so items are NOT
+       marked archived on ZIP — folder copy is the verified path. */
     setExportBusy(false,$("#btn-export-zip"));
     status.innerHTML="";
-    exportDone('<p><b>✓ ZIP downloaded</b> <span class="muted">'+sel.length+' copies + CSV. Originals untouched.</span></p>');
-    toast("✓ ZIP downloaded");
+    exportDone('<p><b>ZIP download started</b> <span class="muted">'+sel.length+' copies + CSV. Check the file saved before relying on it. Originals untouched.</span></p>');
+    toast("ZIP download started");
   }catch(e){
     setExportBusy(false,$("#btn-export-zip"));
     status.innerHTML='<p><b>ZIP stopped</b> <span class="muted">('+esc(e.message||"error")+'). Nothing downloaded. Try a smaller batch.</span></p>';
@@ -14981,24 +15065,49 @@ function init(){
     if(!file)return;
     const btn=$("#btn-catalog-import"),status=$("#lib-status");
     state.libraryNotice="";
-    setBusy(btn,true,"Importing…");
-    status.innerHTML=statusLine("Reading "+file.name+"…",null);
-    try{
-      const data=JSON.parse(await file.text());
-      const result=await importCatalogData(data);
-      setBusy(btn,false);
-      computePiles();
-      renderLibrary();updateSteps();renderBatchSummary();
-      if(state.step==="tag")renderTag();if(state.step==="piles")renderPiles();
-      status.innerHTML='<p><b>✓ Catalog imported</b> <span class="muted">'+result.entries+' entries, '+
-        result.memories+' Memor'+(result.memories===1?"y":"ies")+
-        (result.skipped?', '+result.skipped+' skipped':"")+'</span></p>';
-      toast("Catalog imported — "+result.entries+" entries, "+result.memories+" Memories");
-    }catch(err){
-      setBusy(btn,false);
-      status.innerHTML='<p><b>Couldn\'t read that file.</b> <span class="muted">Use the JSON from “Export catalog JSON”.</span></p>';
-      toast("That catalog file couldn't be read");
+    let data;
+    try{data=JSON.parse(await file.text());}
+    catch(err){
+      status.innerHTML='<p><b>Couldn\'t read that file.</b> <span class="muted">It isn\'t valid JSON — nothing was restored.</span></p>';
+      toast("That backup file couldn't be read");return;
     }
+    let plan;
+    try{plan=planCatalogImport(data);}
+    catch(err){
+      status.innerHTML='<p><b>Unsupported backup.</b> <span class="muted">'+esc(err.message)+' — nothing was restored.</span></p>';
+      toast("Unsupported backup — nothing restored");return;
+    }
+    const apply=async useBackup=>{
+      setBusy(btn,true,"Restoring\u2026");
+      try{
+        const result=await importCatalogData(data,{useBackupConflicts:useBackup});
+        setBusy(btn,false);
+        computePiles();
+        renderLibrary();updateSteps();renderBatchSummary();
+        if(state.step==="tag")renderTag();if(state.step==="piles")renderPiles();
+        status.innerHTML='<p><b>\u2713 Restored</b> <span class="muted">'+result.entries+' applied, '+
+          result.unchanged+' unchanged'+
+          (result.keptCurrent?', '+result.keptCurrent+' current edits kept':"")+
+          ', '+result.memories+' Memor'+(result.memories===1?"y":"ies")+
+          (result.skipped?', '+result.skipped+' skipped':"")+'</span></p>';
+        toast("Restore done — "+result.entries+" applied");
+      }catch(err){
+        setBusy(btn,false);
+        status.innerHTML='<p><b>Restore stopped.</b> <span class="muted">Storage error ('+esc(err.message||"error")+'). Re-running the same backup is safe.</span></p>';
+        toast("Restore stopped — safe to retry");
+      }
+    };
+    status.innerHTML='<p><b>Restore preview:</b> <span class="muted">'+plan.fresh+' new, '+
+      plan.newer+' newer in backup, '+plan.unchanged+' unchanged, '+
+      plan.conflicts+' conflict'+(plan.conflicts===1?"":"s")+' (current edit is newer), '+
+      plan.memories.length+' Memor'+(plan.memories.length===1?"y":"ies")+'.</span></p>'+
+      '<div class="row" style="margin-top:10px"><button class="btn primary small-btn" id="btn-import-keep">Restore, keep current edits</button>'+
+      (plan.conflicts?'<button class="btn small-btn" id="btn-import-backup">Use backup for conflicts</button>':"")+
+      '<button class="cancel-btn" id="btn-import-cancel">Cancel</button></div>';
+    $("#btn-import-keep").addEventListener("click",()=>apply(false));
+    const bb=$("#btn-import-backup");if(bb)bb.addEventListener("click",()=>apply(true));
+    $("#btn-import-cancel").addEventListener("click",()=>{
+      status.innerHTML='<p class="small muted">Restore cancelled — nothing changed.</p>';});
   });
   $("#input-catalog").addEventListener("cancel",()=>{
     $("#lib-status").innerHTML='<p class="small muted">No catalog file was chosen — nothing was imported.</p>';

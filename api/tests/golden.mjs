@@ -1711,6 +1711,77 @@ await test("G25 Push dedupe, taint, lean Promote, keeper not favourite", async (
   return "identical pushes skipped, no tainted fallback, lean Promote, keeper≠favourite";
 });
 
+
+await test("G26 Increment1 export/restore/burst integrity", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  for (const m of [/Reserve every generated name/, /existingExportPaths/,
+      /changed or missing since export/, /priorStatus/,
+      /ZIP download started/, /planCatalogImport/,
+      /Restore preview:/, /keep current edits/,
+      /Back up tags and Memories/, /Download requested\.<\/b> Check that the file is saved/])
+    assert(m.test(index), "increment1 index missing: " + m);
+  assert(!/No photos or face data inside/.test(index) &&
+    !/Safe to clear now/.test(index) && !/ZIP downloaded/.test(index),
+    "overstated backup/ZIP copy must be gone");
+  for (const m of [/e\.burstKeeper === true/, /promote-scan/,
+      /LIMIT 500 OFFSET/])
+    assert(m.test(worker), "increment1 worker missing: " + m);
+  assert(!/burstReviewed === true && !e\.fav/.test(worker),
+    "worker must not use fav as keeper");
+  const eligFn = worker.match(/function promoteEligibility\(row\) \{[\s\S]*?\n\}/)[0];
+  const out = await evaluate(`(async () => {
+    const d = new Date(2026, 11, 24);
+    const sel = ["IMG.jpg", "IMG.jpg", "IMG-2.jpg"].map((name, i) =>
+      ({ id: "e" + i, name, date: d }));
+    const paths = [...exportPathsFor(sel).values()];
+    const reserved = [...exportPathsFor(sel.slice(0, 1),
+      ["2026/12/IMG.jpg"]).values()];
+    const cur = sanitizeCatalogEntry({ hash: "hc", name: "a.jpg",
+      notes: "new caption", updated: "2026-12-01T00:00:00Z" });
+    state.catalog.set("hc", cur);
+    const backup = { app: "arkpile", version: 5, entries: [
+      { hash: "hc", name: "a.jpg", notes: "old caption",
+        updated: "2026-10-01T00:00:00Z" },
+      { hash: "hn", name: "b.jpg", notes: "fresh",
+        updated: "2026-10-01T00:00:00Z" }], memories: [] };
+    const plan = planCatalogImport(backup);
+    const res = await importCatalogData(backup, {});
+    const kept = state.catalog.get("hc").notes;
+    const added = state.catalog.get("hn") && state.catalog.get("hn").notes;
+    let versionErr = "";
+    try { planCatalogImport({ app: "arkpile", version: 99, entries: [] }); }
+    catch (e) { versionErr = e.message; }
+    ${eligFn}
+    const row = entry => ({ status: "staging", staging_key: "staging/x",
+      archive_key: "", delete_marked: 0,
+      entry_json: JSON.stringify(Object.assign(
+        { people: ["PersonA"], faceChecked: true, burstGroup: "burst-a",
+          burstReviewed: true }, entry)) });
+    return { paths, reserved, plan: { fresh: plan.fresh,
+        conflicts: plan.conflicts, unchanged: plan.unchanged },
+      kept, added, keptCurrent: res.keptCurrent, versionErr,
+      keeperEligible: promoteEligibility(row(
+        { burstKeeper: true, fav: false })).eligible,
+      favNonKeeper: promoteEligibility(row(
+        { burstKeeper: false, fav: true })).eligible,
+      legacyKeeper: promoteEligibility(row({ fav: true })).eligible };
+  })()`);
+  assert(new Set(out.paths).size === 3 &&
+    out.paths[0].endsWith("IMG.jpg") && out.paths[2].endsWith("IMG-2-2.jpg"),
+    "export paths " + JSON.stringify(out.paths));
+  assert(out.reserved[0].endsWith("IMG-2.jpg"),
+    "reserved destination " + JSON.stringify(out.reserved));
+  assert(out.plan.fresh === 1 && out.plan.conflicts === 1 &&
+    out.kept === "new caption" && out.added === "fresh" &&
+    out.keptCurrent === 1, "restore conflict " + JSON.stringify(out));
+  assert(/unsupported backup version/.test(out.versionErr),
+    "version gate " + out.versionErr);
+  assert(out.keeperEligible === true && out.favNonKeeper === false &&
+    out.legacyKeeper === true, "burst eligibility " + JSON.stringify(out));
+  return "3 distinct export paths, restore keeps newer, keeper≠fav server-side";
+});
+
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +
   (consoleErrors.length ? ` (console exceptions: ${consoleErrors.length})` : ""));

@@ -220,3 +220,20 @@ keeper is its own persisted burstKeeper flag: marking a keeper
 finishes the burst but never favourites; favouriting never
 finishes a burst. Legacy reviewed bursts migrate starred items
 to burstKeeper (fav kept as-is).
+
+Increment 1 integrity (v1.46.26): export path allocator reserves
+generated suffixes and destination names (IMG.jpg/IMG.jpg/IMG-2.jpg
+yield three distinct paths; repeat folder exports never overwrite).
+Folder export journals created files + prior catalog state; Undo
+removes only unedited files it created and restores prior status.
+ZIP says "download started" and no longer marks items archived
+unverified. Restore validates format/version, previews
+new/newer/unchanged/conflicts, keeps current edits by default
+(backup wins only on explicit choice), and birthdates are not
+overwritten by default. Backup copy is honest: names, birthdays,
+captions and face locations may be included; no originals or
+enrolment images; "download requested, check saved" before clear.
+Worker Promote eligibility uses explicit burstKeeper (legacy
+starred fallback only when the flag is absent) and pages past
+ineligible rows so a ready item beyond 500 older ineligible ones
+is reachable, matching preview.

@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.25";
+const APP_VERSION = "1.46.26";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261231.push-dedupe-keeper";
+const APP_BUILD = "20261231.increment1-integrity";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -736,7 +736,12 @@ function promoteEligibility(row) {
   /* Completion gate: never-checked faces must not archive on hand
      tags alone. noPeople is a human decision and settles it. */
   const uncheckedFaces = !e.faceChecked && !e.noPeople;
-  const burstReject = !!(e.burstGroup && e.burstReviewed === true && !e.fav);
+  /* Keeper is its own flag, never favourite (review Increment 1):
+     explicit burstKeeper wins; legacy rows without the flag fall
+     back to the old starred-keeper meaning. */
+  const burstKeeper = e.burstKeeper === true ||
+    (e.burstKeeper == null && !!e.fav);
+  const burstReject = !!(e.burstGroup && e.burstReviewed === true && !burstKeeper);
   const settled = people.length > 0 || !!e.noPeople;
   const reasons = [];
   if (row.status === "archived" && row.archive_key) reasons.push("already promoted");
@@ -1659,8 +1664,24 @@ export default {
           const ph = wanted.map(() => "?").join(",");
           rows = (await env.DB.prepare(`SELECT * FROM items WHERE hash IN (${ph})`).bind(...wanted).all()).results || [];
         } else {
-          rows = (await env.DB.prepare(
-            "SELECT * FROM items WHERE status IS NULL OR status IN ('staging','unpromoted') ORDER BY captured_at LIMIT 500").all()).results || [];
+          /* Page past ineligible rows: preview counts the whole pile,
+             so Promote must reach a ready item beyond 500 older
+             ineligible ones. Bounded: 500 eligible per request. */
+          rows = [];
+          let offset = 0, scanned = 0;
+          while (rows.length < 500) {
+            const page = (await env.DB.prepare(
+              "SELECT * FROM items WHERE status IS NULL OR status IN ('staging','unpromoted') ORDER BY captured_at, hash LIMIT 500 OFFSET ?")
+              .bind(offset).all()).results || [];
+            if (!page.length) break;
+            scanned += page.length; offset += page.length;
+            for (const r of page) {
+              if (promoteEligibility(r).eligible) rows.push(r);
+              if (rows.length >= 500) break;
+            }
+            if (page.length < 500) break;
+          }
+          await slog("promote-scan", "scanned=" + scanned + " eligible=" + rows.length, { auth: "server" });
         }
         await slog("promote-start", "candidates=" + rows.length, { auth: "server" });
         const results = [];
