@@ -88,6 +88,7 @@
   };
   const pendingPush = new Map();       // hash -> {entry, timer}
   const ackedPushSig = new Map();      // hash -> signature server last acked/merged
+  const ackedPushEntry = new Map();    // hash -> entry server last acked/merged (diff base)
   const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]")); window.__arkpileKnownRemote = knownRemote;
   window.__arkpileIsShared = hash => knownRemote.has(hash);
   /* Boot sync must settle before any local-only UI: knownRemote is
@@ -1299,7 +1300,8 @@
     if (!r.ok) {
       try { beacon("api-error", path.split("?")[0] + " HTTP " + r.status +
         " " + String(data.error || "").slice(0, 80), true, activityId); } catch (_) {}
-      throw new Error(data.error || ("HTTP " + r.status));
+      const e = new Error(data.error || ("HTTP " + r.status));
+      e.status = r.status; e.data = data; throw e;
     }
     return data;
   }
@@ -1648,9 +1650,91 @@
     };
   }
 
+  /* ---------- Memories outbox (review Increment 2) ----------
+     Shared Memory writes are durable + visible: queued in
+     localStorage, retried on pull, never silently dropped. */
+  let memoryOutbox = {};
+  try { memoryOutbox = JSON.parse(localStorage.getItem("arkpile_memory_outbox") || "{}") || {}; } catch (e) {}
+  const saveMemoryOutbox = () => { try {
+    localStorage.setItem("arkpile_memory_outbox", JSON.stringify(memoryOutbox));
+  } catch (e) {} };
+  function queueMemoryOp(op) {
+    memoryOutbox[op.id] = { ...op, at: Date.now() };
+    saveMemoryOutbox();
+    flushMemoryOutbox().catch(() => {});
+  }
+  let memoryFlushBusy = false;
+  async function flushMemoryOutbox() {
+    if (memoryFlushBusy || !me) return;
+    memoryFlushBusy = true;
+    try {
+      for (const op of Object.values(memoryOutbox)) {
+        try {
+          if (op.kind === "put") {
+            const out = await api("/api/memories/" + op.id, { method: "PUT",
+              body: JSON.stringify({ memory: op.memory,
+                baseVersion: op.memory && op.memory._version }) });
+            const local = state.memories.get(op.id);
+            if (local) { local._version = out.version; local._synced = true;
+              local.updated = out.updated || local.updated;
+              const wasApplying = applyingRemote; applyingRemote = true;
+              try { await memoryPut(local); } finally { applyingRemote = wasApplying; } }
+          } else {
+            await api("/api/memories/" + op.id, { method: "DELETE" });
+          }
+          delete memoryOutbox[op.id]; saveMemoryOutbox();
+        } catch (e) {
+          if (e && e.status === 409 && e.data && e.data.deleted) {
+            delete memoryOutbox[op.id]; saveMemoryOutbox();
+            const wasApplying = applyingRemote; applyingRemote = true;
+            try { await memoryDeletePersist(op.id); } finally { applyingRemote = wasApplying; }
+            banner("That Memory was deleted on another device.", 5000);
+          } else if (e && (e.status === 409 || e.status === 413)) {
+            delete memoryOutbox[op.id]; saveMemoryOutbox();
+            banner("Memory sync needs attention: " + friendly(e), 7000);
+            beacon("memory-sync-conflict", "status=" + e.status, true);
+          } else {
+            setStatus("Memory sync pending — will retry", false);
+            beacon("memory-sync-pending", friendly(e), true);
+            break;
+          }
+        }
+      }
+    } finally { memoryFlushBusy = false; }
+  }
+  window.__arkpileFlushMemoryOutbox = flushMemoryOutbox;
+  async function reconcileMemories(serverMemories, deletedIds) {
+    const serverIds = new Set();
+    const deleted = new Set(deletedIds || []);
+    for (const m of serverMemories || []) {
+      serverIds.add(m.id);
+      if (memoryOutbox[m.id]) continue; // pending local edit wins until acked
+      const clean = { ...m, _version: m.version != null ? m.version : m._version,
+        _synced: true };
+      const prev = state.memories.get(m.id);
+      state.memories.set(m.id, clean);
+      if (!prev || prev.updated !== clean.updated || prev._version !== clean._version) {
+        const wasApplying = applyingRemote; applyingRemote = true;
+        try { await memoryPut(clean); } finally { applyingRemote = wasApplying; }
+      }
+    }
+    for (const [id, local] of [...state.memories]) {
+      if (serverIds.has(id) || memoryOutbox[id]) continue;
+      if (deleted.has(id) || local._synced) {
+        const wasApplying = applyingRemote; applyingRemote = true;
+        try { await memoryDeletePersist(id); } finally { applyingRemote = wasApplying; }
+      } else {
+        queueMemoryOp({ kind: "put", id, memory: local }); // adopt local-only
+      }
+    }
+  }
+
   /* ---------- pull / merge (scale: paginated first pull, delta poll) ---------- */
-  let syncWatermark = localStorage.getItem("arkpile_sync_watermark") || "";
-  function mergeItems(items) {
+  const storedWatermark = localStorage.getItem("arkpile_sync_watermark") || "";
+  /* Legacy timestamp watermarks can skip tied rows: force one full
+     pull, then checkpoint on the server change sequence. */
+  let syncWatermark = /^seq:\d+$/.test(storedWatermark) ? storedWatermark : "";
+  async function mergeItems(items) {
     let changed = 0;
     const toPersist = [];
     for (const item of items) {
@@ -1669,6 +1753,7 @@
           prev.rejectKey !== clean.rejectKey) toPersist.push(clean);
       state.catalog.set(item.hash, clean);
       ackedPushSig.set(item.hash, pushSignature(clean));
+      ackedPushEntry.set(item.hash, clean);
       if (item.preview_url) {
         if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
         window.__arkpileSharedPreviews.set(item.hash, item.preview_url);
@@ -1697,10 +1782,16 @@
       });
     }
     if (toPersist.length) {
-      const persist = window.ArkPileCatalogPutMany
-        ? window.ArkPileCatalogPutMany(toPersist)
-        : Promise.all(toPersist.map(e => catalogPut(e)));
-      persist.catch(e => beacon("catalog-persist-fail", friendly(e), true));
+      /* Checkpoint rule: the delta watermark is saved only after
+         this page commits to IndexedDB. A failed/closed-tab write
+         leaves the old watermark, so the page re-pulls. */
+      try {
+        if (window.ArkPileCatalogPutMany) await window.ArkPileCatalogPutMany(toPersist);
+        else await Promise.all(toPersist.map(e => catalogPut(e)));
+      } catch (e) {
+        beacon("catalog-persist-fail", friendly(e), true);
+        throw e;
+      }
     }
     return changed;
   }
@@ -1827,37 +1918,40 @@
       syncWatermark = "";
       firstPage = await api("/api/items/page?limit=500");
     }
+    await flushMemoryOutbox().catch(() => {});
     applyingRemote = true;
     try {
       const names = data.people.map(p => p.name).filter(n => !["too-close","unmatched","not-family","family","unknown"].includes(String(n).toLowerCase()));
       if (names.length && JSON.stringify(names) !== JSON.stringify(PEOPLE)) setPeople(names);
       data.people.forEach(p => { if (p.birthdate) state.birthdates[p.name] = p.birthdate; });
-      for (const m of data.memories) state.memories.set(m.id, m);
+      await reconcileMemories(data.memories, data.deleted_memory_ids);
       let changed = 0; const seenItems = []; let wasFullPull = !syncWatermark;
       if (!syncWatermark) {
         knownRemote.clear();   // full paginated pull is authoritative
         let page = firstPage, loaded = 0;
+        const fullSnapshot = page.snapshot || page.watermark || "";
         for (;;) {
-          changed += mergeItems(page.items);
+          changed += await mergeItems(page.items);
           seenItems.push(...page.items);
           loaded += page.items.length;
           if (page.total > 500) setTask("sync", "Loading shared pile… " + loaded + " of " + page.total);
           if (page.total != null) serverTotal = page.total;
-          if (page.watermark) syncWatermark = page.watermark;
-          if (!page.next_cursor) break;
+          if (!page.next_cursor) { if (fullSnapshot) syncWatermark = fullSnapshot; break; }
           page = await api("/api/items/page?limit=500&cursor=" +
             encodeURIComponent(page.next_cursor));
         }
       } else {
         // Delta sync (boot + poll): only rows changed since watermark.
         let page = firstPage;
+        const deltaSnapshot = page.snapshot || page.watermark || "";
         for (;;) {
-          changed += mergeItems(page.items);
+          changed += await mergeItems(page.items);
           seenItems.push(...page.items);
           if (!page.next_cursor) { if (page.total != null) serverTotal = page.total;
-          if (page.watermark) syncWatermark = page.watermark; break; }
+          if (deltaSnapshot) syncWatermark = deltaSnapshot; break; }
           page = await api("/api/items/page?limit=500&since=" +
-            encodeURIComponent(page.next_cursor));
+            encodeURIComponent(page.next_cursor) + "&until=" +
+            encodeURIComponent(deltaSnapshot));
         }
         /* Convergence: delta assumes the local catalog survived intact.
            It may not have — merged entries were once memory-only (a
@@ -1873,11 +1967,12 @@
             "catalog=" + state.catalog.size + " sharedHeld=" + sharedHeld +
             " known=" + knownRemote.size + " total=" + serverTotal, true);
           let page = await api("/api/items/page?limit=500");
+          const convergeSnapshot = page.snapshot || page.watermark || "";
           for (;;) {
-            changed += mergeItems(page.items);
+            changed += await mergeItems(page.items);
             seenItems.push(...page.items);
             if (page.total != null) serverTotal = page.total;
-            if (page.watermark) syncWatermark = page.watermark;
+            if (!page.next_cursor && convergeSnapshot) syncWatermark = convergeSnapshot;
             if (!page.next_cursor) break;
             page = await api("/api/items/page?limit=500&cursor=" +
               encodeURIComponent(page.next_cursor));
@@ -1963,6 +2058,26 @@
     try { return JSON.stringify(copy); } catch (e) { return ""; }
   }
   window.__arkpilePushSignature = pushSignature;
+  const SERVER_OWNED_FIELDS = new Set(["hash", "_version", "version", "updated",
+    "status", "archiveKey", "archive_key", "promotedAt", "promoted_at",
+    "rejectKey", "reject_key", "rejectedAt", "rejected_at", "change_seq",
+    "added_by", "staging_key", "preview_key", "preview_url", "original_url"]);
+  function pushDiff(entry) {
+    const baseEntry = ackedPushEntry.get(entry.hash) || null;
+    const changes = {}, base = {};
+    const fields = new Set([...Object.keys(baseEntry || {}), ...Object.keys(entry)]);
+    for (const f of fields) {
+      if (SERVER_OWNED_FIELDS.has(f)) continue;
+      const before = baseEntry ? baseEntry[f] : undefined;
+      if (JSON.stringify(before ?? null) !== JSON.stringify(entry[f] ?? null)) {
+        changes[f] = entry[f]; base[f] = before ?? null;
+      }
+    }
+    return { changes, base,
+      baseVersion: baseEntry && baseEntry._version != null ? baseEntry._version
+        : (entry._version != null ? entry._version : null) };
+  }
+  window.__arkpilePushDiff = pushDiff;
   function queuePush(entry) {
     if (!me || applyingRemote || localClearing || !entry || !entry.hash) return;
     const sig = pushSignature(entry);
@@ -1978,13 +2093,39 @@
       if (sentSig && ackedPushSig.get(entry.hash) === sentSig) return true;
       try {
         setStatus("Syncing…", true);
+        const diff = pushDiff(entry);
+        if (!Object.keys(diff.changes).length) return true;
         const out = await api("/api/items/" + entry.hash, { method: "PUT",
-          body: JSON.stringify({ entry, version: entry._version }) });
-        if (out.item) entry._version = out.item.version;
-        if (sentSig) ackedPushSig.set(entry.hash, sentSig);
+          body: JSON.stringify({ entry, version: diff.baseVersion,
+            baseVersion: diff.baseVersion, changes: diff.changes, base: diff.base }) });
+        if (out.item) {
+          entry._version = out.item.version;
+          const clean = sanitizeCatalogEntry(out.item);
+          if (clean) { ackedPushEntry.set(entry.hash, clean);
+            ackedPushSig.set(entry.hash, pushSignature(clean)); }
+          if (out.conflicts && out.conflicts.length && clean) {
+            Object.assign(entry, clean);
+            try { await catalogPut(entry); } catch (_) {}
+            banner("Changed on another device (" + out.conflicts.join(", ") +
+              ") — kept theirs.", 6000);
+            beacon("push-conflict", out.conflicts.join(","), true);
+          }
+        } else if (sentSig) ackedPushSig.set(entry.hash, sentSig);
         setStatus(me.name + " · shared ✓", false);
         return true;
-      } catch (e) { setStatus("Sync failed — will retry", false); setTimeout(() => queuePush(entry), 15000); return false; }
+      } catch (e) {
+        if (e && e.status === 409 && e.data && e.data.item) {
+          const clean = sanitizeCatalogEntry(e.data.item);
+          if (clean) { ackedPushEntry.set(entry.hash, clean);
+            ackedPushSig.set(entry.hash, pushSignature(clean));
+            entry._version = clean._version; }
+          beacon("push-rebase", "version conflict", true);
+          setTimeout(() => queuePush(entry), 300);
+          return false;
+        }
+        setStatus("Sync failed — will retry", false);
+        setTimeout(() => queuePush(entry), 15000); return false;
+      }
     };
     const timer = setTimeout(run, 800);
     pendingPush.set(entry.hash, { entry, timer, run, sig });
@@ -2173,6 +2314,9 @@
       body: JSON.stringify({ hash, entry, staging_key: stagingKey, preview_key: "" }) }));
     knownRemote.add(hash); saveKnown(); forgetPending(hash); dequeueUpload(hash);
     ackedPushSig.set(hash, pushSignature(entry));
+    ackedPushEntry.set(hash, { ...entry,
+      _version: out && out.item ? out.item.version : entry._version });
+    if (out && out.item) entry._version = out.item.version;
     const pending = pendingPush.get(hash);
     if (pending) queuePush(pending.entry);
     return out;
@@ -3786,14 +3930,13 @@
     const origMemoryPut = memoryPut;
     memoryPut = async function (mem) {
       const r = await origMemoryPut(mem);
-      if (me && !applyingRemote)
-        api("/api/memories/" + mem.id, { method: "PUT", body: JSON.stringify({ memory: mem }) }).catch(() => {});
+      if (me && !applyingRemote) queueMemoryOp({ kind: "put", id: mem.id, memory: { ...mem } });
       return r;
     };
     const origMemoryDelete = memoryDeletePersist;
     memoryDeletePersist = async function (id) {
       const r = await origMemoryDelete(id);
-      if (me && !applyingRemote) api("/api/memories/" + id, { method: "DELETE" }).catch(() => {});
+      if (me && !applyingRemote) queueMemoryOp({ kind: "delete", id });
       return r;
     };
   }

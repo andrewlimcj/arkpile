@@ -237,3 +237,18 @@ Worker Promote eligibility uses explicit burstKeeper (legacy
 starred fallback only when the flag is absent) and pages past
 ineligible rows so a ready item beyond 500 older ineligible ones
 is reachable, matching preview.
+
+Increment 2 sync/Memories (v1.46.27): item edits send changed
+fields + base values; Worker merges non-overlapping edits (people
+as add/remove operations), reports same-field conflicts keeping the
+server value, and the version check is part of the UPDATE. Delta
+sync cursors on a server change_seq with a snapshot upper bound
+(tied timestamps can no longer skip a row; legacy timestamp
+watermarks force one full pull). The client checkpoint is saved
+only after the merged page commits to IndexedDB. Memories schema
+is migrated on fresh and existing databases (member_hashes,
+cover_focal, created/updated/updated_by, version); oversize
+membership (>5000) is rejected, not sliced; deletions write
+tombstones and reconcile on other devices; shared Memory writes
+go through a durable local outbox with visible pending/conflict
+states. Preview attach no longer rewrites an identical key.

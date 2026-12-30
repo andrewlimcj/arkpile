@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.26";
+const APP_VERSION = "1.46.27";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261231.increment1-integrity";
+const APP_BUILD = "20261231.increment2-sync";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -601,14 +601,32 @@ async function ensureIndexes(env){
     const have = new Set((cols.results || []).map(c => c.name));
     for (const [name, type] of [["archive_key","TEXT"],["promoted_at","TEXT"],
         ["reject_key","TEXT"],["rejected_at","TEXT"],["entry_json","TEXT"],
-        ["staging_key","TEXT"],["preview_key","TEXT"],["added_by","TEXT"],["added_at","TEXT"]])
+        ["staging_key","TEXT"],["preview_key","TEXT"],["added_by","TEXT"],["added_at","TEXT"],
+        ["change_seq","INTEGER DEFAULT 0"]])
       if (!have.has(name)) await env.DB.prepare(`ALTER TABLE items ADD COLUMN ${name} ${type}`).run();
+    /* Memories migration (review Increment 2): fresh installs from
+       schema.sql lacked member_hashes/cover_focal/created/updated/
+       updated_by, so every shared Memory write failed silently. */
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS memories (
+      id TEXT PRIMARY KEY, name TEXT, date TEXT, cover_hash TEXT,
+      focal_x REAL, focal_y REAL, member_hashes TEXT DEFAULT '[]',
+      cover_focal TEXT, created TEXT, updated TEXT, updated_by TEXT,
+      deleted_at TEXT, version INTEGER DEFAULT 1)`).run();
+    const mcols = await env.DB.prepare("PRAGMA table_info(memories)").all();
+    const mhave = new Set((mcols.results || []).map(c => c.name));
+    for (const [name, type] of [["member_hashes","TEXT DEFAULT '[]'"],
+        ["cover_focal","TEXT"],["created","TEXT"],["updated","TEXT"],
+        ["updated_by","TEXT"],["deleted_at","TEXT"],
+        ["version","INTEGER DEFAULT 1"]])
+      if (!mhave.has(name)) await env.DB.prepare(`ALTER TABLE memories ADD COLUMN ${name} ${type}`).run();
   } catch (e) {}
   await env.DB.batch([
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_captured ON items(captured_at,hash)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_items_change_seq ON items(change_seq,hash)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_item_people_person ON item_people(person)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS deleted_items (hash TEXT PRIMARY KEY, deleted_at TEXT, deleted_by TEXT)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS deleted_memories (id TEXT PRIMARY KEY, deleted_at TEXT, deleted_by TEXT, version INTEGER DEFAULT 1)"),
   ]).catch(()=>{});
   indexesReadyAt=Date.now();
 }
@@ -616,7 +634,7 @@ async function ensureIndexes(env){
 function entryFromRow(row) {
   let entry = {};
   try { entry = JSON.parse(row.entry_json || "{}"); } catch (e) {}
-  return { ...entry, hash: row.hash, version: row.version, added_by: row.added_by || "",
+  return { ...entry, hash: row.hash, version: row.version, change_seq: row.change_seq || 0, added_by: row.added_by || "",
     staging_key: row.staging_key || "", preview_key: row.preview_key || "",
     archive_key: row.archive_key || "", status: row.status || "staging",
     promoted_at: row.promoted_at || "", reject_key: row.reject_key || "",
@@ -630,8 +648,61 @@ async function itemPayload(env, row) {
   if (originalKey) e.original_url = await presign(env, "GET", originalKey, 3600);
   return e;
 }
+
+/* Conditional edit merge (review Increment 2): client sends only
+   changed fields + their base values. Non-overlapping edits from
+   two devices both survive; same-field conflicts keep the server
+   value and are reported, never silently overwritten. People are
+   add/remove operations against the base, so a deliberate removal
+   is not resurrected by union. */
+function mergeItemEdit(prev, incoming, body) {
+  const changes = body && body.changes;
+  if (!changes || typeof changes !== "object" || Array.isArray(changes))
+    return { entry: incoming, conflicts: [] };
+  const base = (body.base && typeof body.base === "object") ? body.base : {};
+  const entry = { ...prev };
+  const conflicts = [];
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const prevPeople = Array.isArray(prev.people) ? prev.people : [];
+  const basePeople = Array.isArray(base.people) ? base.people : prevPeople;
+  const incomingPeople = Array.isArray(incoming.people) ? incoming.people : prevPeople;
+  const peopleChanged = Object.prototype.hasOwnProperty.call(changes, "people");
+  const concurrentPeople = !same(prevPeople, basePeople);
+  if (peopleChanged) {
+    const incomingAuto = incoming.peopleSource === "auto";
+    const existingManual = prev.peopleSource === "manual" || prev.peopleSource === "mixed";
+    if (incomingAuto && existingManual && concurrentPeople) {
+      conflicts.push("people");
+    } else if (!concurrentPeople) {
+      entry.people = incomingPeople.slice(0, 8);
+    } else {
+      const added = incomingPeople.filter(p => !basePeople.includes(p));
+      const removed = basePeople.filter(p => !incomingPeople.includes(p));
+      entry.people = [...new Set([...prevPeople.filter(p => !removed.includes(p)), ...added])].slice(0, 8);
+    }
+  }
+  for (const field of Object.keys(changes)) {
+    if (field === "people" || field === "hash" || field === "_version" ||
+        field === "version" || field === "updated") continue;
+    const value = changes[field];
+    if (field === "peopleSource" || field === "autoPeople" || field === "noPeople") {
+      if (peopleChanged && conflicts.includes("people")) continue;
+      if (peopleChanged && concurrentPeople && field === "peopleSource") {
+        entry.peopleSource = (prev.peopleSource === "manual" || incoming.peopleSource === "manual")
+          ? "manual" : (incoming.peopleSource || prev.peopleSource || "");
+        continue;
+      }
+    }
+    if (same(prev[field], base[field]) || same(prev[field], value)) entry[field] = value;
+    else conflicts.push(field);
+  }
+  if (peopleChanged && !conflicts.includes("people") &&
+      !Object.prototype.hasOwnProperty.call(changes, "noPeople"))
+    entry.noPeople = !!entry.noPeople && !(entry.people || []).length;
+  return { entry, conflicts };
+}
 async function upsertItem(env, user, body, isCreate, trace) {
-  const entry = body.entry || {};
+  let entry = body.entry || {};
   const hash = String(body.hash || entry.hash || "");
   if (!HASH_RE.test(hash)) return err("bad hash");
   // Never store descriptors, even if a client sends them.
@@ -662,47 +733,74 @@ async function upsertItem(env, user, body, isCreate, trace) {
     await ensureIndexes(env);
     await env.DB.prepare("DELETE FROM deleted_items WHERE hash=?").bind(hash).run().catch(()=>{});
   }
-  let people = Array.isArray(entry.people) ? entry.people.slice(0, 8) : [];
-  if (existing) {
+  let conflicts = [];
+  if (existing && !isCreate) {
     let prev = {}; try { prev = JSON.parse(existing.entry_json || "{}"); } catch (e) {}
-    const prevPeople = Array.isArray(prev.people) ? prev.people : [];
-    const incomingAuto = entry.peopleSource === "auto";
-    const existingManual = prev.peopleSource === "manual" || prev.peopleSource === "mixed";
-    if (incomingAuto && existingManual) {
-      people = prevPeople; entry.people = prevPeople; entry.peopleSource = prev.peopleSource;
-      entry.autoPeople = prev.autoPeople || [];
-    } else if (body.version != null && Number(body.version) !== existing.version && !incomingAuto) {
-      // Stale human edit racing another human edit: union, never lose a tag.
-      people = [...new Set([...prevPeople, ...people])].slice(0, 8);
-      entry.people = people;
+    if (body.changes && typeof body.changes === "object") {
+      const merged = mergeItemEdit(prev, entry, body);
+      entry = merged.entry; conflicts = merged.conflicts;
+    } else if (body.version != null && Number(body.version) !== existing.version) {
+      /* Legacy whole-entry edit from a stale base: refuse rather
+         than overwrite fields it never saw. Client re-bases. */
+      return json({ ok: false, error: "version conflict", conflicts: ["*"],
+        item: await itemPayload(env, existing) }, 409, traceHeaders(trace));
+    } else if (entry.peopleSource === "auto" &&
+        (prev.peopleSource === "manual" || prev.peopleSource === "mixed")) {
+      entry = { ...entry, people: prev.people || [],
+        peopleSource: prev.peopleSource, autoPeople: prev.autoPeople || [] };
     }
+    delete entry.desc; delete entry.descriptor; delete entry.descriptors;
+    if (Array.isArray(entry.faceBoxes)) entry.faceBoxes = entry.faceBoxes.map(f => {
+      const { desc, descriptor, ...rest } = f || {}; return rest;
+    });
   }
+  let people = Array.isArray(entry.people) ? entry.people.slice(0, 8) : [];
+  entry.people = people;
   const version = existing ? existing.version + 1 : 1;
   const stagingKey = body.staging_key || (existing && existing.staging_key) || "";
   const previewKey = body.preview_key || (existing && existing.preview_key) || "";
   if (stagingKey && (!KEY_RE.test(stagingKey) || !stagingKey.startsWith(`staging/${hash}/`)))
     return err("bad staging key");
   if (previewKey && previewKey !== `previews/${hash}.jpg`) return err("bad preview key");
-  await env.DB.prepare(`INSERT INTO items (hash,filename,media_type,captured_at,date_source,size_bytes,duration_s,
-      people,favourite,delete_marked,burst_group,burst_status,caption,keeper_score,face_boxes,status,version,
-      updated_by,updated_at,entry_json,staging_key,preview_key,added_by,added_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(hash) DO UPDATE SET filename=excluded.filename,media_type=excluded.media_type,
-      captured_at=excluded.captured_at,date_source=excluded.date_source,size_bytes=excluded.size_bytes,
-      duration_s=excluded.duration_s,people=excluded.people,favourite=excluded.favourite,
-      delete_marked=excluded.delete_marked,burst_group=excluded.burst_group,burst_status=excluded.burst_status,
-      caption=excluded.caption,keeper_score=excluded.keeper_score,face_boxes=excluded.face_boxes,
-      version=excluded.version,updated_by=excluded.updated_by,updated_at=excluded.updated_at,
-      entry_json=excluded.entry_json,staging_key=excluded.staging_key,preview_key=excluded.preview_key`)
-    .bind(hash, String(entry.name || ""), String(entry.type || ""), entry.date || null,
-      String(entry.dateSource || ""), Number(entry.size) || 0,
-      entry.duration != null ? Number(entry.duration) : null,
-      JSON.stringify(people), entry.fav ? 1 : 0, entry.del ? 1 : 0,
-      String(entry.burstGroup || ""), entry.burstReviewed === true ? "reviewed" : entry.burstReviewed === false ? "unreviewed" : "",
-      String(entry.notes || ""), Number(entry.keeper) || 0,
-      JSON.stringify(entry.faceBoxes || []), existing ? existing.status : "staging", version,
-      user.name, nowISO(), JSON.stringify(entry), stagingKey, previewKey,
-      existing ? existing.added_by : user.name, existing ? existing.added_at : nowISO()).run();
+  const cols = [String(entry.name || ""), String(entry.type || ""), entry.date || null,
+    String(entry.dateSource || ""), Number(entry.size) || 0,
+    entry.duration != null ? Number(entry.duration) : null,
+    JSON.stringify(people), entry.fav ? 1 : 0, entry.del ? 1 : 0,
+    String(entry.burstGroup || ""), entry.burstReviewed === true ? "reviewed" : entry.burstReviewed === false ? "unreviewed" : "",
+    String(entry.notes || ""), Number(entry.keeper) || 0,
+    JSON.stringify(entry.faceBoxes || [])];
+  let write;
+  if (existing) {
+    /* Conditional write: version check is part of the UPDATE, so a
+       race between our read/merge and this write cannot clobber. */
+    write = await env.DB.prepare(`UPDATE items SET filename=?,media_type=?,captured_at=?,
+        date_source=?,size_bytes=?,duration_s=?,people=?,favourite=?,delete_marked=?,
+        burst_group=?,burst_status=?,caption=?,keeper_score=?,face_boxes=?,
+        version=version+1,updated_by=?,updated_at=?,entry_json=?,staging_key=?,preview_key=?,
+        change_seq=(SELECT COALESCE(MAX(change_seq),0)+1 FROM items)
+        WHERE hash=? AND version=?`)
+      .bind(...cols, user.name, nowISO(), JSON.stringify(entry), stagingKey, previewKey,
+        hash, existing.version).run();
+    if (!write.meta || !write.meta.changes) {
+      const fresh = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
+      return json({ ok: false, error: "version conflict", conflicts: ["*"],
+        item: fresh ? await itemPayload(env, fresh) : null }, 409, traceHeaders(trace));
+    }
+  } else {
+    write = await env.DB.prepare(`INSERT INTO items (hash,filename,media_type,captured_at,date_source,size_bytes,duration_s,
+        people,favourite,delete_marked,burst_group,burst_status,caption,keeper_score,face_boxes,status,version,
+        updated_by,updated_at,entry_json,staging_key,preview_key,added_by,added_at,change_seq)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+        (SELECT COALESCE(MAX(change_seq),0)+1 FROM items))
+      ON CONFLICT(hash) DO NOTHING`)
+      .bind(hash, ...cols, "staging", version, user.name, nowISO(),
+        JSON.stringify(entry), stagingKey, previewKey, user.name, nowISO()).run();
+    if (!write.meta || !write.meta.changes) {
+      const fresh = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
+      return json({ ok: true, deduped: true,
+        item: fresh ? await itemPayload(env, fresh) : null });
+    }
+  }
   // item_people with provenance
   const source = entry.peopleSource === "auto" ? "auto" : "manual";
   for (const person of people) {
@@ -721,7 +819,7 @@ async function upsertItem(env, user, body, isCreate, trace) {
   }
   await event(env, hash, user.name, isCreate ? "added" : "updated", { people }, trace);
   const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
-  return json({ ok: true, deduped: false, item: await itemPayload(env, row) });
+  return json({ ok: true, deduped: false, conflicts, item: await itemPayload(env, row) });
 }
 
 
@@ -784,7 +882,7 @@ async function promoteOne(env, user, row, trace) {
   if (storageClass !== "GLACIER_IR") throw new Error("archive storage class " + (storageClass || "STANDARD"));
   const now = nowISO();
   await env.DB.prepare(`UPDATE items SET status='archived',archive_key=?,promoted_at=?,
-      staging_key='',version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
+      staging_key='',version=version+1,updated_by=?,updated_at=?,change_seq=(SELECT COALESCE(MAX(change_seq),0)+1 FROM items) WHERE hash=?`)
     .bind(dst, now, user ? user.name : "manifest-cron", now, row.hash).run();
   if (row.staging_key) await s3Delete(env, row.staging_key).catch(() => {});
   await event(env, row.hash, user ? user.name : "system", "promoted", { archive_key: dst }, trace);
@@ -801,7 +899,7 @@ async function unpromoteOne(env, user, row, trace) {
     return { hash: row.hash, ok: false, reasons: ["not promoted"] };
   const now = nowISO();
   await env.DB.prepare(`UPDATE items SET status='unpromoted',version=version+1,
-      updated_by=?,updated_at=? WHERE hash=?`)
+      updated_by=?,updated_at=?,change_seq=(SELECT COALESCE(MAX(change_seq),0)+1 FROM items) WHERE hash=?`)
     .bind(user.name, now, row.hash).run();
   await event(env, row.hash, user.name, "unpromoted", { archive_key: row.archive_key }, trace);
   const fresh = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(row.hash).first();
@@ -850,7 +948,7 @@ async function moveToRejects(env, user, row, trace) {
   let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
   e.del = true;
   await env.DB.prepare(`UPDATE items SET status='rejected',reject_key=?,rejected_at=?,
-      staging_key='',delete_marked=1,entry_json=?,version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
+      staging_key='',delete_marked=1,entry_json=?,version=version+1,updated_by=?,updated_at=?,change_seq=(SELECT COALESCE(MAX(change_seq),0)+1 FROM items) WHERE hash=?`)
     .bind(dst, now, JSON.stringify(e), user.name, now, row.hash).run();
   await s3Delete(env, row.staging_key).catch(() => {});
   await event(env, row.hash, user.name, "rejected", { reject_key: dst }, trace);
@@ -868,7 +966,7 @@ async function rescueReject(env, user, row, trace) {
   e.del = false;
   const now = nowISO();
   await env.DB.prepare(`UPDATE items SET status='staging',staging_key=?,reject_key='',
-      rejected_at=NULL,delete_marked=0,entry_json=?,version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
+      rejected_at=NULL,delete_marked=0,entry_json=?,version=version+1,updated_by=?,updated_at=?,change_seq=(SELECT COALESCE(MAX(change_seq),0)+1 FROM items) WHERE hash=?`)
     .bind(dst, JSON.stringify(e), user.name, now, row.hash).run();
   await s3Delete(env, row.reject_key).catch(() => {});
   await event(env, row.hash, user.name, "rescued", {}, trace);
@@ -1362,14 +1460,28 @@ export default {
       if (path === "/api/items/page" && req.method === "GET") {
         await ensureIndexes(env);
         const limit = Math.min(1000, Math.max(1, Number(u.searchParams.get("limit")) || 500));
-        const since = u.searchParams.get("since") || "";
+        const sinceRaw = u.searchParams.get("since") || "";
         const cursor = u.searchParams.get("cursor") || "";
-        let rows;
-        if (since) {
-          // Delta sync: only rows changed after the client's watermark.
+        /* Delta cursor is a server change sequence, not a timestamp:
+           tied updated_at values at a page boundary used to skip a
+           row forever. `until` is the snapshot bound captured on the
+           first delta page, so edits during pagination land in the
+           next poll instead of being half-seen. Legacy timestamp
+           watermarks fall back to a full captured-order pull. */
+        const sinceSeq = /^seq:(\d+)$/.test(sinceRaw)
+          ? Number(sinceRaw.slice(4)) : (/^\d+$/.test(sinceRaw) ? Number(sinceRaw) : null);
+        const untilRaw = u.searchParams.get("until") || "";
+        let rows, snapshot = null;
+        if (sinceSeq != null) {
+          if (/^seq:\d+$/.test(untilRaw)) snapshot = Number(untilRaw.slice(4));
+          else {
+            const mx = await env.DB.prepare(
+              "SELECT COALESCE(MAX(change_seq),0) AS mx FROM items").first();
+            snapshot = mx ? mx.mx : 0;
+          }
           rows = await env.DB.prepare(
-            "SELECT * FROM items WHERE updated_at>? ORDER BY updated_at,hash LIMIT ?")
-            .bind(since, limit + 1).all();
+            "SELECT * FROM items WHERE change_seq>? AND change_seq<=? ORDER BY change_seq,hash LIMIT ?")
+            .bind(sinceSeq, snapshot, limit + 1).all();
         } else if (cursor) {
           const [cap, hash] = cursor.split("|");
           rows = await env.DB.prepare(
@@ -1382,12 +1494,15 @@ export default {
         const all = rows.results || [];
         const page = all.slice(0, limit);
         const last = page[page.length - 1];
-        const wm = await env.DB.prepare("SELECT MAX(updated_at) AS wm, SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
+        const wm = await env.DB.prepare("SELECT COALESCE(MAX(change_seq),0) AS mx, SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
+        if (snapshot == null) snapshot = wm ? wm.mx : 0;
         return json({
           items: await Promise.all(page.map(r => itemPayload(env, r))),
           next_cursor: all.length > limit && last
-            ? (since ? last.updated_at : (last.captured_at || "") + "|" + last.hash) : null,
-          watermark: (wm && wm.wm) || "", total: (wm && wm.n) || 0,
+            ? (sinceSeq != null ? "seq:" + (last.change_seq || sinceSeq)
+               : (last.captured_at || "") + "|" + last.hash) : null,
+          snapshot: "seq:" + snapshot,
+          watermark: "seq:" + snapshot, total: (wm && wm.n) || 0,
         });
       }
       if (path === "/api/previews/urls" && req.method === "POST") {
@@ -1424,7 +1539,7 @@ export default {
       if (path === "/api/aggregates" && req.method === "GET") {
         await ensureIndexes(env);
         const [tot, byPerson, piles] = await Promise.all([
-          env.DB.prepare("SELECT SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n, SUM(favourite) AS fav, SUM(delete_marked) AS del, MAX(updated_at) AS wm FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first(),
+          env.DB.prepare("SELECT SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n, SUM(favourite) AS fav, SUM(delete_marked) AS del, COALESCE(MAX(change_seq),0) AS wm FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first(),
           env.DB.prepare("SELECT person, COUNT(*) AS n FROM item_people WHERE removed_at IS NULL GROUP BY person").all(),
           env.DB.prepare(`SELECT
             SUM(CASE WHEN people='[]' THEN 1 ELSE 0 END) AS no_people,
@@ -1433,7 +1548,7 @@ export default {
             FROM items WHERE filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'`).first(),
         ]);
         return json({ total: tot.n || 0, favourites: tot.fav || 0, delete_marked: tot.del || 0,
-          watermark: tot.wm || "", by_person: byPerson.results || [],
+          watermark: "seq:" + (tot.wm || 0), by_person: byPerson.results || [],
           no_people: (piles && piles.no_people) || 0,
           burst_groups: (piles && piles.burst_groups) || 0,
           burst_unreviewed: (piles && piles.burst_unreviewed) || 0 });
@@ -1455,15 +1570,16 @@ export default {
       }
       if (path === "/api/bootstrap") {
         await ensureIndexes(env);
-        const [people, items, memories, refs, deletedRefs, activity, deletedItems] = await Promise.all([
+        const [people, items, memories, refs, deletedRefs, activity, deletedItems, deletedMemories] = await Promise.all([
           env.DB.prepare("SELECT name,birthdate FROM people ORDER BY sort_order").all(),
           u.searchParams.get("lite") ? Promise.resolve({ results: [] })
             : env.DB.prepare("SELECT * FROM items ORDER BY captured_at").all(),
-          env.DB.prepare("SELECT * FROM memories").all(),
+          env.DB.prepare("SELECT * FROM memories WHERE deleted_at IS NULL").all(),
           env.DB.prepare("SELECT * FROM face_refs WHERE deleted_at IS NULL").all(),
           env.DB.prepare("SELECT id FROM face_refs WHERE deleted_at IS NOT NULL").all(),
           env.DB.prepare("SELECT hash,actor,action,created_at FROM events ORDER BY id DESC LIMIT 30").all(),
           env.DB.prepare("SELECT hash FROM deleted_items").all().catch(() => ({ results: [] })),
+          env.DB.prepare("SELECT id FROM deleted_memories").all().catch(() => ({ results: [] })),
         ]);
         const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
         /* Routine poll noise (server side): the 30s poll bootstraps
@@ -1490,7 +1606,9 @@ export default {
             coverFocal: m.cover_focal ? JSON.parse(m.cover_focal) : null,
             memberHashes: JSON.parse(m.member_hashes || "[]"),
             created: m.created || "", updated: m.updated || "",
+            version: m.version || 1, _synced: true,
           })),
+          deleted_memory_ids: (deletedMemories.results || []).map(r => r.id),
           refs: await Promise.all((refs.results || []).map(async r => ({
             id: r.id, person: r.person, src: r.src, added_by: r.added_by,
             url: await presign(env, "GET", r.s3_key, 3600),
@@ -1593,9 +1711,16 @@ export default {
       if (previewMatch && req.method === "POST") {
         const key = String(body.preview_key || "");
         if (key !== `previews/${previewMatch[1]}.jpg`) return err("bad preview key");
-        const r = await env.DB.prepare("UPDATE items SET preview_key=?,updated_by=?,updated_at=? WHERE hash=?")
-          .bind(key, user.name, nowISO(), previewMatch[1]).run();
-        if (!r.meta || !r.meta.changes) return err("item not found", 404);
+        const r = await env.DB.prepare(`UPDATE items SET preview_key=?,updated_by=?,updated_at=?,
+            change_seq=(SELECT COALESCE(MAX(change_seq),0)+1 FROM items)
+            WHERE hash=? AND (preview_key IS NULL OR preview_key<>?)`)
+          .bind(key, user.name, nowISO(), previewMatch[1], key).run();
+        if (!r.meta || !r.meta.changes) {
+          const exists = await env.DB.prepare("SELECT hash FROM items WHERE hash=?")
+            .bind(previewMatch[1]).first();
+          if (!exists) return err("item not found", 404);
+          return json({ ok: true, already: true }, 200, traceHeaders(trace));
+        }
         await slog("preview-attached", "", { auth: "server", hash: previewMatch[1] });
         return json({ ok: true }, 200, traceHeaders(trace));
       }
@@ -1804,21 +1929,66 @@ export default {
       }
       const memMatch = path.match(/^\/api\/memories\/([A-Za-z0-9\-]+)$/);
       if (memMatch && req.method === "PUT") {
+        await ensureIndexes(env);
         const m = body.memory || {};
-        await env.DB.prepare(`INSERT INTO memories (id,name,date,cover_hash,member_hashes,cover_focal,created,updated,updated_by)
-          VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,date=excluded.date,
-          cover_hash=excluded.cover_hash,member_hashes=excluded.member_hashes,cover_focal=excluded.cover_focal,
-          updated=excluded.updated,updated_by=excluded.updated_by`)
-          .bind(memMatch[1], String(m.name || "").slice(0, 80), m.date || null, m.coverHash || "",
-            JSON.stringify(Array.isArray(m.memberHashes) ? m.memberHashes.slice(0, 5000) : []),
-            m.coverFocal ? JSON.stringify(m.coverFocal) : null,
-            m.created || nowISO(), nowISO(), user.name).run();
-        return json({ ok: true });
+        const members = Array.isArray(m.memberHashes) ? m.memberHashes : null;
+        if (!members || members.some(h => typeof h !== "string"))
+          return err("memberHashes must be an array of hashes");
+        if (members.length > 5000)
+          return err("Memory has " + members.length + " members — the shared limit is 5000. Split it before saving.", 413);
+        const id = memMatch[1];
+        const existing = await env.DB.prepare("SELECT * FROM memories WHERE id=?").bind(id).first();
+        const tomb = await env.DB.prepare("SELECT * FROM deleted_memories WHERE id=?").bind(id).first().catch(() => null);
+        const baseVersion = body.baseVersion != null ? Number(body.baseVersion)
+          : (m._version != null ? Number(m._version) : null);
+        if (tomb && !existing && baseVersion != null && baseVersion <= (tomb.version || 1))
+          return json({ ok: false, error: "memory deleted", deleted: true }, 409, traceHeaders(trace));
+        const now = nowISO();
+        let write;
+        if (existing) {
+          if (baseVersion != null && baseVersion !== (existing.version || 1))
+            return json({ ok: false, error: "version conflict",
+              memory: { id, version: existing.version || 1 } }, 409, traceHeaders(trace));
+          write = await env.DB.prepare(`UPDATE memories SET name=?,date=?,cover_hash=?,
+              member_hashes=?,cover_focal=?,updated=?,updated_by=?,deleted_at=NULL,
+              version=version+1 WHERE id=? AND version=?`)
+            .bind(String(m.name || "").slice(0, 80), m.date || null, m.coverHash || "",
+              JSON.stringify([...new Set(members)]),
+              m.coverFocal ? JSON.stringify(m.coverFocal) : null,
+              now, user.name, id, existing.version || 1).run();
+          if (!write.meta || !write.meta.changes)
+            return json({ ok: false, error: "version conflict" }, 409, traceHeaders(trace));
+        } else {
+          write = await env.DB.prepare(`INSERT INTO memories
+              (id,name,date,cover_hash,member_hashes,cover_focal,created,updated,updated_by,version)
+              VALUES (?,?,?,?,?,?,?,?,?,1) ON CONFLICT(id) DO NOTHING`)
+            .bind(id, String(m.name || "").slice(0, 80), m.date || null, m.coverHash || "",
+              JSON.stringify([...new Set(members)]),
+              m.coverFocal ? JSON.stringify(m.coverFocal) : null,
+              m.created || now, now, user.name).run();
+          if (!write.meta || !write.meta.changes)
+            return json({ ok: false, error: "version conflict" }, 409, traceHeaders(trace));
+          if (tomb) await env.DB.prepare("DELETE FROM deleted_memories WHERE id=?").bind(id).run().catch(() => {});
+        }
+        const row = await env.DB.prepare("SELECT version,updated FROM memories WHERE id=?").bind(id).first();
+        return json({ ok: true, version: row ? row.version : 1,
+          updated: row ? row.updated : now }, 200, traceHeaders(trace));
       }
       if (memMatch && req.method === "DELETE") {
-        await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(memMatch[1]).run();
+        await ensureIndexes(env);
+        const existing = await env.DB.prepare("SELECT version FROM memories WHERE id=?")
+          .bind(memMatch[1]).first();
+        const now = nowISO();
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM memories WHERE id=?").bind(memMatch[1]),
+          env.DB.prepare(`INSERT INTO deleted_memories (id,deleted_at,deleted_by,version)
+            VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            deleted_at=excluded.deleted_at,deleted_by=excluded.deleted_by,
+            version=excluded.version`)
+            .bind(memMatch[1], now, user.name, (existing ? existing.version || 1 : 1) + 1),
+        ]);
         await event(env, "", user.name, "memory_deleted", { id: memMatch[1] }, trace);
-        return json({ ok: true });
+        return json({ ok: true, deleted: true }, 200, traceHeaders(trace));
       }
       if (path === "/api/refs" && req.method === "POST") {
         const { id, person, src, key } = body;

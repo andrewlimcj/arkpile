@@ -5368,6 +5368,7 @@ function sanitizeCatalogEntry(r){
     promotedAt:String(r.promoted_at||r.promotedAt||""),
     rejectKey:String(r.reject_key||r.rejectKey||""),
     rejectedAt:String(r.rejected_at||r.rejectedAt||""),
+    _version:(r._version!=null?Number(r._version):(r.version!=null?Number(r.version):null)),
   };
 }
 function catalogEntryFor(item){
@@ -5391,6 +5392,8 @@ function catalogEntryFor(item){
     status:item.status||"staging",archive_key:item.archiveKey||"",
     promoted_at:item.promotedAt||"",reject_key:item.rejectKey||"",
     rejected_at:item.rejectedAt||"",
+    _version:(item._version!=null?item._version:
+      ((state.catalog.get(item.hash)||{})._version??null)),
     updated:new Date().toISOString()};
 }
 function saveItem(item){if(item.hash)catalogPut(catalogEntryFor(item));}
@@ -11447,6 +11450,8 @@ function cleanMemory(raw){
     memberHashes:[...new Set(members.filter(h=>typeof h==="string"&&h).map(String))],
     created:String(raw.created||""),
     updated:String(raw.updated||""),
+    _version:(raw._version!=null?Number(raw._version):(raw.version!=null?Number(raw.version):null)),
+    _synced:!!raw._synced,
   };
 }
 function newMemoryId(){

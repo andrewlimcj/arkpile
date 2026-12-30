@@ -1,4 +1,8 @@
-CREATE TABLE IF NOT EXISTS items (hash TEXT PRIMARY KEY, filename TEXT, media_type TEXT, captured_at TEXT, date_source TEXT, size_bytes INTEGER, duration_s REAL, people TEXT DEFAULT '[]', favourite INTEGER DEFAULT 0, delete_marked INTEGER DEFAULT 0, burst_group TEXT, burst_status TEXT, caption TEXT, keeper_score INTEGER, memories TEXT DEFAULT '[]', face_boxes TEXT DEFAULT '[]', status TEXT DEFAULT 'staging', archive_key TEXT, version INTEGER DEFAULT 1, updated_by TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS items (hash TEXT PRIMARY KEY, filename TEXT, media_type TEXT, captured_at TEXT, date_source TEXT, size_bytes INTEGER, duration_s REAL, people TEXT DEFAULT '[]', favourite INTEGER DEFAULT 0, delete_marked INTEGER DEFAULT 0, burst_group TEXT, burst_status TEXT, caption TEXT, keeper_score INTEGER, memories TEXT DEFAULT '[]', face_boxes TEXT DEFAULT '[]', status TEXT DEFAULT 'staging', archive_key TEXT, promoted_at TEXT, reject_key TEXT, rejected_at TEXT, entry_json TEXT, staging_key TEXT, preview_key TEXT, added_by TEXT, added_at TEXT, version INTEGER DEFAULT 1, change_seq INTEGER DEFAULT 0, updated_by TEXT, updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_items_change_seq ON items(change_seq,hash);
+CREATE INDEX IF NOT EXISTS idx_items_captured ON items(captured_at,hash);
 CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT, birthdate TEXT, sort_order INTEGER);
-CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, name TEXT, date TEXT, cover_hash TEXT, focal_x REAL, focal_y REAL);
-CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT, actor TEXT, action TEXT, detail TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, name TEXT, date TEXT, cover_hash TEXT, focal_x REAL, focal_y REAL, member_hashes TEXT DEFAULT '[]', cover_focal TEXT, created TEXT, updated TEXT, updated_by TEXT, deleted_at TEXT, version INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS deleted_memories (id TEXT PRIMARY KEY, deleted_at TEXT, deleted_by TEXT, version INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS deleted_items (hash TEXT PRIMARY KEY, deleted_at TEXT, deleted_by TEXT);
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT, actor TEXT, action TEXT, detail TEXT, created_at TEXT, session_id TEXT, activity_id TEXT, stage TEXT, source TEXT);

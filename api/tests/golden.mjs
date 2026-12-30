@@ -88,6 +88,10 @@
       keeper is not favourite (pile1: 110 pushes/20 items,
       texSubImage2D taint, Promote wall of text, keeper
       auto-favourited).
+   G27 Increment2 sync: conditional field merge (fav+caption both
+      survive, same-field conflict reported, people removal not
+      resurrected), change_seq delta cursor + snapshot, checkpoint
+      after IDB commit, Memories migration/tombstone/outbox.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -1780,6 +1784,70 @@ await test("G26 Increment1 export/restore/burst integrity", async () => {
   assert(out.keeperEligible === true && out.favNonKeeper === false &&
     out.legacyKeeper === true, "burst eligibility " + JSON.stringify(out));
   return "3 distinct export paths, restore keeps newer, keeper≠fav server-side";
+});
+
+await test("G27 Increment2 conditional edits/delta/checkpoint/Memories", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  const schema = readFileSync(join(HERE, "..", "schema.sql"), "utf8");
+  for (const m of [/mergeItemEdit/, /WHERE hash=\? AND version=\?/,
+      /change_seq>\? AND change_seq<=\?/, /deleted_memories/,
+      /member_hashes TEXT DEFAULT/, /shared limit is 5000/])
+    assert(m.test(worker), "increment2 worker missing: " + m);
+  for (const m of [/pushDiff/, /changes: diff\.changes/, /await mergeItems/,
+      /arkpile_memory_outbox/, /reconcileMemories/, /deleted_memory_ids/,
+      /Legacy timestamp watermarks/])
+    assert(m.test(shared), "increment2 shared missing: " + m);
+  assert(/_version:\(r\._version/.test(index), "sanitize must preserve _version");
+  assert(/member_hashes/.test(schema) && /deleted_memories/.test(schema) &&
+    /change_seq/.test(schema), "fresh schema must carry increment2 columns");
+  const mergeFn = worker.match(/function mergeItemEdit\(prev, incoming, body\) \{[\s\S]*?\n\}/)[0];
+  const mergeItemEdit = eval("(" + mergeFn.replace("function mergeItemEdit", "function") + ")");
+  const base = { people: ["PersonA"], peopleSource: "manual", fav: false, notes: "" };
+  // Device 1 favourited (server now v2); device 2 captions from v1 base.
+  const server = { ...base, fav: true };
+  const incoming = { ...base, notes: "caption" };
+  const merged = mergeItemEdit(server, incoming,
+    { changes: { notes: "caption" }, base: { notes: "" } });
+  assert(merged.entry.fav === true && merged.entry.notes === "caption" &&
+    !merged.conflicts.length, "fav+caption must both survive " + JSON.stringify(merged));
+  // Same-field conflict keeps server + reports.
+  const conflict = mergeItemEdit({ ...base, notes: "theirs" },
+    { ...base, notes: "mine" }, { changes: { notes: "mine" }, base: { notes: "" } });
+  assert(conflict.entry.notes === "theirs" && conflict.conflicts.includes("notes"),
+    "same-field conflict " + JSON.stringify(conflict));
+  // People removal is an operation, not union: B removed, C added concurrently.
+  const people = mergeItemEdit(
+    { people: ["PersonA", "PersonB", "PersonC"], peopleSource: "manual" },
+    { people: ["PersonA"], peopleSource: "manual" },
+    { changes: { people: ["PersonA"], peopleSource: "manual" },
+      base: { people: ["PersonA", "PersonB"], peopleSource: "manual" } });
+  assert(JSON.stringify(people.entry.people) === JSON.stringify(["PersonA", "PersonC"]),
+    "people ops " + JSON.stringify(people.entry.people));
+  // Delta sequence pagination + fresh schema via sqlite3.
+  const { execFileSync } = await import("node:child_process");
+  const py = `
+import sqlite3, pathlib
+db = sqlite3.connect(":memory:")
+db.executescript(pathlib.Path(${JSON.stringify(join(HERE, "..", "schema.sql"))}).read_text())
+cols = {r[1] for r in db.execute("PRAGMA table_info(memories)")}
+assert {"member_hashes","cover_focal","created","updated","updated_by","version"} <= cols, cols
+for i in range(1, 503):
+    db.execute("INSERT INTO items(hash,updated_at,change_seq) VALUES(?,?,?)",
+               (f"h{i:04d}", "2026-12-31T00:00:00Z", i))
+seen, since, until = [], 0, 501
+while True:
+    rows = db.execute("SELECT hash,change_seq FROM items WHERE change_seq>? AND change_seq<=? ORDER BY change_seq,hash LIMIT 501",
+                      (since, until)).fetchall()
+    page = rows[:500]; seen += [r[0] for r in page]
+    if len(rows) <= 500: break
+    since = page[-1][1]
+assert len(seen) == 501 and seen[-1] == "h0501", (len(seen), seen[-1:])
+print("sqlite-ok")`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert(/sqlite-ok/.test(out), "sqlite delta/schema " + out);
+  return "fav+caption survive, conflict reported, people ops, seq delta 501, fresh Memories schema";
 });
 
 const failed = results.filter(r => !r.ok);
