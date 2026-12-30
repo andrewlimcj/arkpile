@@ -119,3 +119,13 @@ Face auto-enable (v1.46.15): unset fps_face_enabled (site-data wipe)
 + enrolment refs present auto-enables face checking (explicit off
 respected), beacon face-auto-enabled / face-queue-blocked reason=,
 Preparing hero explains the block. previews/urls chunked at 50.
+
+Face due / preview release (v1.46.16): face-queue due counts use
+the full pile universe (uncheckedFull), not gated piles — gated
+preparing items are the unchecked work. handleLocalOnly and
+upload-queue restore defer while an upload is running and
+single-flight overlapping triggers. Originals done releases face
+checking first; preview attach then drains in <=4 lanes.
+Preview backfill triggers merge candidates by hash into one
+single-flight drain (queued candidates survive upload/preview
+drains and resume after them).

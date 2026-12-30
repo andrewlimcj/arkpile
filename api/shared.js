@@ -439,7 +439,50 @@
     const st = stateIn || {};
     if (st.localClearing) return "skip-clearing";
     if (st.addBatchProcessing) return "defer-add";
+    if (st.uploading) return "defer-upload";
     if (st.restoreInFlight) return "join-inflight";
+    return "run";
+  };
+  /* handleLocalOnly guard: pull/poll during an upload used to
+     restore + enqueue + audit mid-batch and scheduleUploadRetry
+     then queued a second upload ("Upload queued — finishing
+     current batch" while 95/100 shared, hero stuck uploading).
+     Local-only work is deferred until upload-done, and overlapping
+     triggers join one pass. */
+  window.__arkpileLocalOnlyDecision = stateIn => {
+    const st = stateIn || {};
+    if (!st.me || !st.syncSettled) return "skip-unsynced";
+    if (st.localClearing) return "skip-clearing";
+    if (st.addBatchProcessing) return "defer-add";
+    if (st.uploading) return "defer-upload";
+    if (st.handleInFlight) return "join-inflight";
+    return "run";
+  };
+  /* Preview attach lanes: originals done releases face checking;
+     preview PUT/POST drains behind it in bounded lanes instead of
+     holding __arkpileUploading (and the whole face queue) hostage
+     to 100 preview attaches at 2 lanes. */
+  window.__arkpilePreviewAttachPlan = (jobs, concurrency) => ({
+    lanes: Math.max(0, Math.min(4, Number(concurrency) || 3,
+      Number(jobs) || 0)),
+    releaseFaceBeforeAttach: true,
+  });
+  /* Backfill single-flight: overlapping pull/poll/upload-done
+     triggers merge candidates by hash into one queued set; a
+     second trigger never overwrites the first trigger's items
+     and never starts a parallel drain. */
+  window.__arkpileMergeBackfill = (existing, incoming) => {
+    const byHash = new Map();
+    for (const item of [...(existing || []), ...(incoming || [])])
+      if (item && item.hash) byHash.set(item.hash, item);
+    return [...byHash.values()];
+  };
+  window.__arkpileBackfillDecision = stateIn => {
+    const st = stateIn || {};
+    if (st.localClearing) return "skip-clearing";
+    if (st.backfillInFlight) return "join-inflight";
+    if (st.uploading) return "defer-upload";
+    if (!st.queued) return "idle";
     return "run";
   };
   /* Chunk items/check: D1 bound-parameter limits make one IN (...)
@@ -931,7 +974,7 @@
   }
   function scheduleUploadRetry() {
     clearTimeout(uploadRetryTimer);
-    if (localClearing) return;
+    if (localClearing || uploading) return; /* upload-done reschedules */
     const waiting = [...uploadQueueRecords.values()];
     if (!waiting.length) return;
     const due = waiting.filter(r => (r.nextRetryAt || 0) <= Date.now());
@@ -948,13 +991,13 @@
   }
   async function restoreUploadQueue(reason) {
     const decision = window.__arkpileRestoreDecision({
-      localClearing, addBatchProcessing,
+      localClearing, addBatchProcessing, uploading,
       restoreInFlight: !!restoreInFlight });
     if (decision === "skip-clearing") return 0;
-    if (decision === "defer-add") {
+    if (decision === "defer-add" || decision === "defer-upload") {
       restoreDeferredReason = reason || "deferred";
       beacon("upload-queue-restore-deferred",
-        "reason=" + restoreDeferredReason + " during-add", true);
+        "reason=" + restoreDeferredReason + " " + decision, true);
       return 0;
     }
     if (decision === "join-inflight") return restoreInFlight;
@@ -962,7 +1005,8 @@
     try { return await restoreInFlight; }
     finally {
       restoreInFlight = null;
-      if (restoreDeferredReason && !addBatchProcessing && !localClearing) {
+      if (restoreDeferredReason && !addBatchProcessing && !localClearing &&
+          !uploading) {
         const deferred = restoreDeferredReason;
         restoreDeferredReason = "";
         restoreUploadQueue(deferred).catch(() => {});
@@ -970,7 +1014,7 @@
     }
   }
   async function restoreUploadQueueInner(reason) {
-    if (localClearing || addBatchProcessing) return 0;
+    if (localClearing || addBatchProcessing || uploading) return 0;
     const apiQ = uploadQueueApi();
     if (!apiQ) { beacon("invariant-alert", "upload-queue-unavailable restore", true); return 0; }
     let records = [];
@@ -1052,7 +1096,7 @@
     scheduleUploadRetry();
   }
   async function auditUploadInvariants(reason) {
-    if (!me || !syncSettled || addBatchProcessing) return null;
+    if (!me || !syncSettled || addBatchProcessing || uploading) return null;
     if (!uploadQueueRestored) await restoreUploadQueue("audit");
     const c = syncCounts();
     const stranded = c.localOnly.filter(h =>
@@ -1136,17 +1180,23 @@
     audit: auditUploadInvariants });
   /* Local-only items: queued originals auto-upload (restored after
      reopen); only truly stranded items ask for re-add. */
+  let handleLocalOnlyInFlight = null;
   function handleLocalOnly() {
-    if (!me || !syncSettled || localClearing || addBatchProcessing) return;
+    const decision = window.__arkpileLocalOnlyDecision({
+      me: !!me, syncSettled, localClearing, addBatchProcessing,
+      uploading, handleInFlight: !!handleLocalOnlyInFlight });
+    if (decision !== "run") return handleLocalOnlyInFlight;
     decorateSyncUI();
-    (async () => {
+    handleLocalOnlyInFlight = (async () => {
       await restoreUploadQueue("localonly");
+      if (uploading || localClearing || addBatchProcessing) return;
       const c = syncCounts();
       if (!c.localOnly.length) {
         clearTask("localonly");
         if (uploadQueueRecords.size) scheduleUploadRetry();
         return;
       }
+      if (uploading || localClearing || addBatchProcessing) return;
       const retryable = c.withFile.filter(h => {
         const at = queueRefusedAt.get(h) || 0;
         return Date.now() - at > 10 * 60 * 1000;
@@ -1171,7 +1221,9 @@
             scheduleUploadRetry(); },
           "Retry now", "queued:" + waiting.length + ":" + nextAt);
       }
-    })().catch(e => beacon("invariant-alert", "localonly " + friendly(e), true));
+    })().catch(e => beacon("invariant-alert", "localonly " + friendly(e), true))
+      .finally(() => { handleLocalOnlyInFlight = null; });
+    return handleLocalOnlyInFlight;
   }
   async function api(path, opts) {
     opts = opts || {};
@@ -2023,35 +2075,92 @@
   const previewInFlight = new Set();   // hashes with a preview upload running
   const previewDone = new Set(JSON.parse(localStorage.getItem("arkpile_preview_done")||"[]"));
   const savePreviewDone=()=>{try{localStorage.setItem("arkpile_preview_done",JSON.stringify([...previewDone].slice(-5000)));}catch(e){}};
-  const deferredPreviews = new Map(); let flushingPreviews = false;
-  async function flushDeferredPreviews() {
-    if (flushingPreviews || !deferredPreviews.size) return;
-    flushingPreviews = true;
-    const jobs = [...deferredPreviews.values()]; deferredPreviews.clear();
-    let next = 0;
-    try {
-      await Promise.all(Array.from({ length: Math.min(2, jobs.length) }, async () => {
-        while (next < jobs.length) { const j = jobs[next++];
-          await attachPreview(j.item, j.previewUrl).catch(() => false); }
-      }));
-    } finally { flushingPreviews = false; }
+  const deferredPreviews = new Map();
+  let previewFlushInFlight = null;
+  /* Single-flight lane drain. attachPreview only enqueues; lanes
+     (<=4) own every PUT/POST, including calls that arrive while a
+     drain is running. The drain loops until the map is empty, so
+     late arrivals are never stranded behind a finished flush. */
+  function flushDeferredPreviews() {
+    if (previewFlushInFlight) return previewFlushInFlight;
+    if (!deferredPreviews.size || uploading || localClearing)
+      return Promise.resolve(false);
+    previewFlushInFlight = (async () => {
+      let total = 0, done = 0, failed = 0;
+      const startedAt = Date.now();
+      try {
+        while (deferredPreviews.size && !uploading && !localClearing) {
+          const jobs = [...deferredPreviews.values()];
+          deferredPreviews.clear();
+          total += jobs.length;
+          const lanes = window.__arkpilePreviewAttachPlan(
+            jobs.length, uploadConcurrency()).lanes;
+          setTask("previews", "Adding previews " + done + "/" + total + "…",
+            total ? done / total * 100 : 100);
+          let next = 0;
+          await Promise.all(Array.from({ length: lanes }, async () => {
+            while (next < jobs.length) {
+              const j = jobs[next++];
+              if (await attachPreviewNow(j.item, j.previewUrl)
+                  .catch(() => false)) done++; else failed++;
+              setTask("previews",
+                "Adding previews " + (done + failed) + "/" + total + "…",
+                total ? (done + failed) / total * 100 : 100);
+            }
+          }));
+        }
+        if (total) beacon("preview-attach-flush",
+          "n=" + total + " done=" + done + " failed=" + failed +
+          " lanes=" + window.__arkpilePreviewAttachPlan(total,
+            uploadConcurrency()).lanes +
+          " ms=" + (Date.now() - startedAt), true);
+        return done > 0;
+      } finally {
+        previewFlushInFlight = null;
+        if (!deferredPreviews.size) clearTask("previews");
+        /* Backfill candidates blocked only by previewInFlight get
+           their turn now that attach lanes have drained. */
+        if (typeof resumeBackfillPreviews === "function")
+          resumeBackfillPreviews();
+      }
+    })();
+    return previewFlushInFlight;
   }
-  async function attachPreview(item, previewUrl) {
-    if (uploading && !flushingPreviews) {
-      deferredPreviews.set(item.hash, { item, previewUrl }); return false;
-    }
-    if (previewInFlight.has(item.hash) || previewDone.has(item.hash)) return false;
+  function attachPreview(item, previewUrl) {
+    if (!item || !item.hash || previewDone.has(item.hash))
+      return Promise.resolve(false);
+    deferredPreviews.set(item.hash, { item, previewUrl });
+    /* During original upload: defer (uplink/CPU). After upload:
+       start/join the lane drain without blocking the caller —
+       face checking was already released by upload-done. */
+    if (!uploading) return flushDeferredPreviews();
+    return Promise.resolve(false);
+  }
+  async function attachPreviewNow(item, previewUrl) {
+    if (localClearing || previewInFlight.has(item.hash) ||
+        previewDone.has(item.hash)) return false;
     previewInFlight.add(item.hash);
     try {
-      let blob = null;
-      for (let i = 0; i < 30 && !blob; i++) {
-        blob = await localPreviewBlob(state.previews.get(item.hash));
-        if (!blob) await sleep(1000);
-      }
+      let blob = await localPreviewBlob(state.previews.get(item.hash));
+      /* Make from the local file immediately instead of occupying
+         a lane for up to 30s waiting for a preview that may never
+         be generated; only poll when there is no file to make from. */
       if (!blob && typeof makePreviewBlob === "function" && item.file)
         blob = await makePreviewBlob(item).catch(() => null);
+      for (let i = 0; i < 10 && !blob && !localClearing; i++) {
+        await sleep(500);
+        blob = await localPreviewBlob(state.previews.get(item.hash));
+      }
       if (!blob) return false;
-      await withRetry(() => putWithProgress(previewUrl, blob, () => {}), 2);
+      let url = previewUrl;
+      try {
+        await withRetry(() => putWithProgress(url, blob, () => {}), 2);
+      } catch (e) {
+        /* Deferred presigns can expire; one fresh URL, then give up
+           to backfill rather than retrying a dead URL forever. */
+        url = await presign("PUT", "previews/" + item.hash + ".jpg");
+        await putWithProgress(url, blob, () => {});
+      }
       await withRetry(() => api("/api/items/" + item.hash + "/preview", { method: "POST",
         body: JSON.stringify({ preview_key: "previews/" + item.hash + ".jpg" }) }), 2);
       previewDone.add(item.hash); savePreviewDone();
@@ -2065,7 +2174,8 @@
      placeholders. On every pull, shared items with an original in
      staging but no preview get one: local preview/file first, else
      decode the staging original on this device (HEIC included). */
-  let backfillRunning = false, backfillQueued = null;
+  let backfillInFlight = null;
+  const backfillQueuedByHash = new Map();
   const previewAttempted = new Map();  // hash -> last failed attempt ts
   const previewFailCount = new Map();
   function isVideoItem(item) {
@@ -2216,16 +2326,54 @@
     const canvas = await imageToCanvas(original, 800); // HEIC decodes on-device
     return await new Promise(res2 => canvas.toBlob(res2, "image/jpeg", 0.82));
   }
-  async function backfillPreviews(items) {
-    if (!me || !Array.isArray(items)) return;
-    if (backfillRunning || uploading) { backfillQueued = items; return; }
+  /* Single-flight entry point: every trigger merges into the
+     queued-by-hash set and joins/starts the one drain. Queued
+     candidates survive upload + preview-attach drains and are
+     resumed by upload-done / preview-flush completion. */
+  function backfillPreviews(items) {
+    if (!me || !Array.isArray(items)) return Promise.resolve(false);
+    for (const item of window.__arkpileMergeBackfill(
+        [...backfillQueuedByHash.values()], items))
+      backfillQueuedByHash.set(item.hash, item);
+    return resumeBackfillPreviews();
+  }
+  function resumeBackfillPreviews() {
+    const decision = window.__arkpileBackfillDecision({
+      localClearing, uploading,
+      backfillInFlight: !!backfillInFlight,
+      queued: backfillQueuedByHash.size });
+    if (decision === "join-inflight") return backfillInFlight;
+    if (decision !== "run") return Promise.resolve(false);
+    backfillInFlight = (async () => {
+      try {
+        while (backfillQueuedByHash.size && !uploading && !localClearing) {
+          const items = [...backfillQueuedByHash.values()];
+          backfillQueuedByHash.clear();
+          const out = await backfillPreviewsInner(items);
+          const blocked = (out && out.blocked) || [];
+          if (blocked.length) {
+            /* Only preview-attach lanes block these; requeue and
+               wait for flush completion instead of busy-looping. */
+            for (const item of blocked)
+              backfillQueuedByHash.set(item.hash, item);
+            break;
+          }
+        }
+        return true;
+      } finally { backfillInFlight = null; }
+    })();
+    return backfillInFlight;
+  }
+  async function backfillPreviewsInner(items) {
     const now = Date.now();
+    const blocked = items.filter(it => it && it.hash && it.staging_key &&
+      !it.preview_key && !previewDone.has(it.hash) &&
+      previewInFlight.has(it.hash));
     const candidates = items.filter(it => it && it.hash && it.staging_key && !it.preview_key &&
       !previewDone.has(it.hash) && !previewInFlight.has(it.hash) &&
       (previewFailCount.get(it.hash)||0) < 3 &&
       now - (previewAttempted.get(it.hash) || 0) > 10 * 60e3);
-    if (!candidates.length) return;
-    backfillRunning = true;
+    if (!candidates.length) return { blocked };
     try {
       // Let the app finish loading local previews before deciding a
       // preview must be regenerated from the original.
@@ -2246,7 +2394,7 @@
         if (fresh.length)
           banner("Previews for " + deferred + " shared photo" + (deferred === 1 ? "" : "s") +
             " deferred on data saver — they will add on Wi-Fi", 6000);
-        return;
+        return { blocked };
       }
       // One round-trip: preview PUT for all, original GET only where needed.
       const requests = [];
@@ -2327,8 +2475,7 @@
         () => pull(false).catch(() => {}));
       banner("Couldn't add previews — " + friendly(e) + " Tap Retry in the status bar.", 7000);
     } finally {
-      backfillRunning = false;
-      if (backfillQueued) { const q = backfillQueued; backfillQueued = null; backfillPreviews(q); }
+      return { blocked };
     }
   }
   /* Resumable multipart: upload id + completed part ETags persist in
@@ -2473,9 +2620,19 @@
       if (window.__arkpileCurrentActivity === uploadAid)
         window.__arkpileCurrentActivity = prevActivity;
       uploading = false; window.__arkpileUploading = false;
+      /* Face first: dispatch before preview attach/backfill/local-only
+         work so Preparing drains into piles immediately. */
       window.dispatchEvent(new Event("arkpile:upload-done"));
       renderStatusBar();
-      if (backfillQueued) { const q = backfillQueued; backfillQueued = null; backfillPreviews(q); }
+      flushDeferredPreviews().catch(() => {});
+      resumeBackfillPreviews();
+      if (restoreDeferredReason) {
+        const deferred = restoreDeferredReason;
+        restoreDeferredReason = "";
+        restoreUploadQueue(deferred)
+          .then(() => handleLocalOnly()).catch(() => {});
+      } else handleLocalOnly();
+      scheduleUploadRetry();
     }
   }
 
@@ -2531,6 +2688,7 @@
     lastBatchHashes = []; lastBatchRefused = 0;
     window.__arkpileBatchUploadState = null;
     deferredPreviews.clear();
+    backfillQueuedByHash.clear();
     previewDone.clear(); savePreviewDone();
     previewMissingAt.clear();
     if (window.__arkpileSharedPreviews) window.__arkpileSharedPreviews.clear();
@@ -2828,11 +2986,11 @@
         progress();
       }
     }));
-    if (deferredPreviews.size) {
-      setTask("previews", "Adding previews…");
-      await flushDeferredPreviews();
-      clearTask("previews");
-    }
+    /* Preview attach deliberately NOT awaited here: originals are
+       shared, so uploadNewItems releases __arkpileUploading and
+       face checking starts; preview lanes drain behind it. */
+    if (deferredPreviews.size)
+      setTask("previews", "Adding previews " + deferredPreviews.size + "…");
     beacon(failed ? "fg-fail" : "fg-done", "done=" + done + " failed=" + failed +
       " retries=" + retries + " elapsedMs=" + (Date.now() - fgStartedAt) +
       " avgMBps=" + ((totalBytes / 1048576) /

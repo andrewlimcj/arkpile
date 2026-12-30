@@ -63,6 +63,11 @@
    G17 Restore guard + chunked check + deduped jobs (upload5):
       restore deferred during Add (pendingAdd temps untouched),
       items/check chunked at 50 hashes, one upload job per hash.
+   G19 Face due full universe + upload guards + preview release:
+      gated preparing items count as face-due (100 shared / 100
+      preparing, piles empty), handleLocalOnly/restore defer
+      during upload, preview attach lanes drain after face
+      release, backfill triggers merge single-flight.
    G16 Google Photos provider (upload4: 22 saved, 78 failed under
       8-lane arrayBuffer materialize; copy claimed saving 100/100
       and "78 skipped … All clear"): direct File->IDB in 3 lanes,
@@ -1272,6 +1277,84 @@ await test("G18 Face auto-enable after wipe, blocked beacon, hero explain, previ
     /auto-enables from enrolment/.test(out.heroAuto),
     "hero explain " + JSON.stringify(out));
   return "wipe+refs auto-enable, explicit-off respected, hero explains";
+});
+
+
+await test("G19 Face due full universe, upload guards, preview lanes, backfill single-flight", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  /* Face due: queue counts/hero/export must use uncheckedFull.
+     Gated unchecked is empty exactly when Preparing=100. */
+  for (const m of [/uncheckedFull:allIt\.filter\(faceUnchecked\)/,
+      /faceQueueCounts\(pileCounts\(\)\.uncheckedFull\)/,
+      /due:faceQueueCounts\(c\.uncheckedFull\|\|\[\]\)\.due/,
+      /faceQueueExplain\(c\.uncheckedFull\)/])
+    assert(m.test(index), "index face-due-full path missing: " + m);
+  assert(!/pileCounts\(\)\.unchecked(?![A-Za-z])/.test(index),
+    "face queue must not count gated unchecked");
+  /* Upload guards + preview/backfill wiring. */
+  for (const m of [/__arkpileLocalOnlyDecision\(\{/,
+      /handleLocalOnlyInFlight/,
+      /if \(localClearing \|\| uploading\) return; \/\* upload-done reschedules \*\//,
+      /decision === "defer-add" \|\| decision === "defer-upload"/,
+      /preview-attach-flush/,
+      /__arkpilePreviewAttachPlan\(\s*jobs\.length, uploadConcurrency\(\)\)\.lanes/,
+      /backfillQueuedByHash/,
+      /__arkpileMergeBackfill\(/,
+      /decision === "join-inflight"\) return backfillInFlight/])
+    assert(m.test(shared), "shared guard/preview path missing: " + m);
+  assert(!/await flushDeferredPreviews\(\)/.test(shared),
+    "preview attach must not block upload/face release");
+  const uploadDone = shared.indexOf(
+    'window.dispatchEvent(new Event("arkpile:upload-done"))');
+  const previewFlush = shared.indexOf("flushDeferredPreviews().catch", uploadDone);
+  const backfillResume = shared.indexOf("resumeBackfillPreviews();", uploadDone);
+  assert(uploadDone >= 0 && previewFlush > uploadDone &&
+    backfillResume > uploadDone,
+    "face release must precede preview/backfill drains");
+  const block = shared.match(
+    /\/\/ __arkpileUploadGuardStart([\s\S]*?)\/\/ __arkpileUploadGuardEnd/)[1];
+  const out = await evaluate(`(() => {
+    ${block}
+    const merged = window.__arkpileMergeBackfill(
+      [{hash:"a",v:1},{hash:"b",v:1}],
+      [{hash:"b",v:2},{hash:"c",v:1},{hash:"c",v:3}]);
+    return {
+      restore: [
+        window.__arkpileRestoreDecision({uploading:true}),
+        window.__arkpileRestoreDecision({})],
+      localOnly: [
+        window.__arkpileLocalOnlyDecision({me:true,syncSettled:true,uploading:true}),
+        window.__arkpileLocalOnlyDecision({me:true,syncSettled:true,handleInFlight:true}),
+        window.__arkpileLocalOnlyDecision({me:true,syncSettled:true}),
+        window.__arkpileLocalOnlyDecision({me:false,syncSettled:true})],
+      preview: [
+        window.__arkpilePreviewAttachPlan(100,4),
+        window.__arkpilePreviewAttachPlan(2,4),
+        window.__arkpilePreviewAttachPlan(100,2)],
+      backfill: [
+        window.__arkpileBackfillDecision({backfillInFlight:true,queued:5}),
+        window.__arkpileBackfillDecision({uploading:true,queued:5}),
+        window.__arkpileBackfillDecision({queued:0}),
+        window.__arkpileBackfillDecision({queued:5})],
+      merged: merged.map(x => x.hash + x.v),
+    };
+  })()`);
+  assert(JSON.stringify(out.restore) ===
+    JSON.stringify(["defer-upload","run"]), "restore " + JSON.stringify(out));
+  assert(JSON.stringify(out.localOnly) === JSON.stringify(
+    ["defer-upload","join-inflight","run","skip-unsynced"]),
+    "localOnly " + JSON.stringify(out));
+  assert(JSON.stringify(out.preview.map(x => x.lanes)) ===
+    JSON.stringify([4,2,2]) &&
+    out.preview.every(x => x.releaseFaceBeforeAttach),
+    "preview plan " + JSON.stringify(out));
+  assert(JSON.stringify(out.backfill) === JSON.stringify(
+    ["join-inflight","defer-upload","idle","run"]),
+    "backfill " + JSON.stringify(out));
+  assert(JSON.stringify(out.merged) === JSON.stringify(["a1","b2","c3"]),
+    "merged " + JSON.stringify(out));
+  return "due=full universe, local-only defer-upload, preview lanes<=4 after face, backfill merged";
 });
 
 const failed = results.filter(r => !r.ok);

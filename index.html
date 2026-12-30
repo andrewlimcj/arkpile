@@ -5735,6 +5735,11 @@ function pileCounts(){
     del:it.filter(x=>x.del&&!x.isDupExtra),
     ready:it.filter(promoteEligible),
     unchecked:it.filter(faceUnchecked),
+    /* Face queue accounting must use the FULL universe: gated
+       preparing items are exactly the unchecked work, so counting
+       only gated piles made due=0 and face checking never started
+       (100 shared / 100 preparing, piles empty). */
+    uncheckedFull:allIt.filter(faceUnchecked),
     promoted:it.filter(isPromoted),
     total:new Set(it.map(x=>x.hash)).size,
     preparing,
@@ -9719,7 +9724,7 @@ async function analyseBatch(manual,opts){
            items, keep the rest queued, resume on foreground. */
         pausedHidden=true;
         if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-paused",
-          "done="+done+" of="+targets.length+" queued="+faceQueueCounts(pileCounts().unchecked).queued);
+          "done="+done+" of="+targets.length+" queued="+faceQueueCounts(pileCounts().uncheckedFull).queued);
         break;
       }
       state.faceCheckingHash=item.hash;
@@ -10049,7 +10054,7 @@ async function analyseBatch(manual,opts){
   const suggested=state.items.filter(it=>cleanPeople(it.suggestedPeople).length&&needsPeople(it)).length;
   const missing=missingPeople();
   const videoCount=targets.filter(it=>it.isVideo).length;
-  const queueAfter=faceQueueCounts(pileCounts().unchecked);
+  const queueAfter=faceQueueCounts(pileCounts().uncheckedFull);
   scheduleFaceQueueTimer();
   if(pausedHidden){
     faceStatus('<p><b>Face check paused</b> · checked '+done+' of '+targets.length+
@@ -10089,7 +10094,7 @@ async function analyseBatch(manual,opts){
     " done="+done+" faces="+facesFound+" auto="+autoTaggedItems+
     " needCheck="+needCheck+" timeouts="+timeouts+" cancelled="+cancelled+
     " pausedHidden="+pausedHidden+" queued="+queueAfter.queued+
-    " unchecked="+pileCounts().unchecked.length+
+    " unchecked="+pileCounts().uncheckedFull.length+
     " elapsedMs="+runElapsedMs);
   if(__faceActivity&&window.__arkpileCurrentActivity===__faceActivity)
     window.__arkpileCurrentActivity=__prevActivity;
@@ -10100,7 +10105,7 @@ async function analyseBatch(manual,opts){
 function maybeAutoAnalyseFaces(opts){
   ensureFaceEnabledAuto((opts&&opts.reason)||"auto-analyse");
   const prep=prepareFaceQueue();
-  const counts=faceQueueCounts(pileCounts().unchecked);
+  const counts=faceQueueCounts(pileCounts().uncheckedFull);
   let stored=null;try{stored=localStorage.getItem("fps_face_enabled");}catch(e){}
   const blocked=window.__arkpileFaceBlockedReason({
     uploading:!!window.__arkpileUploading,enrolBusy:state.enrolBusy,
@@ -10108,7 +10113,7 @@ function maybeAutoAnalyseFaces(opts){
     faceEnabled:state.faceEnabled,stored:stored,due:counts.due});
   if(blocked){
     beaconFaceBlocked(blocked,"due="+counts.due+" queued="+counts.queued+
-      " unchecked="+pileCounts().unchecked.length+
+      " unchecked="+pileCounts().uncheckedFull.length+
       " trigger="+((opts&&opts.reason)||"auto"));
     if(blocked!=="none-due")return;
     scheduleFaceQueueTimer();return;
@@ -13770,7 +13775,7 @@ function renderExport(){
   const c=pileCounts();const sel=exportSelection();renderReadyPile(c);
   const stats=[...(isSharedMode()?[]:[[sel.length,"copies to export"]]),[c.ready.length,"ready to promote (reviewed)"],
     [c.autoreview.length,"auto-tags NOT reviewed (excluded)"],
-    [c.unchecked.length,"not face-checked yet (excluded"+(c.unchecked.length?" — "+faceQueueExplain(c.unchecked):"")+")"],
+    [c.uncheckedFull.length,"not face-checked yet (excluded"+(c.uncheckedFull.length?" — "+faceQueueExplain(c.uncheckedFull):"")+")"],
     [c.promoted.length,"promoted ✓"],
     [c.needs.length,"need people / check"],[c.del.length,"delete-marked (left out)"],
     [state.items.filter(x=>x.isDupExtra).length,"extra duplicate"+(state.items.filter(x=>x.isDupExtra).length===1?"":"s")+" (left out)"],
@@ -15355,7 +15360,7 @@ function afterPiles(){
         uploading:!!window.__arkpileUploading,enrolBusy:state.enrolBusy,
         faceBusy:state.faceBusy,refsReady:refsReady(),
         faceEnabled:state.faceEnabled,stored:stored,
-        due:faceQueueCounts(c.unchecked||[]).due});
+        due:faceQueueCounts(c.uncheckedFull||[]).due});
       const sub=hero.querySelector("#hero-preparing-sub");
       if(sub)setText(sub,window.__arkpilePreparingExplain(c.preparing,reason));
       if(reason)beaconFaceBlocked(reason,"preparing="+c.preparing+" trigger=hero");
