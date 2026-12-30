@@ -446,7 +446,7 @@ ul.tight{margin:8px 0;padding-left:20px} ul.tight li{margin:4px 0}
 .fp-face .fp-num{position:absolute;top:-15px;left:-15px;width:34px;height:34px;border-radius:50%;background:var(--terra);
   color:#fff;font-weight:800;display:grid;place-items:center;border:2.5px solid #fff;font-size:17px;pointer-events:none}
 .fp-face:hover,.fp-face:focus-visible{border-color:var(--gold);background:rgba(255,217,61,.2)}
-.fp-face.chosen{border-color:#57c785;background:rgba(87,199,133,.28);animation:ui-pop var(--d-sheet) ease}
+.fp-face.chosen{border-color:#57c785;background:rgba(87,199,133,.28)}
 .fp-face.chosen .fp-num{background:var(--green)}
 .fp-chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px;margin-top:12px}
 .fp-chip{display:flex;gap:10px;align-items:center;border:2px solid var(--line);background:var(--surface);
@@ -2421,17 +2421,17 @@ img.skel-fade{transition:opacity var(--d-screen) ease,transform .35s ease}
 /* enrolment picker: green border fade, ring pulse, badge pop */
 .fp-face{transition:border-color var(--d-micro) ease,background-color .18s ease,box-shadow .18s ease}
 .fp-face .fp-num{transition:background-color var(--d-micro) ease}
-.fp-face.chosen{animation:ui-pop var(--d-screen) ease-out}
-.fp-face.chosen .fp-num{animation:ui-pop var(--d-screen) var(--ease-out)}
+.fp-face.chosen{animation:fpChosen var(--d-screen) ease-out}
+.fp-face.chosen .fp-num{animation:fpNumPop var(--d-screen) var(--ease-out)}
 /* Tag/viewer: shadow transition + ring pulse; label chip settles.
    Boxes carry an inline stagger animation-delay for their draw-in, so
    the selection pulse explicitly starts at 0s. A selected uncertain
    box keeps its gentle background pulse after the ring fades. */
 .face-box{transition:border-color var(--d-micro) ease,background-color .18s ease,box-shadow .18s ease}
-.face-box.selected{animation:ui-pop var(--d-screen) ease-out;animation-delay:0s!important}
-.face-box.uncertain.selected{animation:ui-pop var(--d-screen) ease-out,
+.face-box.selected{animation:faceSelectPulse var(--d-screen) ease-out;animation-delay:0s!important}
+.face-box.uncertain.selected{animation:faceSelectPulse var(--d-screen) ease-out,
   uncertainPulse 1.6s ease-in-out .25s infinite;animation-delay:0s,.25s!important}
-.face-box.selected + .face-tag-label{animation:ui-fade var(--d-screen) var(--ease-out)}
+.face-box.selected + .face-tag-label{animation:faceLabelSettle var(--d-screen) var(--ease-out)}
 @media(prefers-reduced-motion:reduce){
   .fp-face,.fp-face .fp-num,.face-box{transition:none}
   .fp-face.chosen,.fp-face.chosen .fp-num,.face-box.selected,
@@ -7967,6 +7967,7 @@ async function heicToCanvas(blob,maxDim){
           canvas.width=Math.max(1,Math.round(cand.w*scale));
           canvas.height=Math.max(1,Math.round(cand.h*scale));
           canvas.getContext("2d").drawImage(full,0,0,canvas.width,canvas.height);
+          full.width=0;full.height=0; /* release full-res backing store before next file */
           return canvas;
         }catch(e){lastError=e;} /* this candidate failed — try the next */
       }
@@ -10225,8 +10226,33 @@ function clearPersonRefs(person,btn){
 async function enrolFiles(boy,fileList,mode){
   /* Snapshot FIRST, before any await: a file input's FileList is live, and
      clearing the input (so the same photos can be re-picked) empties it.
-     Reading it after awaiting the model was the silent "0 added" bug. */
-  const files=Array.from(fileList||[]);
+     Reading it after awaiting the model was the silent "0 added" bug.
+     Then materialize bytes into in-memory copies while picker handles
+     are alive: enrolment is slow (model load, HEIC decode, human face
+     picks), and Android picker temp backing files die under File
+     handles in that window — 30 Dec ground-zero test, 8/26 enrolled:
+     17 HEIF + 1 JPG skipped "couldn't decode/read" with no format
+     label (head unreadable), one HEIF decoded. Same fix as upload
+     materializePickerFiles, applied to enrolment. */
+  let files=Array.from(fileList||[]);
+  if(files.length&&!(state.enrolBusy||state.faceBusy)){
+    let budget=256*1024*1024,matN=0,matMb=0,matFail=0,matErr="";
+    const copies=[];
+    for(const f of files){
+      if(!f||f.size>32*1024*1024||f.size>budget){copies.push(f);continue;}
+      try{
+        const buf=await f.arrayBuffer();
+        if(buf.byteLength!==f.size)throw new Error("short read "+buf.byteLength+"/"+f.size);
+        copies.push(new File([buf],f.name||"file",
+          {type:f.type||"",lastModified:f.lastModified||Date.now()}));
+        budget-=f.size;matN++;matMb+=f.size;
+      }catch(e){matFail++;matErr=(e&&e.name)||"Error";copies.push(f);}
+    }
+    files=copies;
+    if(window.__arkpileBeacon)window.__arkpileBeacon("enrol-materialized",
+      "n="+matN+" mb="+Math.round(matMb/1048576)+" fail="+matFail+
+      (matErr?" err="+matErr:"")+" total="+files.length);
+  }
   const statusEl=refStatusEl(boy);
   if(!files.length){
     faceStatus('<p class="muted">No photos were chosen for '+boy+' — tap “Add photos of '+boy+'” to try again.</p>');
@@ -10238,6 +10264,10 @@ async function enrolFiles(boy,fileList,mode){
   }
   state.enrolBusy=true;
   state.enrolPending={person:boy,total:files.length,done:0};
+  if(window.__arkpileBeacon)window.__arkpileBeacon("enrol-start",
+    "files="+files.length+" heic="+files.filter(f=>/\.(heic|heif|heics|hif|avif)$/i.test(f.name||"")).length+
+    " mb="+Math.round(files.reduce((a,f)=>a+(f.size||0),0)/1048576)+
+    " mode="+(mode||"add"));
   renderFaceSetup();
   const results=[]; /* {name, ok, msg} — one visible line per chosen photo */
   let headline=files.length+" photo"+(files.length===1?"":"s")+" chosen for "+boy+" — loading the on-device face model…";
@@ -10329,7 +10359,15 @@ async function enrolFiles(boy,fileList,mode){
         }
       }
     }catch(e){
-      results.push({name:file.name,ok:false,msg:await enrolSkipMessage(file,e)});
+      const skipMsg=await enrolSkipMessage(file,e);
+      if(window.__arkpileBeacon)window.__arkpileBeacon("enrol-skip",
+        "i="+(i+1)+"/"+files.length+
+        " ext="+((file.name||"").split(".").pop()||"").toLowerCase().slice(0,8)+
+        " mb="+Math.round((file.size||0)/104857.6)/10+
+        " label="+((e&&e.formatLabel)||"none")+
+        " err="+((e&&e.name)||"Error")+":"+
+        String((e&&e.message)||e).replace(/\s+/g," ").slice(0,90));
+      results.push({name:file.name,ok:false,msg:skipMsg});
     }
     /* Save + show after every photo, so an interruption never loses the lot
        and the count/thumbnail appear as soon as each photo lands. */
@@ -10344,6 +10382,9 @@ async function enrolFiles(boy,fileList,mode){
     (missingAfter.length?" Still no references for "+missingAfter.join(", ")+" (optional).":" Everyone is enrolled 🎉")+
     (refsStorageOk?"":" (Not saved by this browser — see the note above.)");
   renderProgress();
+  if(window.__arkpileBeacon)window.__arkpileBeacon("enrol-done",
+    "added="+added+" total="+files.length+
+    " skipped="+results.filter(r=>!r.ok).length+" stopped="+!!stopped);
   faceStatus('<p><b>'+esc(headline)+'</b></p>');
   toast(added?added+" reference"+(added===1?"":"s")+" added for "+boy:"No references added for "+boy+" — see the reasons in the card");
   if(usedPicker){const b=document.querySelector('[data-enrol="'+boy+'"]');if(b)b.focus();}

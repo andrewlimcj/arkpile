@@ -16,6 +16,16 @@
       Math.random().toString(36).slice(2, 12);
   if (!window.__arkpileCurrentActivity)
     window.__arkpileCurrentActivity = window.__arkpileSessionId;
+  /* A labelled test survives reload: A test is marked,
+     reloads, enrols — without this the enrolment ran under a fresh
+     boot-sync activity and recent-test showed nothing (30 Dec).
+     Restore a test activity marked within the last 2 hours. */
+  try {
+    const savedTest = JSON.parse(localStorage.getItem("arkpile_test_activity") || "null");
+    if (savedTest && /^test-[A-Za-z0-9-]{7,63}$/.test(savedTest.aid || "") &&
+        Date.now() - (savedTest.at || 0) < 2 * 3600e3)
+      window.__arkpileCurrentActivity = savedTest.aid;
+  } catch (e) {}
   if (!window.__arkpileNewActivity)
     window.__arkpileNewActivity = kind => {
       const id = String(kind || "act").replace(/[^a-z0-9-]/gi, "").slice(0, 16) +
@@ -32,6 +42,8 @@
     const clean = String(label || "test").replace(/[^A-Za-z0-9 _-]/g, "")
       .trim().slice(0, 60) || "test";
     const aid = window.__arkpileNewActivity("test");
+    try { localStorage.setItem("arkpile_test_activity",
+      JSON.stringify({ aid, label: clean, at: Date.now() })); } catch (e) {}
     try { beacon("test-start", "label=" + clean.replace(/\s+/g, "-"), true, aid); } catch (e) {}
     return aid;
   };
@@ -2598,7 +2610,9 @@
     cleanupBackgroundUploadOnce().catch(() => {});
     setStatus("Loading shared pile…", true);
     window.__arkpileBootStage = "sync";
-    window.__arkpileNewActivity("sync");
+    /* Boot sync must not clobber a restored labelled-test activity. */
+    if (!/^test-/.test(window.__arkpileCurrentActivity || ""))
+      window.__arkpileNewActivity("sync");
     beacon("boot-sync-start", "catalog=" + state.catalog.size, true);
     /* Let the shell paint (dismissing the PWA splash) before sync/merge/
        render can block the main thread. */

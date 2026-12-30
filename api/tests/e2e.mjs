@@ -949,6 +949,22 @@ async function main() {
     return "queue persist/restore/backoff/dequeue + invariant alerts present";
   });
 
+  await test("enrol materialize + face-box geometry + test trace (code paths)", async () => {
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    const bundle = readFileSync(join(homedir(), "workspace/github-pages/arkpile/index.html"), "utf8");
+    for (const m of [/enrol-materialized/, /enrol-start/, /enrol-skip/, /enrol-done/,
+      /animation:fpChosen/, /animation:fpNumPop/, /animation:faceSelectPulse/,
+      /animation:faceLabelSettle/])
+      assert(m.test(bundle), "bundle missing " + m);
+    assert(!/\.fp-face\.chosen\{animation:ui-pop/.test(bundle),
+      "fp-face chosen must not use ui-pop (scale overrides centring translate = jerk)");
+    assert(!/\.face-box\.selected\{animation:ui-pop/.test(bundle),
+      "face-box selected must not use ui-pop");
+    for (const m of [/arkpile_test_activity/, /Boot sync must not clobber/])
+      assert(m.test(shared), "shared missing " + m);
+    return "enrol bytes materialized at selection, geometry-safe box animation, test activity survives reload";
+  });
+
   /* ----- browser ----- */
   let chrome, mirror;
   try {
