@@ -161,3 +161,17 @@ while preparing>0 or checks remain ("Preparing batch…" /
 ETA: stable-span + 15s buckets, no ETA for last 10 (video
 thorough frames + empty-face retry backoff collapse drain rate;
 label reads "finishing last N…").
+
+Test inheritance / preview retry / faceChecked sync / safe speed
+(v1.46.20): a labelled test owns every child activity
+(upload/face/preview/promote/sync/auth) in shared.js and the boot
+watchdog minter, so debug-my-test is one timeline (upload6 split
+44 test rows vs 440 window rows). Preview attach returns a reason
+(no-blob/put/post), hydrates stored IDB previews, and requeues
+no-blob twice with delay before backfill (13/100 first-flush
+failures). faceChecked means detection ran + no uncertain face
+remains, counting all video frames; stale flags reconcile and
+pending pushes flush (4 lanes) at face-run end so server matches
+local. Speed, staged safe: face model warms idle when refs ready,
+SSD extras grace 5s->3s when tiny found faces, video frame detect
+deadline 7s and thorough best-frame 12s (was unbounded).

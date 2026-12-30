@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.19";
+const APP_VERSION = "1.46.20";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261231.stage-counts";
+const APP_BUILD = "20261231.test-inherit-speed";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -954,7 +954,8 @@ async function serveApp(req, env, ctx) {
      a 4s stall. Reduced-motion gets a static version. */
   const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';"
     + "window.__arkpileSessionId=window.__arkpileSessionId||('s-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12));window.__arkpileCurrentActivity=window.__arkpileCurrentActivity||window.__arkpileSessionId;window.__arkpileBeaconSeq=0;"
-    + "window.__arkpileNewActivity=function(kind){var id=String(kind||'act').replace(/[^a-z0-9-]/gi,'').slice(0,16)+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);window.__arkpileCurrentActivity=id;return id;};"
+    + "window.__arkpileActiveTestActivity=function(){if(/^test-/.test(window.__arkpileCurrentActivity||''))return window.__arkpileCurrentActivity;try{var sv=JSON.parse(localStorage.getItem('arkpile_test_activity')||'null');if(sv&&/^test-[A-Za-z0-9-]{7,63}$/.test(sv.aid||'')&&Date.now()-(sv.at||0)<7200000)return sv.aid;}catch(e){}return '';};"
+    + "window.__arkpileNewActivity=function(kind){if(kind!=='test'){var t=window.__arkpileActiveTestActivity();if(t){window.__arkpileCurrentActivity=t;return t;}}var id=String(kind||'act').replace(/[^a-z0-9-]/gi,'').slice(0,16)+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);window.__arkpileCurrentActivity=id;return id;};"
     + "window.__arkpileBeacon=function(stage,detail,force,activityId){try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-ArkPile-Session':window.__arkpileSessionId,'X-ArkPile-Activity':activityId||window.__arkpileCurrentActivity||window.__arkpileSessionId},body:JSON.stringify({stage:String(stage||'').slice(0,40),detail:String(detail||'').slice(0,260),session_id:window.__arkpileSessionId,activity_id:activityId||window.__arkpileCurrentActivity||window.__arkpileSessionId,seq:++window.__arkpileBeaconSeq,elapsed_ms:Date.now()-window.__arkpileBootAt})}).catch(function(){})}catch(e){}};"
     + "window.__arkpileBeacon('shell',location.pathname);"
     + "requestAnimationFrame(function(){requestAnimationFrame(function(){window.__arkpilePainted=true;window.__arkpileBeacon('painted','stage='+(window.__arkpileBootStage||'?'))})});"

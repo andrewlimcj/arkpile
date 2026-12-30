@@ -79,7 +79,11 @@
       and "78 skipped … All clear"): direct File->IDB in 3 lanes,
       transient failures retry sequentially with backoff, beacons
       carry entry index, copy distinguishes saved / waiting to
-      retry / couldn't be saved. */
+      retry / couldn't be saved.
+   G23 Test inheritance + preview retry + faceChecked sync +
+      safe speed (upload6): child activities inherit the labelled
+      test, preview no-blob requeues, faceChecked counts all video
+      frames, pushes flush at face-run end, video frames bounded. */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -1496,6 +1500,54 @@ await test("G22 Stage counts/title coherence, no duplicate Preparing", async () 
     out.prog.checked === 75 && out.prog.pct === 75,
     "progress stage/checked " + JSON.stringify(out.prog));
   return "75/100 checked, finding doing, grouping todo, counts shown";
+});
+
+
+await test("G23 Test inheritance, preview retry, faceChecked sync, safe speed", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  /* Inheritance: shared always overrides boot minter; boot minter
+     itself inherits; api/beacon defaults consult active test. */
+  for (const m of [/Test-activity inheritance/,
+      /window\.__arkpileNewActivity = kind => \{[\s\S]*?__arkpileActiveTestActivity\(\)/,
+      /const activityId = opts\.activityId \|\|[\s\S]*?__arkpileActiveTestActivity/,
+      /const aid = activityId \|\|[\s\S]*?__arkpileActiveTestActivity/])
+    assert(m.test(shared), "shared inheritance missing: " + m);
+  assert(/__arkpileActiveTestActivity=function/.test(worker) &&
+    /kind!=='test'/.test(worker),
+    "boot watchdog minter must inherit labelled test");
+  assert(!/if \(!window\.__arkpileNewActivity\)/.test(shared),
+    "shared must override boot minter, not defer to it");
+  /* Preview retry + reason beacon + hydrate stored preview. */
+  for (const m of [/__arkpilePreviewRetryDecision/,
+      /preview-attach-fail", "reason=" \+ stage/,
+      /retried=" \+ retried/,
+      /hydratePreview\(item\.hash\)/])
+    assert(m.test(shared), "preview retry missing: " + m);
+  /* Push flush at face-run end + reconcile before counts. */
+  assert(/__arkpileFlushPushes/.test(shared), "flush pushes missing");
+  for (const m of [/reconcileFaceCheckedStale\(pileUniverse\(\)\.filter\(faceUnchecked\)\);[\s\S]*?__arkpileFlushPushes/,
+      /totalFaces=item\.isVideo/,
+      /if\(uncertain\)item\.faceChecked=false;/,
+      /warmFaceModelIdle/,
+      /deadlineAt:Date\.now\(\)\+7000/,
+      /deadlineAt:Date\.now\(\)\+12000/])
+    assert(m.test(index), "index faceChecked/speed missing: " + m);
+  const block = shared.match(
+    /\/\/ __arkpileUploadGuardStart([\s\S]*?)\/\/ __arkpileUploadGuardEnd/)[1];
+  const out = await evaluate(`(() => { ${block}
+    return [
+      window.__arkpilePreviewRetryDecision("no-blob", 0),
+      window.__arkpilePreviewRetryDecision("no-blob", 2),
+      window.__arkpilePreviewRetryDecision("put", 0),
+      window.__arkpilePreviewRetryDecision("put", 1),
+      window.__arkpilePreviewRetryDecision("skip", 0)];
+  })()`);
+  assert(JSON.stringify(out) === JSON.stringify(
+    ["retry-delay","backfill","retry-delay","backfill","backfill"]),
+    "preview retry decisions " + JSON.stringify(out));
+  return "children inherit test, no-blob requeues x2, flush+reconcile, video bounded";
 });
 
 

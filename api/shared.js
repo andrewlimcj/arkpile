@@ -26,12 +26,20 @@
         Date.now() - (savedTest.at || 0) < 2 * 3600e3)
       window.__arkpileCurrentActivity = savedTest.aid;
   } catch (e) {}
-  if (!window.__arkpileNewActivity)
-    window.__arkpileNewActivity = kind => {
-      const id = String(kind || "act").replace(/[^a-z0-9-]/gi, "").slice(0, 16) +
-        "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
-      window.__arkpileCurrentActivity = id; return id;
-    };
+  /* Test-activity inheritance (upload6): a labelled test owns every
+     child activity (upload/face/preview/promote/sync/auth) until it
+     expires or a new test is marked, so "debug upload6" is one
+     timeline instead of 44 test rows + 440 time-window rows. The
+     boot watchdog defines a minter first, so always override it. */
+  window.__arkpileNewActivity = kind => {
+    if (kind !== "test" && window.__arkpileActiveTestActivity) {
+      const testAid = window.__arkpileActiveTestActivity();
+      if (testAid) { window.__arkpileCurrentActivity = testAid; return testAid; }
+    }
+    const id = String(kind || "act").replace(/[^a-z0-9-]/gi, "").slice(0, 16) +
+      "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+    window.__arkpileCurrentActivity = id; return id;
+  };
   /* The active labelled test, if any: current activity, or the saved
      marker (a face-check/upload sub-activity may have clobbered the
      current id since marking). Ref sync uses this so enrolment ->
@@ -531,6 +539,16 @@
     if (/^(heartbeat|merge-done|render-done|backfill-check|backfill-candidates|tag-preview|sync-bootstrap|preview-attached|upload-presign|upload-multipart-part|boot-painted|boot-shell|boot-sync-done|boot-heartbeat)$/
         .test(st)) return "drop-routine";
     return "log";
+  };
+  /* Preview attach first-pass (upload6: 13/100 failed first flush,
+     backfill recovered): no-blob is usually a video poster / HEIC
+     preview still being made, so requeue twice with delay instead
+     of failing to backfill; PUT/POST already retry inside. */
+  window.__arkpilePreviewRetryDecision = (reason, attempt) => {
+    if (reason === "no-blob" && (attempt || 0) < 2) return "retry-delay";
+    if ((reason === "put" || reason === "post") && (attempt || 0) < 1)
+      return "retry-delay";
+    return "backfill";
   };
   // __arkpileUploadGuardEnd
   let restoreInFlight = null, restoreDeferredReason = "";
@@ -1250,7 +1268,9 @@
   }
   async function api(path, opts) {
     opts = opts || {};
-    const activityId = opts.activityId || window.__arkpileCurrentActivity;
+    const activityId = opts.activityId ||
+      (window.__arkpileActiveTestActivity && window.__arkpileActiveTestActivity()) ||
+      window.__arkpileCurrentActivity;
     if (!opts.signal && typeof AbortSignal !== "undefined" && AbortSignal.timeout)
       opts = { ...opts, signal: AbortSignal.timeout(20000) };
     const { activityId: _aid, ...fetchOpts } = opts;
@@ -1375,8 +1395,9 @@
   function beacon(stage, detail, force, activityId) {
     try {
       const now = Date.now();
-      const aid = activityId || window.__arkpileCurrentActivity ||
-        window.__arkpileSessionId;
+      const aid = activityId ||
+        (window.__arkpileActiveTestActivity && window.__arkpileActiveTestActivity()) ||
+        window.__arkpileCurrentActivity || window.__arkpileSessionId;
       if (ROUTINE_POLL_STAGES.has(stage) &&
           !routineMeaningful(stage, detail)) {
         const testAid = /^test-/.test(aid) ? aid :
@@ -1920,7 +1941,7 @@
     if (!me || applyingRemote || localClearing || !entry || !entry.hash) return;
     const prev = pendingPush.get(entry.hash);
     if (prev) clearTimeout(prev.timer);
-    const timer = setTimeout(async () => {
+    const run = async () => {
       pendingPush.delete(entry.hash);
       if (!knownRemote.has(entry.hash)) return; // upload flow creates it first
       try {
@@ -1929,10 +1950,27 @@
           body: JSON.stringify({ entry, version: entry._version }) });
         if (out.item) entry._version = out.item.version;
         setStatus(me.name + " · shared ✓", false);
-      } catch (e) { setStatus("Sync failed — will retry", false); setTimeout(() => queuePush(entry), 15000); }
-    }, 800);
-    pendingPush.set(entry.hash, { entry, timer });
+        return true;
+      } catch (e) { setStatus("Sync failed — will retry", false); setTimeout(() => queuePush(entry), 15000); return false; }
+    };
+    const timer = setTimeout(run, 800);
+    pendingPush.set(entry.hash, { entry, timer, run });
   }
+  /* Face-run end flush: faceChecked/auto-tags must reach the server
+     before the run reports done (upload6 server flag lagged local
+     75/100 until reboot reconciled). Bounded lanes, never blocks
+     forever: failures keep their 15s retry. */
+  window.__arkpileFlushPushes = async () => {
+    const pending = [...pendingPush.values()];
+    if (!pending.length) return 0;
+    pending.forEach(p => clearTimeout(p.timer));
+    let done = 0;
+    await window.__arkpileRunLanes(pending, 4, async p => {
+      if (await p.run().catch(() => false)) done++;
+    });
+    beacon("push-flush", "n=" + pending.length + " done=" + done, true);
+    return done;
+  };
 
   /* ---------- upload ---------- */
   /* Backgrounding pauses uploads gracefully: in-flight PUTs abort,
@@ -2133,7 +2171,8 @@
     if (!deferredPreviews.size || uploading || localClearing)
       return Promise.resolve(false);
     previewFlushInFlight = (async () => {
-      let total = 0, done = 0, failed = 0;
+      let total = 0, done = 0, failed = 0, retried = 0;
+      const failReasons = {};
       const startedAt = Date.now();
       try {
         while (deferredPreviews.size && !uploading && !localClearing) {
@@ -2148,8 +2187,28 @@
           await Promise.all(Array.from({ length: lanes }, async () => {
             while (next < jobs.length) {
               const j = jobs[next++];
-              if (await attachPreviewNow(j.item, j.previewUrl)
-                  .catch(() => false)) done++; else failed++;
+              const res = await attachPreviewNow(j.item, j.previewUrl)
+                .catch(e => ({ ok: false, reason: "error" }));
+              const ok = res === true || (res && res.ok);
+              if (ok) done++;
+              else {
+                const reason = (res && res.reason) || "unknown";
+                const attempt = j.attempt || 0;
+                if (window.__arkpilePreviewRetryDecision(reason, attempt) ===
+                    "retry-delay" && !localClearing) {
+                  retried++;
+                  const delay = reason === "no-blob" ? 8000 * (attempt + 1) : 3000;
+                  setTimeout(() => {
+                    if (localClearing || previewDone.has(j.item.hash)) return;
+                    deferredPreviews.set(j.item.hash,
+                      { item: j.item, previewUrl: j.previewUrl, attempt: attempt + 1 });
+                    if (!uploading) flushDeferredPreviews().catch(() => {});
+                  }, delay);
+                } else {
+                  failed++;
+                  failReasons[reason] = (failReasons[reason] || 0) + 1;
+                }
+              }
               setTask("previews",
                 "Adding previews " + (done + failed) + "/" + total + "…",
                 total ? (done + failed) / total * 100 : 100);
@@ -2158,6 +2217,10 @@
         }
         if (total) beacon("preview-attach-flush",
           "n=" + total + " done=" + done + " failed=" + failed +
+          " retried=" + retried +
+          (Object.keys(failReasons).length
+            ? " reasons=" + Object.entries(failReasons)
+                .map(([k, v]) => k + ":" + v).join(",") : "") +
           " lanes=" + window.__arkpilePreviewAttachPlan(total,
             uploadConcurrency()).lanes +
           " ms=" + (Date.now() - startedAt), true);
@@ -2185,10 +2248,16 @@
   }
   async function attachPreviewNow(item, previewUrl) {
     if (localClearing || previewInFlight.has(item.hash) ||
-        previewDone.has(item.hash)) return false;
+        previewDone.has(item.hash)) return { ok: false, reason: "skip" };
     previewInFlight.add(item.hash);
+    let stage = "no-blob";
     try {
       let blob = await localPreviewBlob(state.previews.get(item.hash));
+      /* Stored IDB preview may not be hydrated into state.previews
+         (LRU evicted / fresh boot): hydrate before declaring no-blob. */
+      if (!blob && typeof hydratePreview === "function" &&
+          await hydratePreview(item.hash).catch(() => false))
+        blob = await localPreviewBlob(state.previews.get(item.hash));
       /* Make from the local file immediately instead of occupying
          a lane for up to 30s waiting for a preview that may never
          be generated; only poll when there is no file to make from. */
@@ -2198,7 +2267,8 @@
         await sleep(500);
         blob = await localPreviewBlob(state.previews.get(item.hash));
       }
-      if (!blob) return false;
+      if (!blob) return { ok: false, reason: "no-blob" };
+      stage = "put";
       let url = previewUrl;
       try {
         await withRetry(() => putWithProgress(url, blob, () => {}), 2);
@@ -2208,11 +2278,15 @@
         url = await presign("PUT", "previews/" + item.hash + ".jpg");
         await putWithProgress(url, blob, () => {});
       }
+      stage = "post";
       await withRetry(() => api("/api/items/" + item.hash + "/preview", { method: "POST",
         body: JSON.stringify({ preview_key: "previews/" + item.hash + ".jpg" }) }), 2);
       previewDone.add(item.hash); savePreviewDone();
-      return true;
-    } catch (e) { return false; /* backfill on next pull retries; never silent there */ }
+      return { ok: true };
+    } catch (e) {
+      beacon("preview-attach-fail", "reason=" + stage + " " + friendly(e), true);
+      return { ok: false, reason: stage };
+    }
     finally { previewInFlight.delete(item.hash); }
   }
   /* ---------- preview backfill ----------

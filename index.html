@@ -7981,10 +7981,19 @@ window.__arkpilePreparingExplain=function(preparing,reason){
 };
 /* __arkpileFaceAutoEnableEnd */
 let faceAutoEnabledReason="";
+let faceModelWarmScheduled=false;
+function warmFaceModelIdle(){
+  if(faceModelWarmScheduled||faceModelsLoaded||state.faceBusy)return;
+  faceModelWarmScheduled=true;
+  const warm=()=>{loadFaceLib().catch(()=>{});};
+  if(window.requestIdleCallback)requestIdleCallback(warm,{timeout:4000});
+  else setTimeout(warm,1500);
+}
 function ensureFaceEnabledAuto(reason){
   let stored=null;try{stored=localStorage.getItem("fps_face_enabled");}catch(e){}
   const decision=window.__arkpileFaceAutoEnableDecision(
     {stored:stored,refsReady:refsReady(),faceEnabled:state.faceEnabled});
+  if(decision==="already-on"&&refsReady())warmFaceModelIdle();
   if(decision!=="auto-enable")return decision;
   state.faceEnabled=true;faceAutoEnabledReason=reason||"auto";
   try{localStorage.setItem("fps_face_enabled","1");}catch(e){}
@@ -7994,6 +8003,7 @@ function ensureFaceEnabledAuto(reason){
     "reason="+(reason||"auto")+" refs="+total+
     " people="+enrolledPeople().join(","));
   try{renderFaceSetup();}catch(e){}
+  warmFaceModelIdle();
   return decision;
 }
 window.__arkpileEnsureFaceEnabledAuto=ensureFaceEnabledAuto;
@@ -8753,7 +8763,7 @@ async function detectFacesInCanvas(canvas,opts){
      discarding found faces was the storage35-37 failure. */
   const budgetLeft=deadlineAt?deadlineAt-Date.now():Infinity;
   if(!primaryThrew&&!pastDeadline()&&budgetLeft>8000){
-    const grace=primary.length?Math.min(5000,budgetLeft-3000):Math.min(10000,budgetLeft-2000);
+    const grace=primary.length?Math.min(3000,budgetLeft-3000):Math.min(10000,budgetLeft-2000);
     const ssd=await boundedPass(ssdSmall(),grace);
     if(ssd)collect(ssd.results.map(r=>{
       const b=r.box||(r.detection&&r.detection.box);
@@ -9492,8 +9502,8 @@ function applyFaceResults(item,refs){
         item.peopleSource="mixed";
         item._selection=item.people.slice();
       }
-      if(!uncertain&&(item.faceResults||[]).length)item.faceChecked=true;
-      else if(!(item.faceResults||[]).length&&!isNoPeople(item))item.faceChecked=false;
+      if(uncertain)item.faceChecked=false;
+      else if((item.faceResults||[]).length||isNoPeople(item))item.faceChecked=true;
       saveItem(item);
       return{autoTagged:added.length>0,detected,uncertain,keptManual:true,newlyConfident};
     }
@@ -9504,8 +9514,14 @@ function applyFaceResults(item,refs){
     if(detected.length)item.autoReviewed=false; /* fresh auto-tags join the review pile */
     if(detected.length)item.legacyFamily=false;
     item._selection=detected.slice();
-    if(!uncertain&&(item.faceResults||[]).length)item.faceChecked=true;
-    else if(!(item.faceResults||[]).length&&!isNoPeople(item))item.faceChecked=false;
+    /* faceChecked = detection ran and no uncertain face remains.
+       Videos: selected frame may hold no faces while other frames
+       settled every cluster — count all frames, not faceResults. */
+    const totalFaces=item.isVideo&&Array.isArray(item.videoFrames)
+      ?item.videoFrames.reduce((a,fr)=>a+((fr.faces||[]).length),0)
+      :(item.faceResults||[]).length;
+    if(uncertain)item.faceChecked=false;
+    else if(totalFaces||detected.length||isNoPeople(item))item.faceChecked=true;
     else if(beforePeople!==detected.join(","))item.faceChecked=false;
     saveItem(item);
     return{autoTagged:detected.length>0,detected,uncertain,newlyConfident};
@@ -9928,7 +9944,8 @@ async function analyseBatch(manual,opts){
               let faces=[];
               try{
                 const res=await boundedFaceWork(detectFacesInCanvas(fr.canvas,
-                  {mode:"video",shouldStop:()=>state.faceCancelRequested}),budget.preview,"video-frame");
+                  {mode:"video",shouldStop:()=>state.faceCancelRequested,
+                   deadlineAt:Date.now()+7000}),budget.preview,"video-frame");
                 faces=res.faces.map((desc,i)=>({desc,box:res.normBoxes[i],
                   score:(res.scores||[])[i]||0,
                   quality:(res.qualities||[])[i]!=null?(res.qualities||[])[i]:null}));
@@ -9947,7 +9964,8 @@ async function analyseBatch(manual,opts){
                 fmtDuration(frames[bestIdx].time)+") — "+item.name+".");
               try{
                 const res=await boundedFaceWork(detectFacesInCanvas(frames[bestIdx].canvas,
-                  {mode:"thorough",shouldStop:()=>state.faceCancelRequested}),budget.original,"video-thorough");
+                  {mode:"thorough",shouldStop:()=>state.faceCancelRequested,
+                   deadlineAt:Date.now()+12000}),budget.original,"video-thorough");
                 const thorough=res.faces.map((desc,i)=>({desc,box:res.normBoxes[i],
                   score:(res.scores||[])[i]||0,
                   quality:(res.qualities||[])[i]!=null?(res.qualities||[])[i]:null}));
@@ -10213,6 +10231,11 @@ async function analyseBatch(manual,opts){
   }
   const runElapsedMs=Date.now()-state.faceRunStartedAt;
   state.faceRunStartedAt=0;state.faceCancelResolve=null;
+  /* Settle stale flags + push now, not on next reboot: server
+     faceChecked/auto-tags match local when the run reports done. */
+  try{reconcileFaceCheckedStale(pileUniverse().filter(faceUnchecked));}catch(e){}
+  if(window.__arkpileFlushPushes)
+    await boundedFaceWork(window.__arkpileFlushPushes(),15000,"push-flush").catch(()=>{});
   buildFaceGroups();
   const needCheck=targets.filter(needsCheck).length;
   const suggested=state.items.filter(it=>cleanPeople(it.suggestedPeople).length&&needsPeople(it)).length;
