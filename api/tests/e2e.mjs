@@ -2847,7 +2847,7 @@ async function main() {
     const out = await chrome.evaluate(`(() => {
       const brands=[...document.querySelectorAll(".brand.ark-settles")];
       const info=brands.map(b=>({text:b.innerText.replace(/\\s+/g," ").trim(),
-        mark:b.querySelector(".ark-mark")?.getBoundingClientRect().width||0,
+        mark:parseFloat(getComputedStyle(b.querySelector(".ark-mark")).width)||0,
         name:getComputedStyle(b.querySelector(".brand-name")).fontSize,
         playing:b.classList.contains("playing")}));
       const css=[...document.styleSheets].flatMap(sh=>{try{return [...sh.cssRules].map(r=>r.cssText)}catch{return[]}}).join("\\n");
