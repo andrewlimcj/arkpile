@@ -4341,6 +4341,19 @@ async function hydratePreviewsFor(hashes){
 }
 window.__arkpileHydratePreviewsFor=hydratePreviewsFor;
 function swapTilePreviews(){
+  /* Ready pile (Promote): placeholders rendered before shared preview
+     URLs resolved must swap in place when they arrive — resolve only
+     re-rendered Library/Tag/Viewer, so Promote kept placeholders
+     (Andrew v1.41.2, resolved=93 missing=0 yet Ready pile blank). */
+  document.querySelectorAll("[data-ready-open]").forEach(tile=>{
+    const url=previewFor(tile.dataset.readyOpen);if(!url)return;
+    const thumb=tile.querySelector(".ready-thumb");if(!thumb)return;
+    const img=thumb.querySelector("img");
+    if(img){if(img.getAttribute("src")!==url)img.src=url;return;}
+    const ph=thumb.querySelector(".ready-ph");
+    const el=document.createElement("img");el.src=url;el.alt="";el.loading="lazy";el.decoding="async";
+    if(ph)ph.replaceWith(el);else thumb.prepend(el);
+  });
   document.querySelectorAll("[data-lib-open]").forEach(tile=>{
     const hash=tile.dataset.libOpen;
     const url=previewFor(hash);
@@ -12720,11 +12733,11 @@ function renderReadyPile(c){
   host.innerHTML='<div class="ready-pile-card"><h3>Ready pile · '+ready.length+'</h3>'+
     '<p class="small muted ready-sub">Reviewed &amp; settled — tap to view. Promote moves these to the '+(isSharedMode()?"Glacier archive":"archive")+'.</p>'+
     '<div class="ready-grid">'+ready.slice(0,shown).map(it=>{
-      const src=it.keyframeThumb||it.url||previewFor(it.hash);
+      const src=previewFor(it.hash)||it.keyframeThumb||(!it.isVideo&&it.url&&!/^blob:/.test(it.url)?it.url:null);
       const people=peopleOf(it).join(", ");
       const d=it.date instanceof Date?it.date:new Date(it.date);const when=isNaN(d)?"":d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"});
       return '<div class="ready-cell"><button class="ready-tile" data-ready-open="'+esc(it.hash)+'" aria-label="View '+esc(it.name||"photo")+'">'+
-        '<span class="ready-thumb">'+(src?'<img src="'+src+'" alt="" loading="lazy">':'<span class="ready-ph" aria-hidden="true">'+(it.isVideo?"▶":"🖼️")+'</span>')+'</span>'+
+        '<span class="ready-thumb">'+(src?'<img src="'+src+'" alt="" loading="lazy" data-ready-img="'+esc(it.hash)+'">':'<span class="ready-ph" aria-hidden="true">'+(it.isVideo?"▶":"🖼️")+'</span>')+'</span>'+
         '<span class="ready-name">'+esc(it.name||"photo")+'</span>'+
         '<span class="ready-meta">'+esc([when,people].filter(Boolean).join(" · "))+'</span></button>'+
         '<button class="ready-review-btn" data-ready-review="'+esc(it.hash)+'">↩ Send back to review</button></div>';
@@ -12738,6 +12751,22 @@ function renderReadyPile(c){
     if(sendBackToReview(b.dataset.readyReview))
       toast("Sent back to review \u2014 in Sort checks, excluded from Promote");
   }));
+  /* Missing previews: hydrate local copies + ask shared layer to
+     resolve presigned URLs; swapTilePreviews fills tiles in place. */
+  const missing=ready.slice(0,shown).filter(it=>!previewFor(it.hash)&&!it.keyframeThumb).map(it=>it.hash);
+  if(missing.length){
+    if(window.__arkpileHydratePreviewsFor)window.__arkpileHydratePreviewsFor(missing).catch(()=>{});
+    if(window.__arkpileResolvePreviews)window.__arkpileResolvePreviews().catch(()=>{});
+  }
+  host.querySelectorAll("[data-ready-img]").forEach(img=>{
+    img.addEventListener("error",async()=>{
+      const h=img.dataset.readyImg;
+      if(img.dataset.refreshed||!window.__arkpileRefreshPreview)return;
+      img.dataset.refreshed="1";
+      const fresh=await window.__arkpileRefreshPreview(h).catch(()=>null);
+      if(fresh&&fresh!==img.getAttribute("src"))img.src=fresh;
+    },{once:false});
+  });
   const more=$("#ready-more");
   if(more)more.addEventListener("click",()=>{state.readyShown=(state.readyShown||60)+60;renderReadyPile(pileCounts());});
 }

@@ -1653,6 +1653,38 @@ async function main() {
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
       return "Ready pile · 3 tiles imgs loaded, unreviewed excluded, tap opens viewer, screenshot storage-ready-pile.png";
     });
+    await test("ready pile placeholders swap when previews resolve late (seeded)", async () => {
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot"]); refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear(); state.items=[]; state.previews.clear();
+        for(let i=0;i<3;i++){const h=String(3300+i).padStart(64,"0");
+          state.catalog.set(h,{hash:h,name:"late"+i+(i===2?".mp4":".jpg"),size:200000,type:i===2?"video/mp4":"image/jpeg",
+            date:"2026-12-2"+i+"T00:00:00Z",people:["Kid"],autoPeople:[],peopleSource:"manual",
+            autoReviewed:true,faceBoxes:[],faceChecked:true,notes:"",status:"staging",duration:i===2?5:null});}
+        try{catalogPut=()=>{};}catch(e){}
+        gotoStep("export");
+      })()`);
+      await new Promise(r=>setTimeout(r,600));
+      const before = await chrome.evaluate(`({tiles:document.querySelectorAll('.ready-tile').length,
+        ph:document.querySelectorAll('.ready-ph').length,
+        imgs:[...document.querySelectorAll('.ready-tile img')].filter(im=>im.naturalWidth>0).length})`);
+      assert(before.tiles===3 && before.ph===3 && before.imgs===0, "placeholders first "+JSON.stringify(before));
+      await chrome.evaluate(`(() => {
+        for(let i=0;i<3;i++){const h=String(3300+i).padStart(64,"0");
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="hsl('+(i*120)+',65%,55%)"/></svg>'));}
+        window.__arkpileSwapTilePreviews();
+      })()`);
+      await new Promise(r=>setTimeout(r,800));
+      const after = await chrome.evaluate(`({ph:document.querySelectorAll('.ready-ph').length,
+        imgs:[...document.querySelectorAll('.ready-tile img')].filter(im=>im.naturalWidth>0).length})`);
+      assert(after.ph===0 && after.imgs===3, "late previews naturalWidth "+JSON.stringify(after));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "Ready placeholders 3 -> imgs naturalWidth>0 x3 after late resolve";
+    });
     await test("send back to review: tile + viewer, excluded Promote (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);

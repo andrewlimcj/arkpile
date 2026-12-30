@@ -661,6 +661,7 @@
     else state.previews.set(hash, url);
     return url;
   };
+  window.__arkpileResolvePreviews = () => resolveMissingPreviews(false);
   async function resolveMissingPreviews(first) {
     if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
     const stale = Date.now() - previewUrlsAt > 50 * 60e3;
@@ -702,6 +703,8 @@
       " want=" + want.length + " catalog=" + state.catalog.size, true);
     if (resolved) {
       try { renderLibrary(true);
+        if (window.__arkpileSwapTilePreviews) window.__arkpileSwapTilePreviews();
+        if (typeof renderExport === "function" && typeof state !== "undefined" && state.step === "export") renderExport();
         if (!(typeof state!=="undefined"&&state.missedDraw) && typeof renderTag === "function" && typeof currentItem === "function" && currentItem()) renderTag();
         if (typeof renderViewer === "function" && state.viewerIdx >= 0) renderViewer();
       } catch (e) { beacon("tag-preview-render-fail", friendly(e), true); }
@@ -836,7 +839,7 @@
       if (changed || first) {
         window.__arkpileBootStage = "render";
         try { window.dispatchEvent(new CustomEvent("arkpile:shared-pulled")); } catch (e) {}
-        try { renderLibrary(true); renderPiles(); updateSteps(); if (!(typeof state!=='undefined'&&state.missedDraw) && typeof renderTag === 'function' && typeof currentItem === 'function' && currentItem()) renderTag(); if (!(typeof state!=='undefined'&&state.missedDraw) && typeof renderViewer === 'function' && state.viewerIdx >= 0) renderViewer(); if (typeof renderMemoriesShelf === 'function') renderMemoriesShelf();
+        try { renderLibrary(true); renderPiles(); updateSteps(); if (typeof renderExport === "function" && state.step === "export") renderExport(); if (!(typeof state!=='undefined'&&state.missedDraw) && typeof renderTag === 'function' && typeof currentItem === 'function' && currentItem()) renderTag(); if (!(typeof state!=='undefined'&&state.missedDraw) && typeof renderViewer === 'function' && state.viewerIdx >= 0) renderViewer(); if (typeof renderMemoriesShelf === 'function') renderMemoriesShelf();
           beacon("render-done", "tiles=" + document.querySelectorAll(".lib-grid .tile").length, !!first);
         } catch (e) { beacon("render-fail", friendly(e), true); }
         window.__arkpileBootStage = "render-done";
