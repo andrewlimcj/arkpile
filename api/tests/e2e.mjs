@@ -1813,6 +1813,58 @@ async function main() {
       return "sheet fixed in viewport, duplicate chips hidden, labels clear X, learning timeout, chips synced";
     });
 
+
+    await test("tag simple: one primary, one reject, secondary collapsed (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      await chrome.evaluate(`(() => {
+        setPeople(["Kid","Tot","Parent"]); state.learnFromTags=false;
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        const mk=(id,n)=>{const h=id.padStart(64,"0");
+          window.__arkpileSharedPreviews.set(h,"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/></svg>'));
+          return {id,hash:h,name:n,size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+            date:new Date("2026-12-24T00:00:00Z"),people:["Kid"],autoPeople:["Kid"],faceBoxes:[],faceResults:[],
+            burstId:"",fav:false,del:false,keeper:0,notes:"",url:"",faceChecked:true,autoReviewed:false,_selection:["Kid"]};};
+        state.items=[mk("a1","one.jpg"),mk("a2","two.jpg"),mk("a3","three.jpg")];
+        state.queueIds=["a1","a2","a3"];state.idx=0;state.queueLabel="Faces";state.selectedFaceIdx=-1;
+        renderWhoGrid();gotoStep("tag");
+      })()`);
+      await new Promise(r=>setTimeout(r,800));
+      const out = await chrome.evaluate(`(() => {
+        const vis=e=>!!e&&e.getClientRects().length>0;
+        const btns=[...document.querySelectorAll('#panel-tag button')].filter(vis).map(e=>e.textContent.trim());
+        return {btns,primary:document.querySelector('#btn-confirm-people').textContent.trim(),
+          moreOpen:document.querySelector('#tag-more').open,
+          rejectVisible:vis(document.querySelector('#btn-del')),
+          batchVisible:vis(document.querySelector('#btn-tag-batch')),
+          question:document.querySelector('#who-question').textContent.trim(),
+          remaining:document.querySelector('#tag-remaining').textContent,
+          autoBadge:!!document.querySelector('#preview .auto-badge')};
+      })()`);
+      assert(!out.btns.some(x=>/^Keep/.test(x)),"Keep duplicate visible "+JSON.stringify(out));
+      assert(out.btns.filter(x=>/Reject/.test(x)).length===0,"reject visible before More "+JSON.stringify(out));
+      assert(/Looks right/.test(out.primary),"primary not Looks right "+JSON.stringify(out));
+      assert(!out.moreOpen&&!out.rejectVisible&&!out.batchVisible,"secondary not collapsed "+JSON.stringify(out));
+      assert(!out.autoBadge&&out.remaining==="","redundant badge/stat "+JSON.stringify(out));
+      await shot("tag-simple.png");
+      await chrome.evaluate(`document.querySelector('#tag-more summary').click()`);
+      await new Promise(r=>setTimeout(r,300));
+      const open = await chrome.evaluate(`[...document.querySelectorAll('#panel-tag button')].filter(e=>e.getClientRects().length).map(e=>e.textContent.trim())`);
+      assert(open.filter(x=>/Reject/.test(x)).length===1,"exactly one reject in More "+JSON.stringify(open));
+      assert(open.some(x=>/Confirm all 3 auto-tags/.test(x)),"batch scope plain "+JSON.stringify(open));
+      await chrome.evaluate(`document.querySelector('#btn-del').click()`);
+      await new Promise(r=>setTimeout(r,500));
+      const after = await chrome.evaluate(`({del:state.items[0].del,idx:state.idx,primary:document.querySelector('#btn-confirm-people').textContent.trim()})`);
+      assert(after.del&&after.idx===1,"reject marks and advances "+JSON.stringify(after));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "one Looks right primary, one Reject in collapsed More, batch scoped, no redundant badge/stat";
+    });
+
     await test("tainted canvas learning: cross-origin preview untainted + tag applies on learning failure (seeded)", async () => {
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);
