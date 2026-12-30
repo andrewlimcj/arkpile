@@ -1310,8 +1310,9 @@ async function main() {
       await new Promise(r=>setTimeout(r,700)); await shot("flow-sort.png");
       const sort = await chrome.evaluate(`({hero:document.querySelector('#sort-hero')?.innerText||"",
         btn:document.querySelector('#hero-next')?.textContent||"",pill:document.querySelector('#sort-count-pill')?.textContent||""})`);
-      assert(/Check 43 faces/.test(sort.btn) && sort.pill==="SORT" && !/ready to promote/.test(sort.hero),
-        "sort hero wrong: "+JSON.stringify(sort));
+      assert(/Check 43 faces/.test(sort.btn) && sort.pill==="SORT" &&
+        !/checks left|ready|ready to promote/.test(sort.hero),
+        "sort hero not slim next-action only: "+JSON.stringify(sort));
       await chrome.evaluate(`gotoStep("add"); window.__arkpileFlow.showAddState("choose"); window.__arkpileFlow.renderTray();`);
       await new Promise(r=>setTimeout(r,500)); await shot("flow-add.png");
       const add = await chrome.evaluate(`({resume:document.querySelector('#resume-banner')?.innerText||""})`);
@@ -1374,8 +1375,9 @@ async function main() {
       await new Promise(r=>setTimeout(r,900)); await shot("flow-viewer.png");
       const viewer = await chrome.evaluate(`({actions:document.querySelector('.action-row')?.innerText||"",
         boxes:document.querySelector('#viewer-toggle-boxes')?.textContent||""})`);
-      assert(/People/.test(viewer.actions)&&/Caption/.test(viewer.actions)&&/Memory/.test(viewer.actions)&&
-        /Favourite/.test(viewer.actions)&&/Download/.test(viewer.actions)&&/Boxes (on|off)/.test(viewer.boxes),"viewer row "+JSON.stringify(viewer));
+      assert(!/People|Caption/.test(viewer.actions)&&/Reject/.test(viewer.actions)&&/Memory/.test(viewer.actions)&&
+        /Favourite/.test(viewer.actions)&&/Download/.test(viewer.actions)&&/Info/.test(viewer.actions)&&
+        /Boxes (on|off)/.test(viewer.boxes),"viewer row duplicates "+JSON.stringify(viewer));
       const vgeo = await chrome.evaluate(`(() => { const bs=[...document.querySelectorAll('#viewer .action-row button')];
         const r=bs.map(b=>b.getBoundingClientRect()); const head=document.querySelector('#viewer .viewer-head>div');
         const lab=document.querySelector('#viewer .face-tag-label'); const stage=document.querySelector('#viewer .photo-stage');
@@ -1384,7 +1386,7 @@ async function main() {
           headPad:getComputedStyle(head).paddingRight,
           labelTop:lab?Math.round(lab.getBoundingClientRect().top):null,
           stageTop:stage?Math.round(stage.getBoundingClientRect().top):null}; })()`);
-      assert(vgeo.n===6 && Math.max(...vgeo.w)-Math.min(...vgeo.w)<=2 && Math.max(...vgeo.h)-Math.min(...vgeo.h)<=2,
+      assert(vgeo.n===5 && Math.max(...vgeo.w)-Math.min(...vgeo.w)<=2 && Math.max(...vgeo.h)-Math.min(...vgeo.h)<=2,
         "viewer actions unequal "+JSON.stringify(vgeo));
       const vnav = await chrome.evaluate(`({nav:getComputedStyle(document.querySelector('.bottom-nav')).display,
         pos:getComputedStyle(document.querySelector('#viewer .action-row')).position,
@@ -1814,7 +1816,7 @@ async function main() {
     });
 
 
-    await test("tag simple: one primary, one reject, secondary collapsed (seeded)", async () => {
+    await test("tag simple: one primary, Later + one Reject beside it, secondary collapsed (seeded)", async () => {
       await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
       await chrome.navigate(LOCAL + "/pages");
       await chrome.waitFor("!!window.__arkpileUiReady", 30000);
@@ -1840,21 +1842,38 @@ async function main() {
         return {btns,primary:document.querySelector('#btn-confirm-people').textContent.trim(),
           moreOpen:document.querySelector('#tag-more').open,
           rejectVisible:vis(document.querySelector('#btn-del')),
+          rejectBesideLater:document.querySelector('#btn-next').nextElementSibling===document.querySelector('#btn-del')&&
+            Math.abs(document.querySelector('#btn-next').getBoundingClientRect().top-document.querySelector('#btn-del').getBoundingClientRect().top)<2,
           batchVisible:vis(document.querySelector('#btn-tag-batch')),
           question:document.querySelector('#who-question').textContent.trim(),
           remaining:document.querySelector('#tag-remaining').textContent,
           autoBadge:!!document.querySelector('#preview .auto-badge')};
       })()`);
       assert(!out.btns.some(x=>/^Keep/.test(x)),"Keep duplicate visible "+JSON.stringify(out));
-      assert(out.btns.filter(x=>/Reject/.test(x)).length===0,"reject visible before More "+JSON.stringify(out));
+      assert(out.btns.filter(x=>/Reject/.test(x)).length===1&&out.rejectVisible&&out.rejectBesideLater,
+        "exactly one Reject beside Later "+JSON.stringify(out));
       assert(/Looks right/.test(out.primary),"primary not Looks right "+JSON.stringify(out));
-      assert(!out.moreOpen&&!out.rejectVisible&&!out.batchVisible,"secondary not collapsed "+JSON.stringify(out));
+      assert(!out.moreOpen&&!out.batchVisible,"secondary not collapsed "+JSON.stringify(out));
       assert(!out.autoBadge&&out.remaining==="","redundant badge/stat "+JSON.stringify(out));
+      assert(out.btns.some(x=>/^Later/.test(x))&&!out.btns.some(x=>/^Skip/.test(x)),
+        "Later label, no Skip "+JSON.stringify(out));
       await shot("tag-simple.png");
+      await chrome.evaluate(`document.querySelector('#btn-next').click()`);
+      await new Promise(r=>setTimeout(r,400));
+      const later = await chrome.evaluate(`({idx:state.idx,del:state.items[0].del,
+        autoReviewed:state.items[0].autoReviewed,people:state.items[0].people.slice(),
+        toast:document.querySelector('#toast').textContent.trim(),
+        toastVisible:!document.querySelector('#toast').classList.contains('hidden')})`);
+      assert(later.idx===1&&later.del===false&&later.autoReviewed===false&&
+        later.people.join(",")==="Kid"&&later.toastVisible&&
+        /Left for later — not rejected, still in this pile/.test(later.toast),
+        "Later advances without rejecting or confirming "+JSON.stringify(later));
+      await chrome.evaluate(`document.querySelector('#btn-prev').click()`);
+      await new Promise(r=>setTimeout(r,400));
       await chrome.evaluate(`document.querySelector('#tag-more summary').click()`);
       await new Promise(r=>setTimeout(r,300));
       const open = await chrome.evaluate(`[...document.querySelectorAll('#panel-tag button')].filter(e=>e.getClientRects().length).map(e=>e.textContent.trim())`);
-      assert(open.filter(x=>/Reject/.test(x)).length===1,"exactly one reject in More "+JSON.stringify(open));
+      assert(open.filter(x=>/Reject/.test(x)).length===1,"exactly one Reject total after More "+JSON.stringify(open));
       assert(open.some(x=>/Confirm all 3 auto-tags/.test(x)),"batch scope plain "+JSON.stringify(open));
       await chrome.evaluate(`document.querySelector('#btn-del').click()`);
       await new Promise(r=>setTimeout(r,500));
@@ -1862,7 +1881,7 @@ async function main() {
       assert(after.del&&after.idx===1,"reject marks and advances "+JSON.stringify(after));
       const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
       assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
-      return "one Looks right primary, one Reject in collapsed More, batch scoped, no redundant badge/stat";
+      return "one Looks right primary, Later is not Reject, one Reject beside Later, batch scoped, no redundant badge/stat";
     });
 
     await test("tainted canvas learning: cross-origin preview untainted + tag applies on learning failure (seeded)", async () => {

@@ -2792,11 +2792,18 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 #viewer.face-picking .viewer-people{visibility:hidden}
 .face-learn-status{margin-top:10px}
 
+/* v1.42.1 slim Sort hero + Viewer: one next action, no duplicate counts/shortcuts */
+.sort-hero{padding:16px;border-radius:16px}
+.sort-hero h2{font-size:20px;margin:0}
+.sort-hero .flow-hero-btn{display:block;width:100%;min-height:48px;margin-top:10px;padding:12px 16px}
+#viewer .action-row{grid-template-columns:repeat(5,minmax(0,1fr))}
 /* v1.42 Tag: one question, one primary, secondary collapsed */
 .tag-more{margin:12px 16px 0;border:1px solid var(--line);border-radius:16px;background:var(--surface);padding:0 14px 14px}
 .tag-more:not([open])>*:not(summary){display:none!important}
 .tag-more>summary{cursor:pointer;font-weight:800;font-size:15px;padding:14px 0 2px;list-style-position:outside}
-#panel-tag .tag-more .tag-actions{padding:10px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#panel-tag .tag-secondary button{padding-inline:4px;white-space:nowrap}
+#panel-tag .tag-secondary #btn-del{color:var(--terra-d)}
+#panel-tag .tag-more .tag-actions{padding:10px 0 0;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 #panel-tag .tag-more .tag-actions button{min-height:48px;white-space:normal}
 #panel-tag .tag-more .nobody-cta{margin:10px 0 0;width:100%}
 #btn-tag-batch{display:block;width:100%;min-height:48px;margin-top:10px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-weight:800;font-size:15px;padding:12px}
@@ -3066,7 +3073,8 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
         <div class="tag-secondary">
           <button id="btn-undo" disabled>↩ Undo</button>
           <button id="btn-prev">← Previous</button>
-          <button id="btn-next">Skip →</button>
+          <button id="btn-next" aria-label="Later — leave in this pile, not a reject">Later →</button>
+          <button class="reject" id="btn-del" aria-pressed="false">♻ Reject</button>
         </div>
         <details class="tag-more" id="tag-more">
           <summary>More options</summary>
@@ -3074,11 +3082,10 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
             <button id="btn-fav" aria-pressed="false">☆ Favourite</button>
             <button id="btn-tag-memory-action">＋ Add to Memory</button>
             <button id="btn-missed-action">☺ Missed face</button>
-            <button class="reject" id="btn-del" aria-pressed="false">♻ Reject</button>
           </div>
           <button class="nobody-cta" id="btn-nobody" aria-pressed="false">Nobody / not family</button>
           <button type="button" id="btn-tag-batch">Confirm all auto-tags</button>
-          <p class="small muted tag-swipe-hint">Swipe right = Looks right · left = Reject. Reject marks only.</p>
+          <p class="small muted tag-swipe-hint">Later leaves it in this pile — not a reject. Reject marks only.</p>
         </details>
         <details id="caption-box" class="caption-disclosure">
           <summary id="caption-summary">＋ Add a caption</summary>
@@ -6899,7 +6906,7 @@ function renderTag(direction){
   $("#btn-fav").innerHTML=(item.fav?"★ Favourite":"☆ Favourite");
   $("#btn-del").setAttribute("aria-pressed",String(!!item.del));
   $("#btn-prev").disabled=state.idx<=0;
-  $("#btn-next").textContent=state.idx>=total-1?"Finish pile ✓":"Skip →";
+  $("#btn-next").textContent=state.idx>=total-1?"Finish pile ✓":"Later →";
   $("#notes-input").value=item.notes||"";
   syncTagCaption(item);
   renderTagMemories(item);
@@ -7027,7 +7034,7 @@ function togglePerson(item,person){
 function confirmPeople(item,people){
   if(state.tagLock)return; /* a double-tap must never tag the next photo too */
   const sel=cleanPeople(people);
-  if(!sel.length){toast("Tap who's in this photo first — or Skip");return;}
+  if(!sel.length){toast("Tap who's in this photo first — or Later");return;}
   state.tagLock=true;
   captureTagNotes(item);
   pushUndo(item);
@@ -7085,6 +7092,15 @@ function advance(dir){
   const total=state.queueIds.length;
   if(dir>0&&state.idx>=total-1){state.idx=total;renderTag(1);return;}
   state.idx=Math.max(0,Math.min(total-1,state.idx+dir));renderTag(dir);
+}
+/* Later is not Reject: it makes no decision, changes no tags or marks,
+   and the item stays in this pile for another pass. Reject lives only
+   beside Later (or swipe left), and there is only one Reject. */
+function laterTag(){
+  if(state.tagLock||state.burstReviewActive)return;
+  const item=currentItem();if(item)captureTagNotes(item);
+  advance(1);
+  toast("Left for later — not rejected, still in this pile");
 }
 
 /* ============ face auto-tagging (on-device only) ============ */
@@ -12313,14 +12329,14 @@ function renderViewer(direction){
     '</div>'+
     '<button class="nobody-cta viewer-nobody" id="viewer-nobody" aria-pressed="'+String(isNoPeople(row))+'"'+
       (isNoPeople(row)?" disabled":"")+'>'+
-      (isNoPeople(row)?"✓ Nobody / not family":"Nobody / not family — keep it")+'</button>'+
+      (isNoPeople(row)?"✓ Nobody / not family":"Nobody / not family")+'</button>'+
     '<div class="row" style="margin-top:12px">'+
       '<button class="btn toggle grow" id="viewer-fav" aria-pressed="'+!!row.fav+'">'+
-        (row.burstGroup?"★ Favourite / burst keeper":"★ Favourite")+'</button>'+
+        "★ Favourite"+'</button>'+
       '<button class="btn toggle danger grow" id="viewer-del" aria-pressed="'+!!row.del+'">'+
         (row.del?"♻ Marked reject":"♻ Reject")+'</button>'+
     '</div>'+
-    '<p class="tiny muted" style="margin-top:8px">Mark only — original never deleted.</p>'+
+
     viewerMemoriesHTML(row)+
     viewerDateHTML(row)+
     '<label class="field">Keeper score</label>'+
@@ -12329,13 +12345,13 @@ function renderViewer(direction){
       (row.keeper?'<button data-viewer-keeper="0" aria-label="Clear keeper score">–</button>':"")+'</div>'+
     '<div class="caption-block" id="viewer-caption-block">'+
       '<label class="field" for="viewer-notes">Caption</label>'+
-      '<textarea id="viewer-notes" aria-label="Caption" placeholder="Add a caption — e.g. first steps at the park…">'+esc(row.notes||"")+'</textarea>'+
+      '<textarea id="viewer-notes" aria-label="Caption" placeholder="Add a caption">'+esc(row.notes||"")+'</textarea>'+
       '<p class="caption-status" id="viewer-caption-status" aria-live="polite"></p>'+
       '<div id="viewer-caption-offer"></div>'+
     '</div>'+
     '<div class="viewer-remove">'+
       '<div class="row between">'+
-        '<div><b>Remove from library</b>'+
+        '<div><b>Library</b>'+
         '<p class="tiny muted" style="margin-top:2px">From this device only. Original untouched.</p></div>'+
         '<button class="btn small-btn danger" id="viewer-remove">Remove from library</button>'+
       '</div>'+
@@ -13261,7 +13277,7 @@ function init(){
     }else toast(it.del?"Delete-marked only — original untouched":"Delete mark removed");
   });
   $("#btn-prev").addEventListener("click",()=>advance(-1));
-  $("#btn-next").addEventListener("click",()=>advance(1));
+  $("#btn-next").addEventListener("click",laterTag);
   $("#btn-undo").addEventListener("click",doUndo);
   /* Caption autosave, same as the viewer: debounce + blur, quiet status.
      One undo entry per photo per editing run, captured before the first
@@ -14354,35 +14370,18 @@ function afterPiles(){
     if(hero.dataset.state!==heroState){
       hero.dataset.state=heroState;
       hero.innerHTML=heroState==="empty"
-        ?"<h2>Add this week’s photos —<br>then you’re done.</h2>"
+        ?"<h2>Add this week’s photos</h2>"
         :heroState==="checks"
-          ?'<h2><span class="hero-count"></span> <span class="hero-check-word"></span> left</h2>'+
-           '<p class="hero-ready"></p><button type="button" class="flow-hero-btn" id="hero-next"></button>'
-          :'<h2>All clear ✓</h2><p class="hero-ready"></p>';
+          ?'<small>Next</small><button type="button" class="flow-hero-btn" id="hero-next"></button>'
+          :'<h2>All clear ✓</h2>';
     }
     if(heroState==="checks"){
-      const countEl=hero.querySelector(".hero-count");
-      const checksChanged=prevChecksN!=null&&prevChecksN!==checks;
-      const heroPop=checksChanged&&countPopAllowed("sort-hero");
-      setText(countEl,String(checks));
-      setText(hero.querySelector(".hero-check-word"),checks===1?"check":"checks");
-      setText(hero.querySelector(".hero-ready"),
-        c.ready.length?plural(c.ready.length,"item")+" ready":"");
       const heroBtn=hero.querySelector("#hero-next");
       if(heroBtn){const next=c.needs.length?["Check "+plural(c.needs.length,"face"),()=>openQueue("needs")]
         :c.autoreview.length?["Review "+plural(c.autoreview.length,"auto-tag"),()=>openQueue("autoreview")]
         :c.burstGroupsLeft.length?["Review "+plural(c.burstGroupsLeft.length,"burst group"),()=>openBurstReview()]
         :["Sort duplicates",()=>openQueue("duplicates")];
         heroBtn.textContent=next[0]+" →";heroBtn.onclick=next[1];}
-      if(countEl){
-        if(heroPop&&!reducedMotion()){
-          countEl.classList.remove("hero-count-pop");void countEl.offsetWidth;
-          countEl.classList.add("hero-count-pop");
-        }else if(checksChanged)countEl.classList.remove("hero-count-pop");
-      }
-    }else if(heroState==="clear"){
-      setText(hero.querySelector(".hero-ready"),
-        plural(c.total,"item")+" in your Library");
     }
     hero.classList.toggle("hero-celebrate",!!drained&&!reducedMotion());
   }
@@ -14736,13 +14735,13 @@ function afterTag(){
   }
   if(done){
     /* end of the queue: say plainly whether the pile is actually done
-       (skipped items are still waiting in Piles) */
+       (left-for-later items are still waiting in Piles) */
     const empty=$("#tag-empty");
     if(empty&&remaining!=null){
       const h=empty.querySelector("h3"),para=empty.querySelector("p");
       if(h)h.textContent=remaining?"Done for now":"All clear";
       if(para)para.innerHTML=remaining
-        ?remaining+" still waiting in Piles (skipped)."
+        ?remaining+" still waiting in Piles (left for later)."
         :"This pile is done.";
     }
     /* land on the All-clear screen at the top, flow title fully
@@ -14806,7 +14805,7 @@ function afterTag(){
     /* a staged new selection keeps renderTag's honest "Save X & next" */
   }
   const next=$("#btn-next");
-  if(next)next.textContent=state.idx>=total-1?"Finish pile ✓":"Skip →";
+  if(next)next.textContent=state.idx>=total-1?"Finish pile ✓":"Later →";
   fitPhotoStages(document);
 }
 function renderDupes(item){
@@ -14953,9 +14952,9 @@ function afterViewer(){
     const row=viewerRow();
     if(row){
       const d=rowDate(row);
-      info.innerHTML="<b>"+esc(row.name)+"</b> · "+esc(peopleLabel(row))+
-        (d?"<br>"+esc(fmtDate(d))+(agesAtDate(d)?" · "+esc(agesAtDate(d)):""):"")+
-        (autoPeopleOf(row).length?"<br>Auto-tagged "+esc(autoPeopleOf(row).join(" + ")):"");
+      info.innerHTML=[d&&agesAtDate(d)?esc(agesAtDate(d)):"",
+        autoPeopleOf(row).length?"Auto-tagged "+esc(autoPeopleOf(row).join(" + ")):""]
+        .filter(Boolean).join("<br>");
     }
     bottom.appendChild(info);
     people.parentNode.insertBefore(bottom,people);
@@ -14977,12 +14976,12 @@ function afterViewer(){
       if(on&&extra)extra.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"start"});
     });
     actions.appendChild(infoBtn);
-    const peopleBtn=document.createElement("button");peopleBtn.type="button";peopleBtn.innerHTML='<span class="act-ic">☺</span><span>People</span>';
-    peopleBtn.addEventListener("click",()=>{people.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});const f=people.querySelector("button");if(f)f.focus();});
-    actions.insertBefore(peopleBtn,actions.firstChild);
-    const capBtn=document.createElement("button");capBtn.type="button";capBtn.innerHTML='<span class="act-ic">✎</span><span>Caption</span>';
-    capBtn.addEventListener("click",()=>{const cb=card.querySelector("#viewer-caption-block");if(cb)cb.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"center"});const ta=card.querySelector("#viewer-notes");if(ta)ta.focus();});
-    actions.insertBefore(capBtn,infoBtn);
+    /* People chips + caption are already visible below; no shortcut
+       duplicates. The single Reject sits in the sticky row instead. */
+    const delBtn=card.querySelector("#viewer-del");
+    if(delBtn){delBtn.classList.remove("grow");
+      delBtn.innerHTML='<span class="act-ic">♻</span><span>'+(delBtn.getAttribute("aria-pressed")==="true"?"Marked":"Reject")+'</span>';
+      actions.insertBefore(delBtn,addMem||infoBtn);}
     const dlBtn=document.createElement("button");dlBtn.type="button";dlBtn.id="viewer-download";
     dlBtn.innerHTML='<span class="act-ic">↓</span><span>Download</span>';
     dlBtn.setAttribute("aria-label","Download original");
