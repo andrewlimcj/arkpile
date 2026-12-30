@@ -5326,6 +5326,7 @@ function pileHTML(d,i){
     '<p>'+d.desc+'</p></button>';
 }
 function renderPiles(){
+  prepareFaceQueue();
   const c=pileCounts();
   const burstReviewed=c.burstGroups.length-c.burstGroupsLeft.length;
   const action=[
@@ -5386,12 +5387,10 @@ function renderPiles(){
   $("#piles-grid-collections").innerHTML=collections.map(pileHTML).join("");
   const fq=$("#face-queue-banner");
   if(fq){
-    const q=faceQueueCounts(c.unchecked);
     fq.innerHTML=c.unchecked.length
       ?'<div class="still-sorting-btn" role="status" style="cursor:default"><b>'+c.unchecked.length+
-        ' not face-checked yet</b> — '+(state.faceBusy?"checking now…":
-          q.queued?q.queued+" queued, checking resumes automatically here":
-          q.waitingHuman?q.waitingHuman+" waiting for your check in Tag":"checking resumes automatically")+
+        ' not face-checked yet</b> — '+(state.faceBusy?"checking now… · ":"")+
+        faceQueueExplain(c.unchecked)+
         '. They stay out of Promote until checked.'+
         (state.faceBusy?"":' <button type="button" class="btn small-btn primary" id="btn-face-queue-now" style="margin-left:8px">Check now</button>')+
         '</div>':"";
@@ -8879,7 +8878,7 @@ function boundedFaceWork(work,ms,stage){
     .finally(()=>{if(timer)clearTimeout(timer);});
 }
 
-/* ===== Persistent face-detection queue (storage39) =====
+/* ===== Persistent face-detection queue (storage39, queue accounting storage40) =====
    Root cause of the missed pool photos: detection ran oldest-first
    during upload, the app was backgrounded before the tail of the
    queue, and nothing remembered the unfinished items. This queue is
@@ -8901,14 +8900,61 @@ function faceQueueLoad(){
 function faceQueueSave(q){
   try{localStorage.setItem(FACE_QUEUE_KEY,JSON.stringify(q));}catch(e){}
 }
+function faceBoxCount(x){
+  let n=cleanFaceBoxes(x&&x.faceBoxes).length;
+  if(x&&Array.isArray(x.faceResults))n=Math.max(n,x.faceResults.length);
+  if(x&&x.isVideo&&Array.isArray(x.videoFrames))
+    n=Math.max(n,x.videoFrames.reduce((a,fr)=>a+((fr.faces||[]).length),0));
+  return n;
+}
 function faceNeedsDetection(x){
   if(!faceUnchecked(x))return false;
   if(x.faceCheckFailed)return true;
-  if(x.isVideo)return !(Array.isArray(x.videoFrames)&&x.videoFrames.length)&&
-    !faceResultsOf(x).length;
-  /* boxes already found = detection ran; uncertain ones need a human,
-     not another detector pass */
-  return !faceResultsOf(x).length;
+  /* Boxes already found = detection ran; uncertain ones need a human,
+     not another detector pass. No boxes at all = detection still owed,
+     including a video whose frames were extracted on this device but
+     found nobody and never saved a result — the old video
+     branch treated "frames exist locally" as checked, so it was never
+     queued and never explained. Empty retries settle it via backoff. */
+  return faceBoxCount(x)===0;
+}
+/* Why an unchecked item is unchecked — the banner must account for
+   every one, not just the queued subset (Andrew, storage39: "7 not
+   face-checked yet — 1 queued" left 6 unexplained). */
+function faceUncheckedKind(x){
+  if(!faceUnchecked(x))return "";
+  if(faceNeedsDetection(x))return "detection";
+  if(hasUncertainFace(x)||x.reviewRequested)return "human";
+  return "stale"; /* detected, every face known, flag never settled */
+}
+/* Detected + all faces known + not sent back for review: the check
+   DID happen, only the flag is stale (a clip with four known-face boxes, manual tags).
+   Settle it and persist — via the catalog row, never saveItem, so a
+   video's multi-frame boxes are not truncated to the poster frame. */
+function reconcileFaceCheckedStale(unchecked){
+  let settled=0;
+  (unchecked||[]).forEach(x=>{
+    if(faceUncheckedKind(x)!=="stale")return;
+    const row=state.catalog.get(x.hash);
+    state.items.filter(y=>y.hash===x.hash).forEach(y=>{y.faceChecked=true;});
+    if(row){row.faceChecked=true;row.updated=new Date().toISOString();catalogPut(row);}
+    else if(x.id&&state.items.includes(x))saveItem(x);
+    faceQueueClear(x.hash);settled++;
+  });
+  if(settled&&window.__arkpileBeacon)
+    window.__arkpileBeacon("face-checked-reconciled","settled="+settled);
+  return settled;
+}
+/* Enqueue EVERY detection-owed unchecked item and settle stale flags.
+   Runs before any enrolment/busy guard: maybeAutoAnalyseFaces used to
+   return early when nobody was enrolled / checking was off, before
+   enqueueing — another silent skip. Queueing is just remembering. */
+function prepareFaceQueue(){
+  const unchecked=pileUniverse().filter(faceUnchecked);
+  const settled=reconcileFaceCheckedStale(unchecked);
+  const added=enqueueFaceChecks(unchecked,"prepare");
+  scheduleFaceQueueTimer();
+  return{settled,added};
 }
 function enqueueFaceChecks(list,reason){
   const q=faceQueueLoad();let added=0;
@@ -8933,12 +8979,43 @@ function faceQueueRetry(hash,kind){
 }
 function faceQueueCounts(unchecked){
   const q=faceQueueLoad();const now=Date.now();
-  let queued=0,due=0,waitingHuman=0;
+  let queued=0,due=0,backoff=0,waitingHuman=0,stale=0,notQueued=0;
+  let nextRetryAt=null;const backoffKinds=new Set();
   (unchecked||[]).forEach(x=>{
-    if(q[x.hash]){queued++;if((q[x.hash].nextAt||0)<=now)due++;}
-    else if(!faceNeedsDetection(x))waitingHuman++;
+    const kind=faceUncheckedKind(x);
+    if(q[x.hash]){
+      queued++;
+      if((q[x.hash].nextAt||0)<=now)due++;
+      else{backoff++;backoffKinds.add(q[x.hash].lastKind||"empty");
+        if(nextRetryAt==null||q[x.hash].nextAt<nextRetryAt)nextRetryAt=q[x.hash].nextAt;}
+    }
+    else if(kind==="detection")notQueued++;
+    else if(kind==="human")waitingHuman++;
+    else if(kind==="stale")stale++;
   });
-  return{queued,due,waitingHuman,total:Object.keys(q).length};
+  return{queued,due,backoff,waitingHuman,stale,notQueued,nextRetryAt,
+    backoffKinds:[...backoffKinds],total:Object.keys(q).length};
+}
+function faceQueueRetryWaitText(nextRetryAt){
+  const ms=Math.max(0,(nextRetryAt||0)-Date.now());
+  if(ms<90000)return "in under a minute";
+  if(ms<3600000)return "in ~"+Math.round(ms/60000)+" min";
+  return "in ~"+(Math.round(ms/360000)/10)+" h";
+}
+/* Plain-English accounting for every unchecked item: queued due,
+   queued in backoff (when + why), waiting for a human in Tag, stale. */
+function faceQueueExplain(unchecked){
+  const q=faceQueueCounts(unchecked);const parts=[];
+  if(q.due)parts.push(q.due+" queued to check here");
+  if(q.backoff)parts.push(q.backoff+" queued, retrying "+
+    faceQueueRetryWaitText(q.nextRetryAt)+" (backoff after "+
+    (q.backoffKinds.includes("failed")?"a failed":"an empty")+
+    " check — Check now retries straight away)");
+  if(q.notQueued)parts.push(q.notQueued+" queued now");
+  if(q.waitingHuman)parts.push(q.waitingHuman+
+    " already detected — waiting for your check in Tag");
+  if(q.stale)parts.push(q.stale+" detected with known faces — settling");
+  return parts.join(" · ");
 }
 function scheduleFaceQueueTimer(){
   if(faceQueueTimer){clearTimeout(faceQueueTimer);faceQueueTimer=null;}
@@ -8959,6 +9036,7 @@ function videoPlayableSrc(x){
   return (x&&x.url)||videoStreamSrc(x)||"";
 }
 async function analyseBatch(manual,opts){
+  prepareFaceQueue();
   if(state.enrolBusy){
     if(manual)faceStatus('<p class="muted">Still checking references — one moment.</p>');
     return;
@@ -9406,8 +9484,9 @@ async function analyseBatch(manual,opts){
   if(state.step==="tag")renderTag();
 }
 function maybeAutoAnalyseFaces(opts){
+  const prep=prepareFaceQueue();
   if(!state.faceEnabled||!refsReady()||state.faceBusy||state.enrolBusy)return;
-  const added=enqueueFaceChecks(pileUniverse(),(opts&&opts.reason)||"auto");
+  const added=prep.added;
   const counts=faceQueueCounts(pileCounts().unchecked);
   scheduleFaceQueueTimer();
   if(!counts.due)return;
@@ -12667,10 +12746,11 @@ function renderReadyPile(c){
   if(more)more.addEventListener("click",()=>{state.readyShown=(state.readyShown||60)+60;renderReadyPile(pileCounts());});
 }
 function renderExport(){
+  prepareFaceQueue();
   const c=pileCounts();const sel=exportSelection();renderReadyPile(c);
   const stats=[[sel.length,"copies to export"],[c.ready.length,"ready to promote (reviewed)"],
     [c.autoreview.length,"auto-tags NOT reviewed (excluded)"],
-    [c.unchecked.length,"not face-checked yet (excluded — checking resumes automatically)"],
+    [c.unchecked.length,"not face-checked yet (excluded"+(c.unchecked.length?" — "+faceQueueExplain(c.unchecked):"")+")"],
     [c.promoted.length,"promoted ✓"],
     [c.needs.length,"need people / check"],[c.del.length,"delete-marked (left out)"],
     [state.items.filter(x=>x.isDupExtra).length,"extra duplicate"+(state.items.filter(x=>x.isDupExtra).length===1?"":"s")+" (left out)"],

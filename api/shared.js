@@ -1754,7 +1754,10 @@
     let preview = null, rejects = [];
     try { preview = await api("/api/promote/preview"); } catch (e) {}
     try { rejects = (await api("/api/rejects")).rejects || []; } catch (e) {}
+    try { if (typeof prepareFaceQueue === "function") prepareFaceQueue(); } catch (e) {}
     const c = (typeof pileCounts === "function") ? pileCounts() : { ready: [], autoreview: [], del: [] };
+    const uncheckedExplain = (c.unchecked && c.unchecked.length &&
+      typeof faceQueueExplain === "function") ? faceQueueExplain(c.unchecked) : "";
     const eligible = preview ? preview.eligible : c.ready.length;
     const unreviewed = preview ? preview.unreviewed_auto : c.autoreview.length;
     const unchecked = preview ? (preview.unchecked_faces || 0)
@@ -1765,7 +1768,8 @@
       '<h3>Promote to archive</h3>' +
       '<p class="small muted">' + eligible + ' reviewed &amp; settled ready · ' +
       unreviewed + ' auto-tagged not reviewed (excluded — may be incorrect) · ' +
-      (unchecked ? unchecked + ' not face-checked yet (excluded — checking resumes automatically) · ' : '') +
+      (unchecked ? unchecked + ' not face-checked yet (excluded' +
+        (uncheckedExplain ? ' — ' + uncheckedExplain : ' — checking resumes automatically') + ') · ' : '') +
       promoted + ' promoted ✓</p>' +
       '<p class="small muted">Originals move staging → Glacier Instant Retrieval ' +
       'archive/Year/Year-Month. Previews stay Standard for instant Library. ' +

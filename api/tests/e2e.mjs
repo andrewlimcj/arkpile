@@ -2299,6 +2299,77 @@ async function main() {
     return JSON.stringify(out).slice(0,300);
   });
 
+  await test("face queue accounting: every unchecked explained, stale settles, no-box video queued (seeded)", async () => {
+    await chrome.navigate(LOCAL + "/pages");
+    await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+    chrome.consoleErrors.length = 0;
+    const out = await chrome.evaluate(`(() => {
+      setPeople(["Kid","Tot"]); refreshChildren();
+      state.faceEnabled=true; state.autoTag=true; state.enrolBusy=false; state.faceBusy=false;
+      const H=n=>String(n).padStart(64,"0");
+      const box=(label)=>({x:0.2,y:0.2,w:0.2,h:0.25,label,between:label==="too-close"?["Kid","Tot"]:[]});
+      const base=(id,n,name,extra)=>Object.assign({id,hash:H(n),name,size:1000,
+        type:name.endsWith(".mp4")?"video/mp4":"image/jpeg",isVideo:name.endsWith(".mp4"),isHeic:false,
+        date:new Date("2026-12-24T03:07:00Z"),people:[],autoPeople:[],peopleSource:"",
+        autoReviewed:false,faceChecked:false,faceResults:[],burstId:"",fav:false,del:false,
+        keeper:0,notes:"",url:"",status:"staging"},extra||{});
+      state.catalog.clear(); localStorage.removeItem(FACE_QUEUE_KEY);
+      /* detection owed: video frames extracted locally, nobody found, no
+         boxes saved — storage39 never queued this shape */
+      const det=base("a1",9101,"nocheck.mp4",{videoFrames:[{time:0,thumb:"",faces:[]}],duration:9});
+      /* backoff: empty check already retried once, next try in ~10 min */
+      const back=base("a2",9102,"backoff.jpg",{people:["Kid"],peopleSource:"manual",autoReviewed:true});
+      /* human: detected, one uncertain face waiting in Tag */
+      const hum=base("a3",9103,"uncertain.jpg",{people:["Kid"],autoPeople:["Kid"],peopleSource:"auto",
+        faceBoxes:[box("Kid"),box("too-close")],
+        faceResults:[{box:box("Kid"),label:"Kid"},{box:box("too-close"),label:"too-close",between:["Kid","Tot"]}]});
+      /* stale: detected, every face known, flag never settled (known-face clip shape) */
+      const stale=base("a4",9104,"known.jpg",{people:["Kid"],peopleSource:"manual",autoReviewed:true,
+        faceBoxes:[box("Kid")],faceResults:[{box:box("Kid"),label:"Kid"}]});
+      state.items=[det,back,hum,stale]; state.queueIds=["a1"]; state.idx=0;
+      state.catalog.set(stale.hash,{hash:stale.hash,name:stale.name,size:1000,type:"image/jpeg",
+        date:"2026-12-24T03:07:00Z",people:["Kid"],autoPeople:[],peopleSource:"manual",
+        autoReviewed:true,faceChecked:false,faceBoxes:[box("Kid")],notes:"",status:"staging"});
+      const q0={}; q0[back.hash]={attempts:1,nextAt:Date.now()+10*60000,queuedAt:Date.now(),lastKind:"empty"};
+      localStorage.setItem(FACE_QUEUE_KEY,JSON.stringify(q0));
+      document.querySelector('[data-nav="sort"]').click(); gotoStep("piles"); renderPiles();
+      const banner=document.querySelector("#face-queue-banner")?.innerText||"";
+      const q=faceQueueLoad(); const c=pileCounts(); const counts=faceQueueCounts(c.unchecked);
+      /* enqueueing is just remembering: it must happen even with face
+         checking off / nobody enrolled (maybeAutoAnalyseFaces guard) */
+      localStorage.removeItem(FACE_QUEUE_KEY); state.faceEnabled=false;
+      maybeAutoAnalyseFaces({reason:"test-disabled"});
+      const qDisabled=faceQueueLoad(); state.faceEnabled=true;
+      return {banner,unchecked:c.unchecked.length,counts,
+        queuedDet:!!q[det.hash],queuedBack:!!q[back.hash],
+        queuedHum:!!q[hum.hash],queuedStale:!!q[stale.hash],
+        staleChecked:stale.faceChecked,
+        staleRowChecked:!!(state.catalog.get(stale.hash)||{}).faceChecked,
+        staleBoxes:(state.catalog.get(stale.hash)||{}).faceBoxes?.length,
+        queuedWhenDisabled:!!qDisabled[det.hash]&&!!qDisabled[back.hash]};
+    })()`);
+    assert(out.unchecked===3, "stale settled, 3 remain " + JSON.stringify(out));
+    assert(out.queuedDet && out.queuedBack && !out.queuedHum && !out.queuedStale,
+      "only detection-owed queued " + JSON.stringify(out));
+    assert(out.counts.due===1 && out.counts.backoff===1 && out.counts.waitingHuman===1 &&
+      out.counts.notQueued===0 && out.counts.stale===0,
+      "breakdown due/backoff/human " + JSON.stringify(out));
+    assert(/3 not face-checked yet/.test(out.banner) &&
+      /1 queued to check here/.test(out.banner) &&
+      /1 queued, retrying in ~10 min \(backoff after an empty check/.test(out.banner) &&
+      /1 already detected — waiting for your check in Tag/.test(out.banner) &&
+      /stay out of Promote/.test(out.banner),
+      "banner accounts for every unchecked " + JSON.stringify(out));
+    assert(out.staleChecked && out.staleRowChecked && out.staleBoxes===1,
+      "stale flag settled + persisted, boxes kept " + JSON.stringify(out));
+    assert(out.queuedWhenDisabled, "enqueue even when checking off " + JSON.stringify(out));
+    const shot = await chrome.page("Page.captureScreenshot",{format:"png"});
+    try { writeFileSync(join(API_DIR,"tests/screenshots/face-queue-accounting.png"),
+      Buffer.from(shot.result.data,"base64")); } catch {}
+    assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
+    return JSON.stringify(out).slice(0,320);
+  });
+
   await test("shared video streams in Tag + Viewer, no re-add (seeded)", async () => {
     await chrome.navigate(LOCAL + "/pages");
     await chrome.waitFor("!!window.__arkpileUiReady", 30000);
