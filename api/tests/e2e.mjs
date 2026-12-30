@@ -725,7 +725,7 @@ async function main() {
     assert(html.includes("arkpile-boot-watchdog") && html.indexOf("arkpile-boot-watchdog") < html.indexOf("/shared.js"),
       "watchdog not inline before shared.js");
     /* Branded loading: min ~900ms cold boot, Reset only after 4s stall. */
-    assert(/MIN_MS=900/.test(worker), "min branded display missing");
+    assert(/MIN_MS=.*2600/.test(worker), "min branded display missing");
     assert(/>=4000/.test(worker) && /stalled/.test(worker), "watchdog 4s reset gate missing");
     assert(/arkpile-shared-known/.test(worker) && /mock-pill/.test(shared), "chip space reserve missing");
     assert(/statusShownAt/.test(shared) && /800/.test(shared), "status min-display missing");
@@ -916,7 +916,7 @@ async function main() {
     await new Promise(r => mirror.listen(0, "127.0.0.1", r));
     const LOCAL = `http://127.0.0.1:${mirror.address().port}`;
     chrome = await launchChrome();
-    await test("watchdog loading: branded min 900ms, reset only 4s stall, screenshot", async () => {
+    await test("watchdog loading: branded min 2600ms settles complete, reset only 4s stall, screenshot", async () => {
       const t0 = Date.now();
       await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test" });
       await new Promise(r => setTimeout(r, 300));
@@ -927,10 +927,10 @@ async function main() {
       await chrome.evaluate("window.__arkpileUiReady = true");
       await new Promise(r => setTimeout(r, 300));
       assert(await chrome.evaluate("!!document.getElementById('arkpile-boot-watchdog')"),
-        "loading dismissed before min 900ms");
-      const gone = await chrome.waitFor("!document.getElementById('arkpile-boot-watchdog')", 3000);
+        "loading dismissed before animation complete");
+      const gone = await chrome.waitFor("!document.getElementById('arkpile-boot-watchdog')", 6000);
       const elapsed = Date.now() - t0;
-      assert(gone && elapsed >= 850, "dismissed at " + elapsed + "ms");
+      assert(gone && elapsed >= 2550, "dismissed at " + elapsed + "ms");
       /* Repeat boot within 60s: overlay suppressed, no reload-loop feel. */
       await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test?repeat=1" });
       await new Promise(r => setTimeout(r, 400));
@@ -2849,7 +2849,7 @@ async function main() {
       const info=brands.map(b=>({text:b.innerText.replace(/\\s+/g," ").trim(),
         mark:parseFloat(getComputedStyle(b.querySelector(".ark-mark")).width)||0,
         name:getComputedStyle(b.querySelector(".brand-name")).fontSize,
-        playing:b.classList.contains("playing")}));
+        playing:b.classList.contains("playing"),tags:b.querySelectorAll(".brand-tag").length,top:b.getBoundingClientRect().top}));
       const css=[...document.styleSheets].flatMap(sh=>{try{return [...sh.cssRules].map(r=>r.cssText)}catch{return[]}}).join("\\n");
       return {count:brands.length,info,playing:info.filter(x=>x.playing).length,
         tabTitles:info.some(x=>/^(Library|Memories|Search)\\b/.test(x.text)),
@@ -2860,6 +2860,7 @@ async function main() {
       "identical lockup every page " + JSON.stringify(out));
     assert(out.info.every(x=>x.mark===46&&x.name==="27px"), "mock lockup size " + JSON.stringify(out));
     assert(!out.tabTitles, "tab title repeated in header " + JSON.stringify(out));
+    assert(out.info.every(x=>x.tags===1), "single tagline " + JSON.stringify(out));
     assert(out.playing<=1 && out.keyframes && out.reduced, "once + reduced motion " + JSON.stringify(out));
     assert(chrome.consoleErrors.length===0, "console " + chrome.consoleErrors.join(";"));
     return JSON.stringify(out).slice(0,260);

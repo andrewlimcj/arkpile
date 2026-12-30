@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.43.0";
+const APP_VERSION = "1.43.1";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261230.ark-settles";
+const APP_BUILD = "20261230.header-fix";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -742,16 +742,16 @@ async function serveApp(req, env, ctx) {
     + "window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;errBeacon('rejection',(r&&r.message)||r,r&&r.stack)});"
     + "function uiReady(){if(!window.__arkpileUiReady||!window.__arkpilePainted)return false;var sk=false;try{sk=!!localStorage.getItem('arkpile_session_known')}catch(e){}if(sk&&!window.__arkpileSyncSettled&&Date.now()-window.__arkpileBootAt<6000)return false;return true;}"
     + "var STAGES={shell:'Opening your pile\\u2026',shared:'Opening your pile\\u2026',sync:'Loading shared pile\\u2026','merge-done':'Almost there\\u2026',render:'Almost there\\u2026','render-done':'Almost there\\u2026','post-sync':'Almost there\\u2026'};"
-    + "var shown=false,MIN_MS=900;"
+    + "var shown=false,MIN_MS=(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)?900:2600;"
     + "try{if(localStorage.getItem('arkpile_session_known'))document.documentElement.classList.add('arkpile-shared-known')}catch(e){}"
     + "function showLoading(){if(shown)return;shown=true;"
     + "window.__arkpileBeacon('watchdog-shown','stage='+(window.__arkpileBootStage||'?')+' after='+Math.round(Date.now()-window.__arkpileBootAt));"
     + "var st=document.createElement('style');st.id='arkpile-boot-style';st.textContent="
     + "'#arkpile-boot-watchdog{position:fixed;inset:0;z-index:2147483647;background:#f7f2e7;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;font-family:\"Public Sans\",system-ui,sans-serif;color:#3d3627;opacity:0;transition:opacity .45s ease}'"
     + "+'#arkpile-boot-watchdog.on{opacity:1}'"
-    + "+'#arkpile-boot-watchdog .mark{animation:arkBob 2.6s ease-in-out infinite;transform-origin:50% 70%}'"
+    + "+'#arkpile-boot-watchdog .mark{animation:arkSettlesMark 2.4s cubic-bezier(.34,1.2,.4,1) both;transform-origin:50% 70%}'"
     + "+'@keyframes arkBob{0%,100%{transform:translateY(0) rotate(-.6deg)}50%{transform:translateY(-5px) rotate(.6deg)}}'"
-    + "+'#arkpile-boot-watchdog .waves{animation:arkWave 3.2s linear infinite}'"
+    + "+'#arkpile-boot-watchdog .waves{animation:arkSettlesWave 2.4s ease-in-out both;transform-box:fill-box;transform-origin:center}'"
     + "+'@keyframes arkWave{from{transform:translateX(-3px)}to{transform:translateX(3px)}}'"
     + "+'#arkpile-boot-watchdog .word{font-family:Newsreader,Georgia,serif;font-size:34px;font-weight:600;letter-spacing:.2px;line-height:1}'"
     + "+'#arkpile-boot-watchdog .word em{font-style:normal;color:#c96f4a}'"
@@ -765,18 +765,18 @@ async function serveApp(req, env, ctx) {
     + "+'.arkpile-shared-known .mock-pill{visibility:hidden}'"
     + "+'#arkpile-boot-watchdog button{border:1px solid #d8c9a3;border-radius:999px;background:#fffdf6;color:#3e7c59;font:700 14px \"Public Sans\",system-ui,sans-serif;padding:11px 22px;margin-top:8px;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .4s ease}'"
     + "+'#arkpile-boot-watchdog.stalled button{opacity:1;pointer-events:auto}'"
-    + "+'@media (prefers-reduced-motion:reduce){#arkpile-boot-watchdog{transition:none}#arkpile-boot-watchdog .mark,#arkpile-boot-watchdog .waves,#arkpile-boot-watchdog .bar i{animation:none}}';"
+    + "+'@media (prefers-reduced-motion:reduce){#arkpile-boot-watchdog{transition:none}#arkpile-boot-watchdog .mark,#arkpile-boot-watchdog .waves,#arkpile-boot-watchdog .bar1,#arkpile-boot-watchdog .bar2,#arkpile-boot-watchdog .w-ark,#arkpile-boot-watchdog .word em,#arkpile-boot-watchdog .tag,#arkpile-boot-watchdog .bar i{animation:none}}';"
     + "document.head.appendChild(st);"
     + "var d=document.createElement('div');d.id='arkpile-boot-watchdog';d.setAttribute('role','status');d.setAttribute('aria-live','polite');"
     + "d.innerHTML='<svg class=\"mark\" width=\"92\" height=\"92\" viewBox=\"0 0 48 48\" aria-hidden=\"true\">'"
     + "+'<path d=\"M24 6 38 18H10Z\" fill=\"#c96f4a\"/>'"
     + "+'<circle cx=\"24\" cy=\"15.4\" r=\"2\" fill=\"#f7f2e7\"/>'"
-    + "+'<rect x=\"14.5\" y=\"19.5\" width=\"19\" height=\"4\" rx=\"1.8\" fill=\"#3e7c59\"/>'"
-    + "+'<rect x=\"12.5\" y=\"24.5\" width=\"23\" height=\"4.4\" rx=\"2\" fill=\"#d9a441\"/>'"
+    + "+'<rect class=\"bar1\" x=\"14.5\" y=\"19.5\" width=\"19\" height=\"4\" rx=\"1.8\" fill=\"#3e7c59\"/>'"
+    + "+'<rect class=\"bar2\" x=\"12.5\" y=\"24.5\" width=\"23\" height=\"4.4\" rx=\"2\" fill=\"#d9a441\"/>'"
     + "+'<path d=\"M9 29.5h30l-3.6 5H12.6Z\" fill=\"#a85b38\"/>'"
     + "+'<g class=\"waves\" fill=\"none\" stroke=\"#2f6f6a\" stroke-width=\"2\" stroke-linecap=\"round\">'"
     + "+'<path d=\"M6 39.5q4.5-3 9 0t9 0 9 0 9 0\"/><path d=\"M10 44q4.5-3 9 0t9 0 9 0\" opacity=\".55\"/></g></svg>'"
-    + "+'<div class=\"word\">Ark<em>Pile</em></div>'"
+    + "+'<div class=\"word\"><span class=\"w-ark\">Ark</span><em>Pile</em></div>'"
     + "+'<div class=\"tag\">Preserving what matters</div>'"
     + "+'<div class=\"bar\"><i></i></div>'"
     + "+'<div class=\"stage\" id=\"arkpile-boot-stage\">Opening your pile\\u2026</div>'"
