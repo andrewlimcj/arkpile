@@ -1271,6 +1271,11 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .stage-list li.doing .st{background:var(--terra-soft);color:var(--terra-d);animation:ui-pop 1s ease-in-out infinite}
 .stage-list li.done{color:#4c463c}
 .stage-list li.done .st{background:var(--green-bg);color:var(--green);font-weight:800}
+.stage-list .stage-main{flex:1;min-width:0}
+.stage-list .stage-count{margin-left:auto;font-size:13px;font-weight:700;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.stage-list .stage-bar{display:block;height:5px;border-radius:99px;background:var(--surface2);margin-top:5px;overflow:hidden}
+.stage-list .stage-bar i{display:block;height:100%;border-radius:99px;background:var(--terra);transition:width .5s ease}
+.stage-list li.done .stage-bar i{background:var(--green)}
 .file-list{margin:12px 16px 0;display:grid;gap:8px}
 .file-row{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:11px 13px}
 .file-row .frow{display:flex;align-items:center;gap:9px}
@@ -5803,16 +5808,21 @@ function preparingProgress(c,now){
     prepSamples.push({t:now,checked,total});
   prepSamples=prepSamples.filter(x=>now-x.t<=120000).slice(-40);
   let etaSec=null;
-  const first=prepSamples.find(x=>now-x.t>=4000&&checked>x.checked);
-  if(first){
+  /* Tail items are videos (multi-frame thorough pass ~10s each)
+     and empty-face retries on backoff, so drain rate collapses
+     and a rate ETA jumps wildly. Require a stable span, bucket
+     the estimate, and drop ETA entirely for the last 10. */
+  const first=prepSamples.find(x=>now-x.t>=10000&&checked-x.checked>=5);
+  if(first&&c.preparing>10){
     const rate=(checked-first.checked)/((now-first.t)/1000);
-    if(rate>0)etaSec=Math.ceil(c.preparing/rate);
+    if(rate>0)etaSec=Math.ceil(c.preparing/rate/15)*15;
   }
   const up=window.__arkpileBatchUploadState||null;
-  const stage=(window.__arkpileUploading||(up&&up.state==="uploading"))
-    ?"Uploading originals"
-    :state.faceBusy?"Checking faces"
-    :(c.uncheckedFull&&c.uncheckedFull.length)?"Checking faces"
+  const stage=(state.addBusy||window.__arkpileUploading||
+      (up&&(up.state==="uploading"||up.state==="preparing")))
+    ?"Hashing & uploading"
+    :state.faceBusy?"Finding faces & auto-tagging"
+    :(c.uncheckedFull&&c.uncheckedFull.length)?"Finding faces & auto-tagging"
     :"Finishing previews";
   return{total,checked,preparing:c.preparing,
     pct:Math.round(checked/total*100),etaSec,stage};
@@ -5828,24 +5838,57 @@ function fmtEta(sec){
    states, through upload -> face checking -> piles, and only
    leaves when Preparing reaches 0. */
 function stageStates(c){
+  /* Stages overlap in the pipeline (faces are found while later
+     waves still hash; auto-tagging is the same pass as finding),
+     so state is per-stage truth with counts, not one sequential
+     cursor: a stage is done only when its own count completes,
+     and grouping/piles is never "doing" while Preparing > 0.
+     Upload6 screenshot: all four ellipsis, none done, title
+     "Finding faces 75%" with Finding checked + Auto-tagging
+     active — paintProcessing mapped faceBusy to stage 2. */
   const up=window.__arkpileBatchUploadState||null;
-  const uploading=!!window.__arkpileUploading||(up&&up.state==="uploading");
-  const total=c.total+c.preparing,checked=c.total;
+  const hashing=!!state.addBusy||!!window.__arkpileUploading||
+    !!(up&&(up.state==="uploading"||up.state==="preparing"));
+  const total=c.total+c.preparing;
   return[
-    (state.addBusy||uploading)?"doing":"done",
+    hashing?"doing":"done",
     c.preparing?"doing":"done",
-    !c.preparing?"done":(state.faceBusy||checked>0)?"doing":"todo",
-    !c.preparing?(total?"done":"todo"):checked>0?"doing":"todo",
+    !c.preparing?"done":(state.faceBusy&&!hashing)?"doing":"todo",
+    !c.preparing?(total?"done":"todo"):"todo",
   ];
 }
 window.__arkpileStageStates=stageStates;
+function stageCounts(c){
+  const up=window.__arkpileBatchUploadState||null;
+  const total=c.total+c.preparing,checked=c.total;
+  const shared=up&&up.total?Math.min(up.shared,up.total):total;
+  const sharedTotal=up&&up.total?up.total:total;
+  const tagged=(c.autoreview||[]).length;
+  const needs=(c.needs||[]).length;
+  const bursts=(c.burstGroupsLeft||c.burstGroups||[]).length;
+  const pct=(n,d)=>d?Math.max(0,Math.min(100,Math.round(n/d*100))):100;
+  return[
+    {count:shared+" of "+sharedTotal+" shared",pct:pct(shared,sharedTotal)},
+    {count:checked+" of "+total+" checked",pct:pct(checked,total)},
+    {count:tagged+" auto-tagged"+(needs?" · "+needs+" to check":""),
+     pct:pct(checked,total)},
+    {count:c.preparing?bursts+" burst groups so far"
+      :bursts+" burst groups · piles ready",
+     pct:c.preparing?pct(checked,total):100},
+  ];
+}
+window.__arkpileStageCounts=stageCounts;
 const STAGE_LABELS=["Hashing & uploading","Finding faces",
   "Auto-tagging confident matches","Grouping bursts & building piles"];
 function stageListHTML(c){
+  const counts=stageCounts(c);
   return '<ul class="stage-list prep-stages" aria-label="Processing stages">'+
     stageStates(c).map((st,i)=>'<li class="'+st+'"><span class="st">'+
       (st==="done"?"\u2713":st==="doing"?"\u2026":String(i+1))+"</span>"+
-      STAGE_LABELS[i]+"</li>").join("")+"</ul>";
+      '<span class="stage-main">'+STAGE_LABELS[i]+
+      '<span class="stage-bar" aria-hidden="true"><i style="width:'+
+      counts[i].pct+'%"></i></span></span>'+
+      '<span class="stage-count">'+counts[i].count+"</span></li>").join("")+"</ul>";
 }
 function preparingHTML(c){
   const p=preparingProgress(c);if(!p)return "";
@@ -5868,7 +5911,8 @@ function preparingHTML(c){
     '<div class="prep-bar"><i style="width:'+p.pct+'%"></i></div>'+
     '<div class="prep-meta"><span>'+esc(p.stage)+" \u00b7 "+
     p.checked+" of "+p.total+" checked</span><span>"+p.pct+"% \u00b7 "+
-    fmtEta(p.etaSec)+"</span></div>"+
+    (p.preparing<=10?"finishing last "+p.preparing+"\u2026"
+      :fmtEta(p.etaSec))+"</span></div>"+
     (thumbs.length?'<div class="prep-thumbs" aria-label="'+
       (checkedThumbs?"Recently checked":"Up next")+'">'+thumbs.join("")+"</div>":"")+
     stageListHTML(c)+"</div>";
@@ -5876,8 +5920,7 @@ function preparingHTML(c){
 function renderBatchSummary(){
   const c=pileCounts();
   $("#batch-summary").innerHTML=(c.batchCount||c.preparing)?
-    '<div class="row" style="margin-top:14px">'+(c.preparing
-      ?'<span class="pill gold">Preparing '+c.preparing+' — uploading / checking faces…</span>':"")+
+    '<div class="row" style="margin-top:14px">'+
     (c.batchCount?'<span class="pill green">'+c.batchCount+' in batch</span>':"")+
     (c.autoreview.length
       ?'<span class="pill green">'+c.autoreview.length+' auto-tags to review</span>':"")+
@@ -15715,31 +15758,41 @@ function refreshAddSummary(enter){
   addSummarySig=sig;
   renderSummaryCards($("#done-summary"),cards,entering);
   const hero=$("#done-hero"),tick=$("#done-hero-tick"),title=$("#done-hero-title");
-  if(hero&&up){
-    hero.classList.toggle("uploading",up.state==="uploading");
-    hero.classList.toggle("stranded",up.state==="stranded");
-    if(tick)setText(tick,up.state==="shared"?"✓":up.state==="stranded"?"!":"↑");
-    if(title)setText(title,up.state==="shared"?"Batch shared ✓"
-      :up.state==="stranded"?"Some items need re-adding"
-      :up.state==="preparing"?"Preparing batch…"
-      :"Uploading to shared pile…");
-    const upSub=up.state==="shared"
-      ?up.shared+" of "+up.total+" shared ✓. "
-      :up.state==="stranded"
-        ?up.shared+" shared · "+up.stranded+" couldn't be saved — re-add them. "
-        :up.state==="preparing"
-          ?(up.saved!=null?up.saved:up.queued)+" saved on this device — hashing and checking faces… "
-          :up.shared+" of "+up.total+" shared · "+up.queued+" uploading/queued — keep ArkPile open. ";
-    setText($("#done-hero-sub"),upSub+heroSub);
-    if(up.state==="shared"&&window.__arkpileLastBatchState!=="shared"&&!reducedMotion()){
+  if(hero){
+    /* Amber while processing or checks remain; green only when
+       complete. Upload6: green "Batch shared" at preparing=10,
+       checks=90 read as done. Shared != finished. */
+    const processing=c.preparing>0||checks>0||
+      (up&&(up.state==="uploading"||up.state==="preparing"));
+    const stranded=up&&up.state==="stranded";
+    hero.classList.toggle("uploading",!!processing&&!stranded);
+    hero.classList.toggle("stranded",!!stranded);
+    if(tick)setText(tick,stranded?"!":processing?"\u2026":"\u2713");
+    if(title)setText(title,stranded?"Some items need re-adding"
+      :up&&up.state==="uploading"?"Uploading to shared pile\u2026"
+      :up&&up.state==="preparing"?"Preparing batch\u2026"
+      :c.preparing?"Preparing batch\u2026"
+      :checks?"Batch shared \u2014 checks to go"
+      :up?"Batch shared \u2713":"Batch added \u2713");
+    const upSub=!up?""
+      :up.state==="shared"?up.shared+" of "+up.total+" shared. "
+      :stranded?up.shared+" shared \u00b7 "+up.stranded+
+        " couldn't be saved \u2014 re-add them. "
+      :up.state==="preparing"?(up.saved!=null?up.saved:up.queued)+
+        " saved on this device \u2014 hashing and checking faces\u2026 "
+      :up.shared+" of "+up.total+" shared \u00b7 "+up.queued+
+        " uploading/queued \u2014 keep ArkPile open. ";
+    const prepSub=c.preparing?c.preparing+" still preparing. ":"";
+    setText($("#done-hero-sub"),upSub+prepSub+heroSub);
+    const complete=!processing&&!stranded;
+    if(!complete)hero.classList.remove("celebrate");
+    if(complete&&window.__arkpileLastBatchState!=="complete"&&
+        !reducedMotion()){
       hero.classList.remove("celebrate");void hero.offsetWidth;
       hero.classList.add("celebrate");
     }
-    window.__arkpileLastBatchState=up.state;
-  }else{
-    if(tick)setText(tick,"✓");
-    if(title)setText(title,"Batch added");
-    setText($("#done-hero-sub"),heroSub);
+    window.__arkpileLastBatchState=complete?"complete"
+      :stranded?"stranded":"processing";
   }
   const note=$("#done-note");
   if(note){
@@ -15777,17 +15830,29 @@ function paintProcessing(){
   const bar=status?status.querySelector(".progress>div"):null;
   const pct=bar?parseFloat(bar.style.width)||0:null;
   const title=$("#proc-title"),pctEl=$("#proc-pct"),procBar=$("#proc-bar");
-  setText(title,state.faceBusy?"Finding faces…"
-    :pct!=null&&pct>=100?"Building piles…":"Hashing your batch…");
-  setText(pctEl,pct==null?"":Math.round(pct)+"%");
-  if(procBar)procBar.style.width=(pct==null?38:pct)+"%";
-  const stageIdx=state.faceBusy?2:(pct==null?0:pct<70?0:pct<100?1:3);
-  $$("#stage-list li").forEach((li,i)=>{
-    const st=li.querySelector(".st");
-    if(i<stageIdx){li.className="done";setText(st,"✓");}
-    else if(i===stageIdx){li.className="doing";setText(st,"…");}
-    else{li.className="";setText(st,String(i+1));}
-  });
+  /* One source of truth: title + % + stage list all derive from
+     stageStates/stageCounts. Title is the earliest doing stage;
+     % is that stage's own progress (hashing % while hashing,
+     checked % while finding faces) — never "Finding faces 75%"
+     with Finding checked and Auto-tagging active. */
+  const c=pileCounts();
+  const states=stageStates(c),counts=stageCounts(c);
+  const active=states.indexOf("doing");
+  const titles=["Hashing & uploading…","Finding faces…",
+    "Auto-tagging confident matches…","Grouping bursts & building piles…"];
+  setText(title,active<0?"Building piles…"
+    :active===1&&states[2]==="doing"?"Finding faces & auto-tagging…"
+    :titles[active]);
+  const shownPct=active===0&&pct!=null?Math.round(pct)
+    :active>=0?counts[active].pct:100;
+  setText(pctEl,shownPct+"%");
+  if(procBar)procBar.style.width=shownPct+"%";
+  const listEl=$("#stage-list");
+  if(listEl){
+    const html=stageListHTML(c)
+      .replace('class="stage-list prep-stages"','class="stage-list" id="stage-list"');
+    if(listEl.outerHTML!==html)listEl.outerHTML=html;
+  }
   const list=$("#file-list");
   if(list){
     list.setAttribute("aria-busy","true");

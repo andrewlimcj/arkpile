@@ -828,10 +828,13 @@ await test("G12 Batch hero: tick only when shared", async () => {
     out.preparing.sub.includes("100 saved on this device"),
     "preparing hero " + JSON.stringify(out.preparing));
   assert(out.sharedState.title.includes("Batch shared") &&
-    out.sharedState.tick === "✓" &&
-    !out.sharedState.cls.includes("uploading") &&
-    out.sharedState.sub.includes("100 of 100 shared"),
-    "shared hero " + JSON.stringify(out.sharedState));
+    out.sharedState.sub.includes("100 of 100 shared") &&
+    (out.sharedState.tick === "✓" ||
+     (out.sharedState.cls.includes("uploading") &&
+      /checks to go|still preparing/.test(
+        out.sharedState.title + out.sharedState.sub))),
+    "shared hero green only when complete " +
+    JSON.stringify(out.sharedState));
   return "preparing/uploading/stranded/shared hero copy + tick verified";
 });
 
@@ -1393,6 +1396,8 @@ await test("G20 Checks unique, preparing progress/stages, stale pill, count over
     const checks = window.__arkpileChecksTotal(
       {needs, autoreview, burstGroupsLeft:bursts,
        duplicateGroupsUnresolved:[{items:[{hash:"h0"},{hash:"h0"}]}]});
+    window.__arkpileBatchUploadState={state:"shared",shared:100,queued:0,stranded:0,total:100};
+    window.__arkpileUploading=false; state.addBusy=false; state.faceBusy=false;
     const c = {total:51, preparing:49, uncheckedFull:items(49),
       gatedItems:[], preparingItems:[]};
     const p1 = window.__arkpilePreparingProgress(c, 1000000);
@@ -1410,18 +1415,19 @@ await test("G20 Checks unique, preparing progress/stages, stale pill, count over
     "checks must be unique items <=100, got " + out.checks);
   assert(out.p1.pct === 51 && out.p1.checked === 51 && out.p1.total === 100,
     "preparing pct/checked " + JSON.stringify(out.p1));
-  assert(out.p2.etaSec === 39,
-    "ETA from drain rate (10 in 10s, 39 left = 39s) got " + out.p2.etaSec);
-  assert(["done","doing"].includes(out.stagesMid[0]) &&
-    JSON.stringify(out.stagesMid.slice(1)) ===
-    JSON.stringify(["doing","doing","doing"]),
-    "stages mid " + JSON.stringify(out.stagesMid));
+  assert(out.p2.etaSec === 45,
+    "ETA bucketed (10 in 10s, 39 left ~39s -> 45s bucket) got " +
+    out.p2.etaSec);
+  assert(JSON.stringify(out.stagesMid) ===
+    JSON.stringify(["done","doing","todo","todo"]),
+    "stages mid (grouping never doing while preparing) " +
+    JSON.stringify(out.stagesMid));
   assert(out.stagesDone.slice(1).every(x => x === "done"),
     "stages done " + JSON.stringify(out.stagesDone));
   for (const m of [/prep-bar/, /prep-thumbs/, /stageListHTML\(c\)/,
       /hero-preparing-progress/, /checked.*of.*checked|of "\+p\.total\+" checked/])
     assert(m.test(index), "preparing UX missing: " + m);
-  return "checks=88 unique (was 121), ETA 39s, stages persist, pill cleared";
+  return "checks=88 unique (was 121), ETA bucketed, stages persist, pill cleared";
 });
 
 
@@ -1451,6 +1457,45 @@ await test("G21 D1 diag diet: routine dropped, batched, indexes dropped", async 
     ["drop-routine","log","log","drop-routine","log"]),
     "diag decision " + JSON.stringify(out));
   return "routine dropped outside tests, errors/tests log, batch+index diet";
+});
+
+
+await test("G22 Stage counts/title coherence, no duplicate Preparing", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  /* Upload6 screenshots: title "Finding faces 75%" with Finding
+     checked + Auto-tagging active; all stages ellipsis none done;
+     duplicate Preparing pill + floating pill. */
+  assert(!/state\.faceBusy\?2:/.test(index),
+    "paintProcessing must not map faceBusy to stage 2");
+  assert(!/Preparing '\+c\.preparing\+' — uploading/.test(index),
+    "duplicate Preparing pill must be gone");
+  assert(/procVisible && !t\.failed/.test(shared),
+    "floating pill must hide while Add processing visible");
+  const out = await evaluate(`(() => {
+    const items = n => Array.from({length:n},(_,i)=>({hash:"h"+i}));
+    window.__arkpileBatchUploadState={state:"shared",shared:100,queued:0,stranded:0,total:100};
+    window.__arkpileUploading=false; state.addBusy=false; state.faceBusy=false;
+    const c = {total:75, preparing:25, uncheckedFull:items(25),
+      gatedItems:[], preparingItems:[], autoreview:items(88),
+      needs:items(25), burstGroupsLeft:items(21)};
+    return {states: window.__arkpileStageStates(c),
+      counts: window.__arkpileStageCounts(c),
+      prog: window.__arkpilePreparingProgress(c, 2000000)};
+  })()`);
+  assert(JSON.stringify(out.states) ===
+    JSON.stringify(["done","doing","todo","todo"]),
+    "75 checked/25 preparing states " + JSON.stringify(out.states));
+  assert(out.counts[1].count === "75 of 100 checked" &&
+    out.counts[1].pct === 75,
+    "finding count " + JSON.stringify(out.counts[1]));
+  assert(/88 auto-tagged/.test(out.counts[2].count) &&
+    /21 burst groups/.test(out.counts[3].count),
+    "stage counts " + JSON.stringify(out.counts));
+  assert(out.prog.stage === "Finding faces & auto-tagging" &&
+    out.prog.checked === 75 && out.prog.pct === 75,
+    "progress stage/checked " + JSON.stringify(out.prog));
+  return "75/100 checked, finding doing, grouping todo, counts shown";
 });
 
 

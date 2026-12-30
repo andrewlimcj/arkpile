@@ -146,3 +146,18 @@ server rows, wipe/prune deletes. Routine diag (poll/boot/per-file)
 now logs only inside labelled tests; errors/invariants always log.
 Client beacons batch (2s/25, coalesced repeats) into one D1 batch
 insert. idx_upload_log_ts/stage dropped (insert 5->3 row writes).
+
+Stage counts (v1.46.19): processing stages are per-stage truth
+with counts + mini bars (shared / checked / auto-tagged+to-check /
+burst groups), done only when its own count completes; grouping
+is never "doing" while Preparing > 0. paintProcessing title + %
+derive from the same stageStates/stageCounts (earliest doing
+stage, that stage's %) — no "Finding faces 75%" with Finding
+checked. Duplicate Preparing pill removed from batch summary;
+floating upload pill hides while Add processing screen visible.
+Hero amber/green (v1.46.19): Batch hero is amber processing
+while preparing>0 or checks remain ("Preparing batch…" /
+"Batch shared — checks to go"), green ✓ only when complete.
+ETA: stable-span + 15s buckets, no ETA for last 10 (video
+thorough frames + empty-face retry backoff collapse drain rate;
+label reads "finishing last N…").

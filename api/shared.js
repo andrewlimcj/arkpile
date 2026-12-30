@@ -258,9 +258,18 @@
       document.body.appendChild(el);
     }
     const busy = addFlowBusy();
+    /* Duplicate Preparing text: while the Add processing screen is
+       visible it already shows title/%/stages, so the floating
+       upload pill repeats it — hide non-failed upload/preview
+       tasks then; they return when the user leaves Add. */
+    const procEl = $s("#add-processing");
+    const procVisible = !!(procEl && !procEl.hidden &&
+      procEl.offsetParent !== null);
     const priority = { upload: 0, previews: 1, faces: 2, recovery: 3, sync: 4, localonly: 5 };
     const tasks = [...bgTasks.values()]
-      .filter(t => !isDismissed(t) && !(busy && t.id === "localonly"))
+      .filter(t => !isDismissed(t) && !(busy && t.id === "localonly") &&
+        !(procVisible && !t.failed &&
+          (t.id === "upload" || t.id === "previews")))
       .sort((a, b) => (a.failed - b.failed) ||
         ((priority[a.id] ?? 9) - (priority[b.id] ?? 9)) || (a.ts - b.ts));
     const active = tasks.find(t => !t.failed);
