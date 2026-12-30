@@ -43,7 +43,12 @@
    G12 Batch hero state: uploading/stranded copy, green tick only
       when shared ("Batch added" tick while stuck was misleading).
    G13 Pile gate: piles count processed+shared only; fresh batch
-      is preparing, not 100 Needs before upload/face processing. */
+      is preparing, not 100 Needs before upload/face processing.
+   G14 Clear this device enabled with 0 shared/promoted: catalog,
+      batch, queue/stranded and stored previews/videos clear even
+      when the in-memory LRU is empty (Andrew 30 Dec screenshot:
+      0 shared, 49 on phone, 51 previews, 7 video copies, all
+      Clear buttons greyed out). */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -807,6 +812,105 @@ await test("G13 Pile gate: preparing, not 100 Needs", async () => {
   assert(out.openNeeds === 101 && out.openPreparing === 0,
     "open " + JSON.stringify(out));
   return "100 preparing hidden from Needs; 1 processed/shared counted";
+});
+
+await test("G14 Clear device: 0 shared, stranded + stored media clearable", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/__arkpileLocalClearInfo/, /__arkpileBeginClearLocal/,
+      /__arkpileFinishClearLocal/, /localClearing/,
+      /uploadQueueRecords\.clear\(\)/, /knownRemote\.clear\(\)/,
+      /arkpile_mp_/])
+    assert(m.test(shared), "shared clear-local path missing: " + m);
+  const out = await evaluate(`(async () => {
+    /* Andrew's screenshot state: nothing promoted/shared, catalog
+       still sorting, stored media in IDB index, LRU maps empty. */
+    state.catalog = new Map(Array.from({length: 100}, (_, i) => {
+      const hash = "clear" + i;
+      return [hash, {hash, name: "clear" + i + ".jpg",
+        date: new Date().toISOString(), people: [], autoPeople: [],
+        fav: false, del: false, status: "staging", faceChecked: false}];
+    }));
+    state.items = Array.from({length: 100}, (_, i) => ({
+      id: "clear-item" + i, hash: "clear" + i, name: "clear" + i + ".jpg",
+      date: new Date(), people: [], autoPeople: [], fav: false,
+      del: false, file: {size: 1}, isVideo: false, faceChecked: false}));
+    state.memories = new Map();
+    state.previews.clear(); state.videos.clear();
+    state.storedPreviews = new Set(Array.from({length: 51}, (_, i) => "clear" + i));
+    state.storedVideos = new Set(Array.from({length: 7}, (_, i) => "clear" + i));
+    localStorage.setItem("arkpile_face_queue_v1", JSON.stringify({clear0: {}}));
+    await window.__arkpileUploadQueue.put({hash: "clear0",
+      blob: new Blob(["x"]), name: "clear0.jpg", size: 1});
+    let queued = 3, began = false, finished = false;
+    window.__arkpileSharedMode = true;
+    window.__arkpileLocalClearInfo = () => ({queued,
+      localOnly: 49, stranded: 46, shared: 0, uploading: false});
+    window.__arkpileBeginClearLocal = () => { began = true;
+      return window.__arkpileLocalClearInfo(); };
+    window.__arkpileFinishClearLocal = async () => { finished = true; queued = 0; };
+    renderLibrary(true); renderPreviewStatus(null);
+    const before = {
+      clearDisabled: document.querySelector("[data-clear-library]").disabled,
+      clearLabel: document.querySelector("[data-clear-library]").textContent,
+      previewsDisabled: document.querySelector("#btn-clear-previews").disabled,
+      videosDisabled: document.querySelector("#btn-clear-videos").disabled,
+      counts: localClearCounts(),
+    };
+    openClearLibraryConfirm();
+    const panel = document.querySelector("#clear-library-panel").innerText;
+    document.querySelector("#btn-clear-confirm").click();
+    const t0 = Date.now();
+    while ((state.catalog.size || state.items.length || !finished) &&
+        Date.now() - t0 < 15000)
+      await new Promise(r => setTimeout(r, 100));
+    const idbCount = async store => {
+      const db = await openDB();
+      return new Promise((res, rej) => {
+        const rq = db.transaction(store).objectStore(store).getAll();
+        rq.onsuccess = () => res((rq.result || []).length);
+        rq.onerror = () => rej(rq.error);
+      });
+    };
+    renderLibrary(true); renderPreviewStatus(null);
+    return {before, panel, began, finished,
+      catalog: state.catalog.size, items: state.items.length,
+      storedPreviews: state.storedPreviews.size,
+      storedVideos: state.storedVideos.size,
+      faceQueue: localStorage.getItem("arkpile_face_queue_v1"),
+      idbCatalog: await idbCount("catalog"),
+      idbUploads: await idbCount("uploads"),
+      idbPreviews: await idbCount("previews"),
+      idbVideos: await idbCount("videos"),
+      clearDisabledAfter:
+        document.querySelector("[data-clear-library]").disabled,
+      previewsDisabledAfter:
+        document.querySelector("#btn-clear-previews").disabled,
+      videosDisabledAfter:
+        document.querySelector("#btn-clear-videos").disabled};
+  })()`);
+  assert(out.before.clearDisabled === false &&
+    out.before.previewsDisabled === false &&
+    out.before.videosDisabled === false,
+    "clear buttons still disabled: " + JSON.stringify(out.before));
+  assert(out.before.counts.catalog === 100 &&
+    out.before.counts.previews === 51 && out.before.counts.videos === 7 &&
+    out.before.counts.queued === 3 && out.before.counts.localOnly === 49,
+    "counts " + JSON.stringify(out.before.counts));
+  assert(/100 catalog/.test(out.panel) && /49 on this phone only/.test(out.panel) &&
+    /51 stored previews/.test(out.panel) && /7 video copies/.test(out.panel) &&
+    /face enrolments/.test(out.panel),
+    "confirm panel: " + out.panel.slice(0, 300));
+  assert(out.began && out.finished, "shared clear hooks not called");
+  assert(out.catalog === 0 && out.items === 0 &&
+    out.storedPreviews === 0 && out.storedVideos === 0 &&
+    out.faceQueue === null,
+    "local state remains: " + JSON.stringify(out));
+  assert(out.idbCatalog === 0 && out.idbUploads === 0 &&
+    out.idbPreviews === 0 && out.idbVideos === 0,
+    "IDB remains: " + JSON.stringify(out));
+  assert(out.clearDisabledAfter && out.previewsDisabledAfter &&
+    out.videosDisabledAfter, "buttons should disable once empty");
+  return "enabled at 0 shared/49 phone, catalog+batch+queue+51 previews+7 videos cleared";
 });
 
 const failed = results.filter(r => !r.ok);

@@ -424,6 +424,9 @@
      never silently stranded. */
   const uploadQueueRecords = new Map();
   let uploadRetryTimer = null, uploadQueueRestored = false, lastInvariantSig = "";
+  /* Local clear in progress: uploads/retries/restores/pushes pause so
+     a ground-zero clear cannot be undone by its own queue. */
+  let localClearing = false;
   const uploadQueueApi = () => window.__arkpileUploadQueue || null;
   /* Picker File handles can die under us (Andrew 30 Dec 17:04 SGT:
      4 JPGs hashed/previewed fine, then IDB queue-put threw
@@ -646,6 +649,7 @@
   const uploadBackoffMs = attempts =>
     [30000, 120000, 600000, 1800000][Math.min(3, Math.max(0, attempts - 1))];
   async function enqueueUploadItems(items, reason) {
+    if (localClearing) return { queued: 0, refused: (items || []).length };
     const apiQ = uploadQueueApi();
     /* Known-remote is a local claim, not proof: after a server wipe
        it stranded items with no file and no queue (upload2). Queue
@@ -723,6 +727,7 @@
   }
   function scheduleUploadRetry() {
     clearTimeout(uploadRetryTimer);
+    if (localClearing) return;
     const waiting = [...uploadQueueRecords.values()];
     if (!waiting.length) return;
     const due = waiting.filter(r => (r.nextRetryAt || 0) <= Date.now());
@@ -738,6 +743,7 @@
     }, Math.max(1000, Math.min(nextAt - Date.now(), 2147483647)));
   }
   async function restoreUploadQueue(reason) {
+    if (localClearing) return 0;
     const apiQ = uploadQueueApi();
     if (!apiQ) { beacon("invariant-alert", "upload-queue-unavailable restore", true); return 0; }
     let records = [];
@@ -902,7 +908,7 @@
   /* Local-only items: queued originals auto-upload (restored after
      reopen); only truly stranded items ask for re-add. */
   function handleLocalOnly() {
-    if (!me || !syncSettled) return;
+    if (!me || !syncSettled || localClearing) return;
     decorateSyncUI();
     (async () => {
       await restoreUploadQueue("localonly");
@@ -1578,7 +1584,7 @@
 
   /* ---------- push item edits ---------- */
   function queuePush(entry) {
-    if (!me || applyingRemote || !entry || !entry.hash) return;
+    if (!me || applyingRemote || localClearing || !entry || !entry.hash) return;
     const prev = pendingPush.get(entry.hash);
     if (prev) clearTimeout(prev.timer);
     const timer = setTimeout(async () => {
@@ -2161,6 +2167,7 @@
               l => { loaded[i] = Math.max(loaded[i], l); report(); });
             break;
           } catch (e) {
+            if (localClearing) throw new Error("upload cancelled — clearing this device");
             if (e && e.paused) continue;              // resume on visible
             if (++attempts >= 6) throw e;
             await sleep(Math.min(15000, 1000 * 2 ** (attempts - 1)) +
@@ -2201,6 +2208,7 @@
   }
   let uploading = false, uploadAgain = false, uploadStartedAt = 0;
   async function uploadNewItems() {
+    if (localClearing) return;
     if (uploading) {
       uploadAgain = true;
       // Stale single-flight lock: running >90s with no byte progress
@@ -2236,6 +2244,90 @@
       if (backfillQueued) { const q = backfillQueued; backfillQueued = null; backfillPreviews(q); }
     }
   }
+
+  /* ---------- clear this device (shared-mode half) ----------
+     Andrew 30 Dec: 0 shared, 49 on this phone, 51 previews + 7 video
+     copies stored — every Clear button greyed out, because enablement
+     only counted promoted rows + the in-memory LRU. App core now
+     enables on any local data and clears IDB catalog/previews/videos/
+     memories/uploads; these hooks stop and then drop the shared-mode
+     state that would resurrect it: upload queue records, stranded/
+     refused marks, pending pushes/creates, multipart state, batch
+     state and stale known-remote. Enrolments, people, sign-in and
+     the server pile are untouched; shared items sync back on pull. */
+  function localClearInfo() {
+    const c = syncCounts();
+    const stranded = c.localOnly.filter(h =>
+      !uploadQueueRecords.has(h) &&
+      (!state.items.some(x => x.hash === h && x.file) ||
+        queueRefusedAt.has(h)));
+    return { queued: uploadQueueRecords.size,
+      localOnly: c.localOnly.length, stranded: stranded.length,
+      shared: c.shared, uploading: !!uploading };
+  }
+  window.__arkpileLocalClearInfo = localClearInfo;
+  window.__arkpileBeginClearLocal = () => {
+    const info = localClearInfo();
+    localClearing = true;
+    uploadAgain = false;
+    clearTimeout(uploadRetryTimer);
+    for (const p of pendingPush.values()) clearTimeout(p.timer);
+    /* Abort in-flight PUTs; lanes see localClearing and stop instead
+       of retrying a batch the user is clearing. */
+    for (const xhr of [...activeUploadXhrs]) { try { xhr.abort(); } catch (e) {} }
+    resumeUploads();
+    beacon("clear-local-begin", "queued=" + info.queued +
+      " localOnly=" + info.localOnly + " stranded=" + info.stranded +
+      " shared=" + info.shared, true);
+    return info;
+  };
+  window.__arkpileAbortClearLocal = () => {
+    localClearing = false;
+    beacon("clear-local-abort", "", true);
+    restoreUploadQueue("clear-abort").then(() => handleLocalOnly()).catch(() => {});
+  };
+  window.__arkpileFinishClearLocal = async (info) => {
+    const queued = uploadQueueRecords.size;
+    const pending = pendingCreates.size;
+    uploadQueueRecords.clear();
+    queueRefusedAt.clear();
+    for (const p of pendingPush.values()) clearTimeout(p.timer);
+    pendingPush.clear();
+    pendingCreates.clear(); savePending();
+    lastBatchHashes = [];
+    window.__arkpileBatchUploadState = null;
+    deferredPreviews.clear();
+    previewDone.clear(); savePreviewDone();
+    previewMissingAt.clear();
+    if (window.__arkpileSharedPreviews) window.__arkpileSharedPreviews.clear();
+    if (window.__arkpileSharedOriginals) window.__arkpileSharedOriginals.clear();
+    /* Stale known-remote (e.g. 51 hashes after a server wipe) made
+       chip counts lie and pile-gate wrongly; a full pull rebuilds it
+       from the server, so shared items sync back, local-only don't. */
+    knownRemote.clear(); saveKnown();
+    syncWatermark = "";
+    try {
+      localStorage.removeItem("arkpile_shared_known");
+      localStorage.removeItem("arkpile_upload_queue");
+      localStorage.removeItem("arkpile_sync_watermark");
+      const mpKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("arkpile_mp_")) mpKeys.push(k);
+      }
+      mpKeys.forEach(k => localStorage.removeItem(k));
+    } catch (e) {}
+    clearTask("upload"); clearTask("localonly");
+    localClearing = false;
+    decorateSyncUI();
+    setStatus(me ? me.name + " \u00b7 shared \u2713" : "shared \u2713", false);
+    beacon("clear-local-done", "queued=" + queued + " pending=" + pending +
+      " localOnly=" + ((info && info.localOnly) || 0) +
+      " stranded=" + ((info && info.stranded) || 0), true);
+    /* Resync shared pile (no-op when server is empty). */
+    pull(false).catch(() => {});
+    return { queued, pending };
+  };
 
   /* Incremental SHA-256 (pure JS, chunked): the app hashFile() loads
      the whole file into memory and falls back to "fallback-name-size"
@@ -2462,6 +2554,7 @@
             done++;
             break;
           } catch (e) {
+            if (localClearing) { failed++; failedHashes.push(item.hash); break; }
             if (e && e.paused) continue;       // backgrounded: resume, no toast
             retries++; setPutCap(Math.max(2,putCap-1),"retry backoff");
             if (++attempts >= 6) {

@@ -78,7 +78,8 @@ HEIC enrolment with a dying picker handle, enrolment-picker and
 Tag face-box geometry — rect identical through selection
 animation, enrolment beacons, test activity through ref sync,
 bounded-lane ref upload, immediate enrolment preparing feedback,
-Add waves with 100 dying picker handles)
+Add waves with 100 dying picker handles, clear-this-device at
+0 shared with stranded/stored media)
 plus `scrub_gate.py`, and refuses to deploy on failure.
 `--skip-gate` bypasses in an emergency only.
 Full suite: `node tests/e2e.mjs`.
@@ -97,3 +98,11 @@ wave, with `add-wave wave=i/n … queued= released=` beacons. A
 100-file batch never holds more than one wave of materialized
 bytes, and every wave is persisted before later picker handles
 are touched.
+
+Clear library ("Clear this device") enables on any local data —
+catalog, Sort batch, upload queue/stranded, stored previews/video
+copies — not only promoted rows or the in-memory preview LRU. It
+clears IDB catalog/previews/videos/memories/uploads plus shared-mode
+queue/pending/known-remote state; originals, face enrolments,
+people, sign-in and the server pile are kept (shared items sync
+back, on-phone-only items do not upload).

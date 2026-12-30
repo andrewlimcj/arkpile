@@ -3050,7 +3050,7 @@ html.boxes-hidden .face-box-remove.flip-x.flip-y{transform:translate(-130%,30%) 
           <button class="btn small-btn" id="btn-clear-videos">Clear stored video copies</button></p>
           <p class="small muted" id="video-storage-note" style="margin-top:8px"></p>
           <p style="margin-top:16px"><button class="btn small-btn danger" data-clear-library>Clear library</button></p>
-          <p class="small muted" style="margin-top:8px">Removes all tags, Memories and previews from this device. Originals untouched. You'll confirm first.</p>
+          <p class="small muted" style="margin-top:8px">Removes the catalog, tags, Memories, previews, video copies and queued uploads from this device. Originals and face enrolments kept. You'll confirm first.</p>
           <details style="margin-top:10px"><summary>What's stored on this device</summary><div class="details-body"><p class="small muted">Tags, Memories, previews, video copies and face data — only in this browser, never uploaded. Each device starts fresh. Catalog JSON carries tags and Memories only, no photos or face data. Clearing this site's browser data removes it all.</p></div></details>
         </div>
       </details>
@@ -4684,22 +4684,22 @@ function renderPreviewStatus(current){
   }else el.innerHTML="";
   const note=$("#preview-storage-note");
   if(note){
-    const n=state.storedPreviews.size||state.previews.size;
+    const n=storedPreviewCount();
     note.textContent=n
       ? n+" preview"+(n===1?"":"s")+" stored here · "+fmtSize(previewBytesTotal())
       : "No previews stored yet.";
   }
   const clearBtn=$("#btn-clear-previews");
-  if(clearBtn&&!clearBtn.dataset.armed)clearBtn.disabled=!state.previews.size;
+  if(clearBtn&&!clearBtn.dataset.armed)clearBtn.disabled=!storedPreviewCount();
   const vNote=$("#video-storage-note");
   if(vNote){
-    const vn=state.storedVideos.size||state.videos.size;
+    const vn=storedVideoCount();
     vNote.textContent=vn
       ? vn+" video cop"+(vn===1?"y":"ies")+" stored here · "+fmtSize(videoBytesTotal())
       : "No video copies stored yet (up to "+fmtSize(MAX_STORED_VIDEO_BYTES)+" per clip).";
   }
   const clearVBtn=$("#btn-clear-videos");
-  if(clearVBtn&&!clearVBtn.dataset.armed)clearVBtn.disabled=!state.videos.size;
+  if(clearVBtn&&!clearVBtn.dataset.armed)clearVBtn.disabled=!storedVideoCount();
 }
 /* Near-black frame detection by sampled luminance. Clips that fade in
    from black (or start on a black title frame) used to get a plain black
@@ -4860,6 +4860,33 @@ document.addEventListener("load",e=>{
 },true);
 window.ArkPileVideoPoster={videoPosterBlob,isNearBlackCanvas,canvasLuminanceStats,
   videoPlaceholderHTML,swapVideoPreviewToPlaceholder};
+/* Stored-media counts are the union of the IDB index and the
+   in-memory LRU. Andrew 30 Dec: note said 51 previews / 7 video
+   copies stored, yet every Clear button was greyed out because
+   enablement only looked at the (empty) LRU maps. */
+function storedPreviewCount(){
+  return new Set([...state.storedPreviews,...state.previews.keys()]).size;
+}
+function storedVideoCount(){
+  return new Set([...state.storedVideos,...state.videos.keys()]).size;
+}
+/* Everything a local clear can remove, for enablement + confirm
+   copy. Catalog/batch/queue count even when nothing is promoted
+   or shared yet (0 shared, 49 on this phone must still clear). */
+function localClearCounts(){
+  let shared=null;
+  try{shared=window.__arkpileLocalClearInfo?window.__arkpileLocalClearInfo():null;}catch(e){}
+  return{catalog:state.catalog.size,memories:state.memories.size,
+    previews:storedPreviewCount(),videos:storedVideoCount(),
+    batch:state.items.length,
+    queued:shared?shared.queued||0:0,
+    localOnly:shared?shared.localOnly||0:0,
+    stranded:shared?shared.stranded||0:0,
+    shared:shared?shared.shared||0:0};
+}
+function hasLocalClearData(c){
+  return !!(c&&(c.catalog||c.memories||c.previews||c.videos||c.batch||c.queued));
+}
 async function clearStoredPreviews(){
   state.previewGeneration++;
   state.previews.forEach((url,hash)=>state.previewCancelled.add(hash));
@@ -4867,7 +4894,7 @@ async function clearStoredPreviews(){
   state.previewQueue.length=0;state.previewDone=0;state.previewTotal=0;
   await idbTx("previews","readwrite",tx=>tx.objectStore("previews").clear());
   state.previews.forEach(url=>revokePreviewURL(url));
-  state.previews.clear();state.previewSizes.clear();
+  state.previews.clear();state.previewSizes.clear();state.storedPreviews.clear();
   renderPreviewStatus(null);renderLibrary();
   /* Viewer re-render keeps a playing clip's element in place. */
   if(state.viewerIdx>=0&&!$("#viewer").classList.contains("hidden"))renderViewer();
@@ -5069,7 +5096,7 @@ async function clearStoredVideos(){
   await idbTx("videos","readwrite",tx=>tx.objectStore("videos").clear());
   stopVideosUsing(Array.from(state.videos.values()));
   state.videos.forEach(url=>URL.revokeObjectURL(url));
-  state.videos.clear();state.videoSizes.clear();
+  state.videos.clear();state.videoSizes.clear();state.storedVideos.clear();
   renderPreviewStatus(null);renderLibrary();
   if(state.viewerIdx>=0&&!$("#viewer").classList.contains("hidden"))renderViewer();
 }
@@ -5077,9 +5104,11 @@ async function clearStoredVideos(){
    IndexedDB first (so a failure changes nothing and reload can't resurrect
    them), then in-memory state. Originals are never touched — the sorter
    never had them. Face reference enrolments live separately and are kept.
-   Matching photos in the current Sort batch stay in the batch (their files
-   are only in this tab), but their tags/scores/notes are reset, so nothing
-   silently re-saves a cleared entry; tagging one again re-adds it openly. */
+   Purging named entries keeps matching Sort-batch photos (tags reset).
+   Clearing ALL also drops the batch, upload queue and face queue:
+   file-backed batch items left behind would silently re-upload /
+   re-save the very catalog the user just cleared (Andrew 30 Dec,
+   0 shared, 49 on this phone, ground-zero retest). */
 window.ArkPilePurgeEntries=h=>deleteLibraryEntries(h,false);
 /* Bulk-persist catalog entries merged from the shared pile, chunked
    through the same write queue as every other catalog write. Without
@@ -5099,10 +5128,10 @@ window.ArkPileCatalogPutMany=async entries=>{
 };
 async function deleteLibraryEntries(hashes,all){
   const hashSet=new Set(hashes);
-  const previewHashes=all?Array.from(state.previews.keys())
-    :hashes.filter(h=>state.previews.has(h));
-  const videoHashes=all?Array.from(state.videos.keys())
-    :hashes.filter(h=>state.videos.has(h));
+  const previewHashes=all?Array.from(new Set([...state.storedPreviews,...state.previews.keys()]))
+    :hashes.filter(h=>state.previews.has(h)||state.storedPreviews.has(h));
+  const videoHashes=all?Array.from(new Set([...state.storedVideos,...state.videos.keys()]))
+    :hashes.filter(h=>state.videos.has(h)||state.storedVideos.has(h));
   const queuedHashes=state.previewQueue.map(q=>q.hash);
   hashSet.forEach(h=>state.previewCancelled.add(h));
   if(all)queuedHashes.forEach(h=>state.previewCancelled.add(h));
@@ -5143,21 +5172,37 @@ async function deleteLibraryEntries(hashes,all){
   }
   previewHashes.forEach(h=>{
     if(state.previews.has(h))revokePreviewURL(state.previews.get(h));
-    state.previews.delete(h);state.previewSizes.delete(h);
+    state.previews.delete(h);state.previewSizes.delete(h);state.storedPreviews.delete(h);
   });
-  stopVideosUsing(videoHashes.map(h=>state.videos.get(h)));
+  stopVideosUsing(videoHashes.map(h=>state.videos.get(h)).filter(Boolean));
   videoHashes.forEach(h=>{
     if(state.videos.has(h))URL.revokeObjectURL(state.videos.get(h));
-    state.videos.delete(h);state.videoSizes.delete(h);
+    state.videos.delete(h);state.videoSizes.delete(h);state.storedVideos.delete(h);
   });
+  if(all){
+    state.previews.clear();state.previewSizes.clear();state.storedPreviews.clear();
+    state.videos.clear();state.videoSizes.clear();state.storedVideos.clear();
+  }
   renderPreviewStatus(null);
-  const affected=state.items.filter(it=>hashSet.has(it.hash));
+  const affected=all?state.items.slice():state.items.filter(it=>hashSet.has(it.hash));
+  if(all){
+    /* Ground-zero clear: batch, tag queue, undo, face cache/queue and
+       viewer all go, so nothing local can resurrect the catalog. */
+    state.items=[];state.queueIds=[];state.undoStack=[];
+    state.faceCache.clear();state.selectHashes.clear();
+    state.viewerHashes=[];state.viewerIdx=-1;state.idx=0;
+    try{localStorage.removeItem(FACE_QUEUE_KEY);}catch(e){}
+    if(typeof faceQueueTimer!=="undefined"&&faceQueueTimer){
+      clearTimeout(faceQueueTimer);faceQueueTimer=null;}
+    const undoBtnAll=$("#btn-undo");if(undoBtnAll)undoBtnAll.disabled=true;
+  }else{
   /* resumed placeholders are only the catalog wearing a preview — when
      the catalog entry goes, the placeholder goes too (file-backed batch
      items stay, reset, as before) */
   state.items=state.items.filter(it=>!(it.resumed&&hashSet.has(it.hash)));
   state.queueIds=state.queueIds.filter(id=>state.items.some(it=>it.id===id));
-  affected.filter(it=>it.file).forEach(it=>{
+  }
+  affected.filter(it=>!all&&it.file).forEach(it=>{
     it.people=[];it.legacyFamily=false;it.fav=false;it.del=false;
     it.burstGroup="";it.burstReviewed=null;
     it.keeper=0;it.notes="";it.previewNote="";delete it._selection;
@@ -5168,12 +5213,12 @@ async function deleteLibraryEntries(hashes,all){
     state.faceCache.delete(it.hash);
   });
   const affectedIds=new Set(affected.map(it=>it.id));
-  state.undoStack=state.undoStack.filter(u=>!affectedIds.has(u.id));
+  if(!all)state.undoStack=state.undoStack.filter(u=>!affectedIds.has(u.id));
   const undoBtn=$("#btn-undo");if(undoBtn)undoBtn.disabled=!state.undoStack.length;
   renderLibrary();updateSteps();renderBatchSummary();renderPiles();
   if(state.step==="export")renderExport();
   if(state.step==="tag"&&!$("#view-sort").classList.contains("hidden"))renderTag();
-  return{removed:hashSet.size,previewsRemoved:previewHashes.length,videosRemoved:videoHashes.length,batchReset:affected.length};
+  return{removed:hashSet.size,previewsRemoved:previewHashes.length,videosRemoved:videoHashes.length,batchReset:all?0:affected.length,batchRemoved:all?affected.length:0};
 }
 function sanitizeCatalogEntry(r){
   if(!r||typeof r!=="object"||!r.hash)return null;
@@ -10576,38 +10621,46 @@ function closeClearLibraryConfirm(returnFocus){
 }
 function openClearLibraryConfirm(){
   if(state.libraryBusy)return;
-  const n=state.catalog.size,previews=state.previews.size;
-  if(!n&&!previews){toast("Library is already empty");return;}
-  const batchHashes=new Set(state.items.map(it=>it.hash));
-  const overlap=Array.from(state.catalog.keys()).filter(h=>batchHashes.has(h)).length;
-  const batchNote=state.items.length
-    ?'<li><b>Sort batch stays</b> ('+state.items.length+' photos'+(overlap?', '+overlap+' with tags reset':'')+').</li>'
+  const c=localClearCounts();
+  if(!hasLocalClearData(c)){toast("Nothing stored on this device to clear");return;}
+  const sharedMode=!!window.__arkpileSharedMode;
+  const bits=[];
+  if(c.catalog)bits.push("<b>"+c.catalog+" catalog entr"+(c.catalog===1?"y":"ies")+"</b>");
+  if(c.batch)bits.push("<b>"+c.batch+" Sort batch item"+(c.batch===1?"":"s")+"</b>");
+  if(c.memories)bits.push("<b>"+c.memories+" Memor"+(c.memories===1?"y":"ies")+"</b>");
+  if(c.previews)bits.push("<b>"+c.previews+" stored preview"+(c.previews===1?"":"s")+"</b>");
+  if(c.videos)bits.push("<b>"+c.videos+" video cop"+(c.videos===1?"y":"ies")+"</b>");
+  if(c.queued)bits.push("<b>"+c.queued+" queued upload"+(c.queued===1?"":"s")+"</b>");
+  const phoneNote=(c.localOnly||c.stranded)
+    ?'<li><b>'+c.localOnly+' on this phone only</b>'+(c.stranded?' ('+c.stranded+' stranded)':"")+' will be removed and will not upload.</li>'
+    :"";
+  const sharedNote=sharedMode
+    ?'<li><b>Shared pile on the server is untouched</b> — shared items sync back; on-phone-only items do not.</li>'
     :"";
   const panel=$("#clear-library-panel");
   panel.innerHTML=
-    '<h3 id="clear-library-title">Clear the library on this device?</h3>'+
-    '<p id="clear-library-desc" class="small">This removes <b>'+n+' photo entr'+(n===1?"y":"ies")+'</b>, <b>'+
-      state.memories.size+' Memor'+(state.memories.size===1?"y":"ies")+'</b> and <b>'+
-      previews+' stored preview'+(previews===1?"":"s")+'</b> from this browser on this device.</p>'+
+    '<h3 id="clear-library-title">Clear this device?</h3>'+
+    '<p id="clear-library-desc" class="small">This removes '+bits.join(", ")+' from this browser on this device.</p>'+
     '<ul class="tight small">'+
-      '<li><b>Removed:</b> tags, Memories, marks, captions, previews.</li>'+
-      '<li><b>Kept:</b> originals, face references, birthdates.</li>'+
-      batchNote+
+      '<li><b>Removed:</b> catalog, tags, Memories, captions, previews, video copies, upload queue.</li>'+
+      '<li><b>Kept:</b> originals in your gallery, face enrolments, people and birthdates'+(sharedMode?', sign-in':"")+'.</li>'+
+      phoneNote+sharedNote+
     '</ul>'+
-    '<p class="small muted" id="clear-export-note">Back up tags first?</p>'+
+    '<p class="small muted" id="clear-export-note">'+(c.catalog||c.memories?"Back up tags first?":"")+'</p>'+
     '<div class="row" style="margin-top:12px">'+
-      '<button class="btn small-btn" id="btn-clear-export-first">Export catalog JSON first</button>'+
+      (c.catalog||c.memories?'<button class="btn small-btn" id="btn-clear-export-first">Export catalog JSON first</button>':"")+
       '<span class="grow"></span>'+
       '<button class="cancel-btn" id="btn-clear-cancel">Cancel</button>'+
-      '<button class="btn small-btn danger-solid" id="btn-clear-confirm">Yes, clear '+(n?"all "+n:"previews")+'</button>'+
+      '<button class="btn small-btn danger-solid" id="btn-clear-confirm">Yes, clear this device</button>'+
     '</div>'+
     '<div id="clear-library-status" aria-live="polite" style="margin-top:10px"></div>';
   panel.classList.remove("hidden");
   $("#btn-clear-cancel").addEventListener("click",()=>closeClearLibraryConfirm(true));
-  $("#btn-clear-export-first").addEventListener("click",()=>{
+  const exportBtn=$("#btn-clear-export-first");
+  if(exportBtn)exportBtn.addEventListener("click",()=>{
     if(exportCatalogJSON()){
       const note=$("#clear-export-note");
-      if(note)note.innerHTML='<b>✓ Catalog downloaded.</b> Safe to clear now.';
+      if(note)note.innerHTML='<b>\u2713 Catalog downloaded.</b> Safe to clear now.';
     }
   });
   $("#btn-clear-confirm").addEventListener("click",confirmClearLibrary);
@@ -10619,36 +10672,45 @@ async function confirmClearLibrary(){
   const confirmBtn=$("#btn-clear-confirm"),status=$("#clear-library-status");
   state.libraryBusy=true;
   ["#btn-clear-export-first","#btn-clear-cancel"].forEach(sel=>{const b=$(sel);if(b)b.disabled=true;});
-  setBusy(confirmBtn,true,"Clearing…");
-  if(status)status.innerHTML=statusLine("Clearing the library on this device…",null);
+  setBusy(confirmBtn,true,"Clearing\u2026");
+  if(status)status.innerHTML=statusLine("Clearing this device\u2026",null);
   renderLibrary();
   await nextFrame(); /* let the spinner paint */
+  let sharedClear=null;
   try{
-    const memoriesRemoved=state.memories.size;
+    /* Shared mode first pauses/aborts uploads + pending pushes so
+       nothing re-queues or lands mid-clear; IDB clear is the atomic
+       step; finish drops in-memory queue/stranded/known state. */
+    if(window.__arkpileBeginClearLocal)sharedClear=window.__arkpileBeginClearLocal();
     const result=await deleteLibraryEntries(Array.from(state.catalog.keys()),true);
+    if(window.__arkpileFinishClearLocal)await window.__arkpileFinishClearLocal(sharedClear);
     state.libFilters.clear();state.selectMode=false;state.selectHashes.clear();
     state.ageCovers={};state.ageCoverFocals={};saveAgeCoversPersist();
     state.selectTargetMemoryId="";state.libView={type:"photos"};
     $("#lib-search").value="";$("#lib-month").value="";
-    state.libraryNotice='<p><b>✓ Library cleared — originals untouched.</b></p>';
+    state.libraryNotice='<p><b>\u2713 Cleared on this device \u2014 originals and face enrolments kept.</b></p>';
     closeClearLibraryConfirm(false);
-    toast("Library cleared — originals untouched");
+    toast("Cleared on this device \u2014 originals untouched");
+    if(window.__arkpileBeacon)window.__arkpileBeacon("clear-local-done",
+      "catalog="+result.removed+" previews="+result.previewsRemoved+
+      " videos="+result.videosRemoved+" batch="+result.batchRemoved);
   }catch(e){
-    if(status)status.innerHTML='<p class="small"><b>Couldn\'t clear</b> <span class="muted">— nothing removed. Try again.</span></p>';
+    if(window.__arkpileAbortClearLocal)try{window.__arkpileAbortClearLocal();}catch(e2){}
+    if(status)status.innerHTML='<p class="small"><b>Couldn\'t clear</b> <span class="muted">\u2014 nothing removed. Try again.</span></p>';
     ["#btn-clear-export-first","#btn-clear-cancel"].forEach(sel=>{const b=$(sel);if(b)b.disabled=false;});
     setBusy(confirmBtn,false);
-    toast("Library couldn't be cleared — nothing was removed");
+    toast("Couldn't clear this device \u2014 nothing was removed");
   }finally{
     state.libraryBusy=false;
-    renderLibrary();
-    if(!state.catalog.size&&!state.previews.size){
+    renderLibrary(true);renderPiles();updateSteps();renderBatchSummary();renderPreviewStatus(null);
+    if(!hasLocalClearData(localClearCounts())){
       const addBtn=$("#btn-lib-add");if(addBtn)addBtn.focus();
     }
   }
 }
 let __libSig="";
 function renderLibrary(force){
-  const sig=JSON.stringify(state.libView||{})+"|"+state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
+  const sig=JSON.stringify(state.libView||{})+"|"+state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+state.storedVideos.size+"|"+state.items.length+"|"+localClearCounts().queued+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
   if(!force&&sig===__libSig&&document.querySelector(".lib-grid .tile"))return;
   __libSig=sig;
   const sort=$("#lib-sort")?$("#lib-sort").value:"new";
@@ -10694,10 +10756,14 @@ function renderLibrary(force){
   renderSelectBar();
 
   const filtered=libraryFiltered(rows);
+  const clearCounts=localClearCounts();
   $$("[data-clear-library]").forEach(b=>{
-    b.disabled=state.libraryBusy||(!rows.length&&!state.previews.size&&!state.memories.size);
-    b.textContent=rows.length
-      ?"Clear library · "+rows.length+" photo"+(rows.length===1?"":"s")
+    /* Enable on ANY local data — catalog/batch/queue/stored media —
+       not only promoted Library rows. 0 shared + 49 on this phone
+       (nothing promoted) must still be clearable. */
+    b.disabled=state.libraryBusy||!hasLocalClearData(clearCounts);
+    b.textContent=clearCounts.catalog
+      ?"Clear library \u00b7 "+clearCounts.catalog+" on this device"
       :"Clear library";
   });
   const importBtn=$("#btn-catalog-import");if(importBtn)importBtn.disabled=state.libraryBusy;
@@ -14337,10 +14403,11 @@ function init(){
   let clearPreviewsArmed=false,clearPreviewsTimer=null;
   $("#btn-clear-previews").addEventListener("click",async()=>{
     const btn=$("#btn-clear-previews");
-    if(!state.previews.size)return;
+    const previewN=storedPreviewCount();
+    if(!previewN)return;
     if(!clearPreviewsArmed){
       clearPreviewsArmed=true;btn.dataset.armed="1";
-      btn.textContent="Tap again to clear "+state.previews.size+" previews";
+      btn.textContent="Tap again to clear "+previewN+" previews";
       $("#preview-storage-note").textContent="Tags stay; photos show as placeholders until re-added.";
       clearPreviewsTimer=setTimeout(()=>{clearPreviewsArmed=false;delete btn.dataset.armed;btn.textContent="Clear stored previews";renderPreviewStatus(null);},5000);
       return;
@@ -14361,10 +14428,11 @@ function init(){
   let clearVideosArmed=false,clearVideosTimer=null;
   $("#btn-clear-videos").addEventListener("click",async()=>{
     const btn=$("#btn-clear-videos");
-    if(!state.videos.size)return;
+    const videoN=storedVideoCount();
+    if(!videoN)return;
     if(!clearVideosArmed){
       clearVideosArmed=true;btn.dataset.armed="1";
-      btn.textContent="Tap again to clear "+state.videos.size+" video cop"+(state.videos.size===1?"y":"ies");
+      btn.textContent="Tap again to clear "+videoN+" video cop"+(videoN===1?"y":"ies");
       $("#video-storage-note").textContent="Tags stay; clips need the original re-added to play.";
       clearVideosTimer=setTimeout(()=>{clearVideosArmed=false;delete btn.dataset.armed;btn.textContent="Clear stored video copies";renderPreviewStatus(null);},5000);
       return;

@@ -723,10 +723,12 @@ async function main() {
       /releaseWaveItems\(items\)/, /beacon\("add-wave"/,
       /fetchMp\(await mpUrl\("complete"\)/, /beacon\("mp-stall"/,
       /updateBatchUploadState/, /__arkpileBatchUploadState/,
-      /__arkpilePileGate/])
+      /__arkpilePileGate/, /__arkpileLocalClearInfo/,
+      /__arkpileBeginClearLocal/, /__arkpileFinishClearLocal/])
       assert(m.test(shared), "shared missing " + m);
     for (const m of [/waveOpts/, /__arkpileWaitPreviewsFor/,
-      /uploadQueueGet/, /get:uploadQueueGet/])
+      /uploadQueueGet/, /get:uploadQueueGet/, /localClearCounts/,
+      /hasLocalClearData/, /storedPreviewCount/, /storedVideoCount/])
       assert(m.test(bundle), "bundle missing " + m);
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
     assert(/Stall watchdog/.test(shared), "stall watchdog missing");
