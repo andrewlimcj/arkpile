@@ -48,9 +48,11 @@
 
   const css = document.createElement("style");
   css.textContent = `
-    #shared-bar{min-width:118px;justify-content:center;animation:sharedFade .45s ease both;position:fixed;top:calc(env(safe-area-inset-top,0px) + 76px);right:16px;z-index:9000;cursor:pointer;
-      display:flex;gap:6px;align-items:center;background:var(--surface,#fffdf6);border:1px solid var(--line,#e2d5b8);
-      border-radius:999px;padding:5px 10px 5px 12px;font:600 12px/1.2 inherit;max-width:calc(100vw - 20px);color:#3d3627;
+    /* Floating pill top-right, logo left (Andrew): smaller font so both
+       fit one row; max-width reserves the lockup, status ellipsises. */
+    #shared-bar{min-width:0;justify-content:center;animation:sharedFade .45s ease both;position:fixed;top:calc(env(safe-area-inset-top,0px) + 20px);right:16px;z-index:9000;cursor:pointer;
+      display:flex;gap:5px;align-items:center;background:var(--surface,#fffdf6);border:1px solid var(--line,#e2d5b8);
+      border-radius:999px;padding:5px 9px;font-weight:600;font-size:11px;line-height:1.2;font-family:inherit;max-width:calc(100vw - 238px);color:#3d3627;white-space:nowrap;
       box-shadow:0 4px 18px rgba(61,54,39,.16);backdrop-filter:blur(6px);color:var(--ink,#3d3627)}
     #shared-bar button{border:0;border-radius:999px;background:#3e7c59;color:#fff;font:700 12px inherit;
       padding:6px 10px;cursor:pointer}
@@ -59,7 +61,8 @@
     #shared-bar.open{flex-direction:column;align-items:stretch;border-radius:20px;padding:14px;min-width:220px}
     #shared-bar.open button{display:block;width:100%;padding:12px 14px;font-size:15px;text-align:left}
     #shared-bar.open #sh-refs{background:#3e7c59;color:#fff}
-    #shared-bar .dot{width:8px;height:8px;border-radius:50%;background:#3e7c59;flex:none}
+    #shared-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #shared-bar .dot{width:7px;height:7px;border-radius:50%;background:#3e7c59;flex:none}
     #shared-bar .dot.busy{background:#d99a3d;animation:sharedPulse 1s infinite alternate}
     @keyframes sharedFade{from{opacity:0}to{opacity:1}}
     @keyframes sharedPulse{from{opacity:.4}to{opacity:1}}
@@ -101,6 +104,7 @@
     #viewer-sync-state{font:600 13px inherit;color:#3e7c59;margin-top:2px}
     #viewer-sync-state.local-only{color:#b5452f}
     #lib-sync-count{font:600 13px inherit;color:#6b6250;margin:6px 2px}
+    @media (max-width:380px){#shared-bar{font-size:10.5px;right:12px;max-width:calc(100vw - 212px)}}
     @media (prefers-reduced-motion:reduce){#shared-bar{animation:none}#shared-bar .dot.busy{animation:none}
       #shared-statusbar .fill{transition:none}}`;
   document.head.appendChild(css);
@@ -530,7 +534,7 @@
     const bar = document.createElement("div");
     bar.id = "shared-bar";
     bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${syncCountLabel()}</span>
-      <span id="sh-version" style="opacity:.65;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
+      <span id="sh-version" style="opacity:.65;font-size:10px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
       <button id="sh-activity" class="ghost">Activity</button><button id="sh-refs" title="Sync face reference photos">Faces — enrol &amp; sync</button>
       ${me.is_admin ? '<button id="sh-invite-btn" class="ghost">Invite</button>' : ""}
       <button id="sh-out" class="ghost">Sign out</button>`;

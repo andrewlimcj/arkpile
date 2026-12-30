@@ -2868,10 +2868,15 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 @keyframes arkSettlesArk{0%,30%{transform:translateX(-8px)}78%,100%{transform:translateX(0)}}
 @keyframes arkSettlesPile{0%,30%{transform:translateX(9px)}78%,100%{transform:translateX(0)}}
 @keyframes arkSettlesTag{0%,62%{opacity:0;transform:translateY(4px)}88%,100%{opacity:1;transform:translateY(0)}}
-/* v1.43.1 header fix: safe-area top, chip row reserved below lockup */
+/* v1.43.1 header fix: safe-area top. v1.43.2: shared pill floats
+   top-right beside the lockup (smaller font), so no reserved row. */
 .topbar{padding-top:calc(16px + env(safe-area-inset-top,0px))}
 .brand.ark-settles{cursor:pointer}
-html.arkpile-shared-mode .mock-strip{margin-bottom:38px}
+@media (max-width:380px){
+  .brand.ark-settles .ark-mark,#view-library .brand.ark-settles .ark-mark,#view-memories .brand.ark-settles .ark-mark,#view-search .brand.ark-settles .ark-mark{width:40px;height:40px}
+  .brand.ark-settles .brand-name{font-size:24px}
+  .brand.ark-settles .brand-tag{font-size:11px}
+}
 @media (prefers-reduced-motion:reduce){.brand.ark-settles.playing .ark-mark,.brand.ark-settles.playing .ark-wave,.brand.ark-settles.playing .ark-bar1,.brand.ark-settles.playing .ark-bar2,.brand.ark-settles.playing .brand-ark,.brand.ark-settles.playing .brand-pile,.brand.ark-settles.playing .brand-tag{animation:none!important}}
 </style>
 

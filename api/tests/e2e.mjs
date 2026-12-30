@@ -931,13 +931,18 @@ async function main() {
       const gone = await chrome.waitFor("!document.getElementById('arkpile-boot-watchdog')", 6000);
       const elapsed = Date.now() - t0;
       assert(gone && elapsed >= 2550, "dismissed at " + elapsed + "ms");
-      /* Repeat boot within 60s: overlay suppressed, no reload-loop feel. */
+      /* Repeat boot immediately: splash shows again every cold load
+         (Andrew 30 Dec: splash only, always see it — no suppression). */
       await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test?repeat=1" });
       await new Promise(r => setTimeout(r, 400));
-      assert(!(await chrome.evaluate("!!document.getElementById('arkpile-boot-watchdog')")),
-        "boot overlay repeated within 60s");
-      /* Stall path: clear repeat guard, reload, reset appears after 4s. */
-      await chrome.evaluate("sessionStorage.removeItem('arkpile_boot_shown')");
+      const repeatUi = await chrome.evaluate(`(() => { const d=document.getElementById('arkpile-boot-watchdog');
+        return d ? {opacity:getComputedStyle(d).opacity, anim:getComputedStyle(d.querySelector('svg.mark')).animationName} : null; })()`);
+      assert(repeatUi && repeatUi.opacity === "1" && /arkSettlesMark/.test(repeatUi.anim),
+        "splash not visible/animating on immediate repeat boot: " + JSON.stringify(repeatUi));
+      await chrome.evaluate("window.__arkpileUiReady = true");
+      assert(await chrome.waitFor("!document.getElementById('arkpile-boot-watchdog')", 6000),
+        "repeat splash never dismissed");
+      /* Stall path: reload, reset appears after 4s. */
       const t1 = Date.now();
       await chrome.page("Page.navigate", { url: LOCAL + "/watchdog-test?stall=1" });
       const stalled = await chrome.waitFor(
@@ -2629,8 +2634,9 @@ async function main() {
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
     for (const m of [/syncSettled/, /knownReady/, /arkpile-shared/, /isTestName/, /Syncing/, /Retry these/, /Paused/, /arkpile:enrolled/, /arkpile_faces_synced_at/])
       assert(m.test(shared), "boot-stable marker missing " + m);
-    assert(/watchdog-suppressed-repeat/.test(worker) && /__arkpileSyncSettled/.test(worker),
-      "overlay once-per-boot / sync-settled gate missing");
+    assert(!/watchdog-suppressed-repeat/.test(worker) && /pageshow/.test(worker) &&
+      /shownAt/.test(worker) && /__arkpileSyncSettled/.test(worker),
+      "splash-always / BFCache / shownAt / sync-settled gate missing");
     return "5x bootstrap+page ok, totals exclude e2e, chip gated on syncSettled";
   });
 

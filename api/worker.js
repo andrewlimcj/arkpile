@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.43.1";
+const APP_VERSION = "1.43.2";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261230.header-fix";
+const APP_BUILD = "20261230.splash-always";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -730,7 +730,7 @@ async function serveApp(req, env, ctx) {
     "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self' data:",
   ].join("; ");
   /* Branded boot loading screen, cold boot only: shown from first
-     paint with a minimum ~900ms display + fade-out, so boot feels
+     paint with a minimum 2600ms visible display (900ms reduced-motion), every cold load + BFCache restore, no repeat suppression (Andrew 30 Dec: splash only, always see it) + fade-out, so boot feels
      calm instead of flickery (Andrew). Reset/hint appear only after
      a 4s stall. Reduced-motion gets a static version. */
   const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';"
@@ -742,16 +742,28 @@ async function serveApp(req, env, ctx) {
     + "window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;errBeacon('rejection',(r&&r.message)||r,r&&r.stack)});"
     + "function uiReady(){if(!window.__arkpileUiReady||!window.__arkpilePainted)return false;var sk=false;try{sk=!!localStorage.getItem('arkpile_session_known')}catch(e){}if(sk&&!window.__arkpileSyncSettled&&Date.now()-window.__arkpileBootAt<6000)return false;return true;}"
     + "var STAGES={shell:'Opening your pile\\u2026',shared:'Opening your pile\\u2026',sync:'Loading shared pile\\u2026','merge-done':'Almost there\\u2026',render:'Almost there\\u2026','render-done':'Almost there\\u2026','post-sync':'Almost there\\u2026'};"
-    + "var shown=false,MIN_MS=(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)?900:2600;"
+    + "var shown=false,shownAt=0,MIN_MS=(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)?900:2600;"
     + "try{if(localStorage.getItem('arkpile_session_known'))document.documentElement.classList.add('arkpile-shared-known')}catch(e){}"
-    + "function showLoading(){if(shown)return;shown=true;"
+    + "function showLoading(){if(shown)return;shown=true;shownAt=Date.now();var old=document.getElementById('arkpile-boot-watchdog');if(old)old.remove();var os=document.getElementById('arkpile-boot-style');if(os)os.remove();"
     + "window.__arkpileBeacon('watchdog-shown','stage='+(window.__arkpileBootStage||'?')+' after='+Math.round(Date.now()-window.__arkpileBootAt));"
     + "var st=document.createElement('style');st.id='arkpile-boot-style';st.textContent="
-    + "'#arkpile-boot-watchdog{position:fixed;inset:0;z-index:2147483647;background:#f7f2e7;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;font-family:\"Public Sans\",system-ui,sans-serif;color:#3d3627;opacity:0;transition:opacity .45s ease}'"
+    + "'#arkpile-boot-watchdog{position:fixed;inset:0;z-index:2147483647;background:#f7f2e7;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;font-family:\"Public Sans\",system-ui,sans-serif;color:#3d3627;opacity:1;transition:opacity .45s ease}'"
     + "+'#arkpile-boot-watchdog.on{opacity:1}'"
     + "+'#arkpile-boot-watchdog .mark{animation:arkSettlesMark 2.4s cubic-bezier(.34,1.2,.4,1) both;transform-origin:50% 70%}'"
     + "+'@keyframes arkBob{0%,100%{transform:translateY(0) rotate(-.6deg)}50%{transform:translateY(-5px) rotate(.6deg)}}'"
     + "+'#arkpile-boot-watchdog .waves{animation:arkSettlesWave 2.4s ease-in-out both;transform-box:fill-box;transform-origin:center}'"
+    + "+'@keyframes arkSettlesMark{0%,18%{transform:translateY(-3px) rotate(-4deg)}38%{transform:translateY(1px) rotate(2.6deg)}58%{transform:translateY(-1px) rotate(-1.2deg)}78%{transform:translateY(0) rotate(.4deg)}100%{transform:translateY(0) rotate(0)}}'"
+    + "+'@keyframes arkSettlesWave{0%,20%{transform:translateY(-9px) scaleX(.85);opacity:.95}55%{transform:translateY(-4px) scaleX(.95)}82%,100%{transform:translateY(0) scaleX(1)}}'"
+    + "+'#arkpile-boot-watchdog .bar1{animation:arkSettlesBar1 2.4s cubic-bezier(.34,1.3,.4,1) both;transform-box:fill-box;transform-origin:center}'"
+    + "+'@keyframes arkSettlesBar1{0%,22%{transform:translate(-5px,-3px) rotate(-10deg)}62%{transform:translate(1px,1px) rotate(2deg)}100%{transform:translate(0,0) rotate(0)}}'"
+    + "+'#arkpile-boot-watchdog .bar2{animation:arkSettlesBar2 2.4s cubic-bezier(.34,1.3,.4,1) both;transform-box:fill-box;transform-origin:center}'"
+    + "+'@keyframes arkSettlesBar2{0%,22%{transform:translate(6px,3px) rotate(9deg)}62%{transform:translate(-1px,-1px) rotate(-2deg)}100%{transform:translate(0,0) rotate(0)}}'"
+    + "+'#arkpile-boot-watchdog .w-ark{display:inline-block;animation:arkSettlesArk 2.4s cubic-bezier(.3,1.1,.4,1) both}'"
+    + "+'@keyframes arkSettlesArk{0%,30%{transform:translateX(-8px)}78%,100%{transform:translateX(0)}}'"
+    + "+'#arkpile-boot-watchdog .word em{display:inline-block;animation:arkSettlesPile 2.4s cubic-bezier(.3,1.1,.4,1) both}'"
+    + "+'@keyframes arkSettlesPile{0%,30%{transform:translateX(9px)}78%,100%{transform:translateX(0)}}'"
+    + "+'#arkpile-boot-watchdog .tag{animation:arkSettlesTag 2.4s ease both}'"
+    + "+'@keyframes arkSettlesTag{0%,62%{opacity:0;transform:translateY(4px)}88%,100%{opacity:1;transform:translateY(0)}}'"
     + "+'@keyframes arkWave{from{transform:translateX(-3px)}to{transform:translateX(3px)}}'"
     + "+'#arkpile-boot-watchdog .word{font-family:Newsreader,Georgia,serif;font-size:34px;font-weight:600;letter-spacing:.2px;line-height:1}'"
     + "+'#arkpile-boot-watchdog .word em{font-style:normal;color:#c96f4a}'"
@@ -783,16 +795,17 @@ async function serveApp(req, env, ctx) {
     + "+'<div class=\"hint\">Taking a while \\u2014 your photos are safe.</div>'"
     + "+'<button id=\"arkpile-boot-reset\">Reset app cache &amp; reload</button>';"
     + "(document.body||document.documentElement).appendChild(d);"
-    + "requestAnimationFrame(function(){requestAnimationFrame(function(){d.classList.add('on')})});"
+    + "d.classList.add('on');"
     + "document.getElementById('arkpile-boot-reset').onclick=function(){var done=function(){location.replace('/?r='+Date.now())};var jobs=[];try{if(window.caches)jobs.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k)}))}))}catch(e){}try{if(navigator.serviceWorker)jobs.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))}))}catch(e){}Promise.all(jobs).then(done,done);setTimeout(done,3000);};}"
-    + "var repeat=false;try{var last=+sessionStorage.getItem('arkpile_boot_shown')||0;repeat=Date.now()-last<60000;sessionStorage.setItem('arkpile_boot_shown',String(Date.now()));}catch(e){}if(repeat){window.__arkpileBeacon('watchdog-suppressed-repeat','');}else showLoading();"
-    + "var iv=setInterval(function(){"
-    + "if(uiReady()&&Date.now()-window.__arkpileBootAt>=MIN_MS){clearInterval(iv);var o=document.getElementById('arkpile-boot-watchdog');"
+    + "showLoading();"
+    + "window.addEventListener('pageshow',function(e){if(e.persisted){shown=false;window.__arkpileBootAt=Date.now();window.__arkpileBeacon('watchdog-bfcache-restore','');showLoading();startIv();}});"
+    + "var iv=null;function startIv(){if(iv)return;iv=setInterval(function(){"
+    + "if(uiReady()&&Date.now()-shownAt>=MIN_MS){clearInterval(iv);iv=null;window.__arkpileBeacon('watchdog-hidden','shownMs='+(Date.now()-shownAt));var o=document.getElementById('arkpile-boot-watchdog');"
     + "if(o){o.classList.remove('on');setTimeout(function(){o.remove();var st=document.getElementById('arkpile-boot-style');if(st)st.remove();},480);}return;}"
     + "var el=document.getElementById('arkpile-boot-stage');"
     + "if(el){var t=STAGES[window.__arkpileBootStage]||'Opening your pile\\u2026';if(el.textContent!==t)el.textContent=t;}"
     + "if(Date.now()-window.__arkpileBootAt>=4000){var o2=document.getElementById('arkpile-boot-watchdog');if(o2&&!o2.classList.contains('stalled')){o2.classList.add('stalled');window.__arkpileBeacon('watchdog-stalled','stage='+(window.__arkpileBootStage||'?'));}}"
-    + "},250);})();</" + "script>";
+    + "},250);}startIv();})();</" + "script>";
   html = html
     .replace(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/,
       `<meta http-equiv="Content-Security-Policy" content="${csp}">`)
