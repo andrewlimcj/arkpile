@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.14";
+const APP_VERSION = "1.46.15";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261230.restore-guard";
+const APP_BUILD = "20261230.face-auto-enable";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -1355,13 +1355,20 @@ export default {
         });
       }
       if (path === "/api/previews/urls" && req.method === "POST") {
+        /* Chunked at 50 hashes: a 500-hash IN (...) exceeded D1
+           bound-parameter limits and this endpoint 500ed. */
         const hashes = [...new Set((body.hashes || []).filter(h => /^[a-f0-9]{64}$/.test(h)))].slice(0, 500);
         const urls = {}; const missing = [];
         if (hashes.length) {
-          const ph = hashes.map(() => "?").join(",");
-          const rows = await env.DB.prepare(
-            "SELECT hash, preview_key FROM items WHERE hash IN (" + ph + ")").bind(...hashes).all();
-          const byHash = new Map((rows.results || []).map(r => [r.hash, r.preview_key]));
+          const allRows = [];
+          for (let i = 0; i < hashes.length; i += 50) {
+            const chunk = hashes.slice(i, i + 50);
+            const ph = chunk.map(() => "?").join(",");
+            const rows = await env.DB.prepare(
+              "SELECT hash, preview_key FROM items WHERE hash IN (" + ph + ")").bind(...chunk).all();
+            allRows.push(...(rows.results || []));
+          }
+          const byHash = new Map(allRows.map(r => [r.hash, r.preview_key]));
           await Promise.all(hashes.map(async h => {
             const k = byHash.get(h);
             if (k) urls[h] = await presign(env, "GET", k, 3600);

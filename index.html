@@ -7776,6 +7776,67 @@ async function shrinkRefThumbsAndSave(){
 function enrolledPeople(){const r=loadRefs();return PEOPLE.filter(person=>r[person].length>0);}
 function missingPeople(){const r=loadRefs();return PEOPLE.filter(person=>!r[person].length);}
 function refsReady(){return enrolledPeople().length>0;} /* suggestions work for whoever is enrolled */
+/* __arkpileFaceAutoEnableStart */
+/* Face-enabled after wipe: fps_face_enabled is localStorage, so a
+   site-data wipe / clear-this-device erased it while enrolment
+   reference crops sync back from the shared pile — face checking
+   stayed silently OFF with 94 refs ready and Preparing never
+   drained. Unset flag + enrolment present = auto-enable.
+   Explicit "0" (user tapped Turn off) is respected forever. */
+window.__arkpileFaceAutoEnableDecision=function(o){
+  o=o||{};
+  if(o.faceEnabled)return "already-on";
+  if(o.stored==="0")return "explicit-off";
+  if(!o.refsReady)return "no-refs";
+  return "auto-enable";
+};
+window.__arkpileFaceBlockedReason=function(o){
+  o=o||{};
+  if(o.uploading)return "uploading";
+  if(o.enrolBusy)return "enrol-busy";
+  if(o.faceBusy)return "face-busy";
+  if(!o.refsReady)return "no-refs";
+  if(!o.faceEnabled)return o.stored==="0"?"explicit-off":"face-off";
+  if(!o.due)return "none-due";
+  return "";
+};
+window.__arkpilePreparingExplain=function(preparing,reason){
+  const n=preparing+" item"+(preparing===1?"":"s")+" preparing — ";
+  if(reason==="no-refs")return n+"enrol faces in Faces to auto-tag; piles fill in once each item is shared and face-checked.";
+  if(reason==="explicit-off"||reason==="face-off")return n+"face checking is off, so piles can't fill yet. Turn it on in Faces (enrolment is ready).";
+  if(reason==="uploading")return n+"uploading first; face checking starts when the upload finishes.";
+  if(reason==="enrol-busy")return n+"finishing enrolment, then checking faces.";
+  if(reason==="face-busy")return n+"checking faces on this device now.";
+  if(reason==="none-due")return n+"shared items are face-checked or waiting in backoff; piles fill in as checks settle.";
+  return n+"piles fill in as each is shared and face-checked. Face checking auto-enables from enrolment.";
+};
+/* __arkpileFaceAutoEnableEnd */
+let faceAutoEnabledReason="";
+function ensureFaceEnabledAuto(reason){
+  let stored=null;try{stored=localStorage.getItem("fps_face_enabled");}catch(e){}
+  const decision=window.__arkpileFaceAutoEnableDecision(
+    {stored:stored,refsReady:refsReady(),faceEnabled:state.faceEnabled});
+  if(decision!=="auto-enable")return decision;
+  state.faceEnabled=true;faceAutoEnabledReason=reason||"auto";
+  try{localStorage.setItem("fps_face_enabled","1");}catch(e){}
+  const refs=loadRefs();
+  const total=PEOPLE.reduce((a,person)=>a+(refs[person]||[]).length,0);
+  if(window.__arkpileBeacon)window.__arkpileBeacon("face-auto-enabled",
+    "reason="+(reason||"auto")+" refs="+total+
+    " people="+enrolledPeople().join(","));
+  try{renderFaceSetup();}catch(e){}
+  return decision;
+}
+window.__arkpileEnsureFaceEnabledAuto=ensureFaceEnabledAuto;
+let lastFaceBlockedSig="";
+function beaconFaceBlocked(reason,extra){
+  if(!reason)return;
+  const sig=reason+"|"+(extra||"");
+  if(sig===lastFaceBlockedSig)return; /* no poll noise */
+  lastFaceBlockedSig=sig;
+  if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-blocked",
+    "reason="+reason+(extra?" "+extra:""));
+}
 function descriptorRefs(){const r=loadRefs();const out={};PEOPLE.forEach(person=>out[person]=r[person].map(x=>x.d));return out;}
 const prevRefCounts={};PEOPLE.forEach(person=>prevRefCounts[person]=-1);
 function refStatusEl(person){
@@ -10037,13 +10098,24 @@ async function analyseBatch(manual,opts){
   if(state.step==="tag")renderTag();
 }
 function maybeAutoAnalyseFaces(opts){
-  if(window.__arkpileUploading)return; /* resumes on upload-done */
+  ensureFaceEnabledAuto((opts&&opts.reason)||"auto-analyse");
   const prep=prepareFaceQueue();
-  if(!state.faceEnabled||!refsReady()||state.faceBusy||state.enrolBusy)return;
-  const added=prep.added;
   const counts=faceQueueCounts(pileCounts().unchecked);
+  let stored=null;try{stored=localStorage.getItem("fps_face_enabled");}catch(e){}
+  const blocked=window.__arkpileFaceBlockedReason({
+    uploading:!!window.__arkpileUploading,enrolBusy:state.enrolBusy,
+    faceBusy:state.faceBusy,refsReady:refsReady(),
+    faceEnabled:state.faceEnabled,stored:stored,due:counts.due});
+  if(blocked){
+    beaconFaceBlocked(blocked,"due="+counts.due+" queued="+counts.queued+
+      " unchecked="+pileCounts().unchecked.length+
+      " trigger="+((opts&&opts.reason)||"auto"));
+    if(blocked!=="none-due")return;
+    scheduleFaceQueueTimer();return;
+  }
+  lastFaceBlockedSig="";
+  const added=prep.added;
   scheduleFaceQueueTimer();
-  if(!counts.due)return;
   /* Silent resume: no toast; beacon + face-setup status only. */
   if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-resume",
     "due="+counts.due+" queued="+counts.queued+" added="+added+
@@ -14264,6 +14336,7 @@ function init(){
   /* face setup */
   try{
     state.faceEnabled=localStorage.getItem("fps_face_enabled")==="1";
+    ensureFaceEnabledAuto("boot");
     state.autoTag=localStorage.getItem("fps_auto_tag")!=="0"; /* default ON */
     state.showBoxes=localStorage.getItem("fps_show_boxes")!=="0";
     syncShowBoxesUI();
@@ -15276,9 +15349,16 @@ function afterPiles(){
           :'<h2>All clear ✓</h2>';
     }
     if(heroState==="preparing"){
+      ensureFaceEnabledAuto("hero-preparing");
+      let stored=null;try{stored=localStorage.getItem("fps_face_enabled");}catch(e){}
+      const reason=window.__arkpileFaceBlockedReason({
+        uploading:!!window.__arkpileUploading,enrolBusy:state.enrolBusy,
+        faceBusy:state.faceBusy,refsReady:refsReady(),
+        faceEnabled:state.faceEnabled,stored:stored,
+        due:faceQueueCounts(c.unchecked||[]).due});
       const sub=hero.querySelector("#hero-preparing-sub");
-      if(sub)setText(sub,plural(c.preparing,"item")+
-        " preparing — piles fill in as each is shared and face-checked.");
+      if(sub)setText(sub,window.__arkpilePreparingExplain(c.preparing,reason));
+      if(reason)beaconFaceBlocked(reason,"preparing="+c.preparing+" trigger=hero");
     }
     if(heroState==="checks"){
       const heroBtn=hero.querySelector("#hero-next");

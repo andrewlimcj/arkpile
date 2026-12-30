@@ -114,3 +114,8 @@ Restore guard (v1.46.14): upload-queue restore defers while an Add
 batch is processing (pendingAdd temps are Add's, not restore's) and
 single-flights overlapping triggers. items/check is chunked at 50
 hashes client- and server-side; upload jobs dedupe by hash.
+
+Face auto-enable (v1.46.15): unset fps_face_enabled (site-data wipe)
++ enrolment refs present auto-enables face checking (explicit off
+respected), beacon face-auto-enabled / face-queue-blocked reason=,
+Preparing hero explains the block. previews/urls chunked at 50.

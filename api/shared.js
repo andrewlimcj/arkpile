@@ -1626,9 +1626,14 @@
     if (!want.length) { previewUrlsAt = Date.now();
       if (first) beacon("tag-preview", "resolved=0 missing=0 catalog=" + state.catalog.size, true); return; }
     let resolved = 0, missing = 0;
-    for (let i = 0; i < want.length; i += 500) {
+    /* Chunk at 50: one 500-hash IN (...) exceeded D1 bound-parameter
+       limits and previews/urls 500ed for the whole catalog. */
+    const previewChunks = window.__arkpileChunkHashes(want, 50);
+    if (previewChunks.length > 1) beacon("preview-urls-chunks",
+      "chunks=" + previewChunks.length + " hashes=" + want.length, true);
+    for (const chunk of previewChunks) {
       const out = await api("/api/previews/urls", { method: "POST",
-        body: JSON.stringify({ hashes: want.slice(i, i + 500) }) });
+        body: JSON.stringify({ hashes: chunk }) });
       for (const [h, url] of Object.entries(out.urls || {})) {
         window.__arkpileSharedPreviews.set(h, url); resolved++;
         if (window.__arkpileSetPreviewURL) window.__arkpileSetPreviewURL(h, url);
@@ -3256,6 +3261,8 @@
         .map(([p, n]) => n + " of " + p + "'s couldn't sync (no crop on this device — re-enrol to share)")
         .join("; ");
       try { localStorage.setItem("arkpile_faces_synced_at", new Date().toISOString()); } catch (e) {}
+      if (window.__arkpileEnsureFaceEnabledAuto)
+        window.__arkpileEnsureFaceEnabledAuto("ref-sync");
       beacon("face-refs-done", "up=" + uploaded + " learned=" + downloaded +
         " failed=" + failed + " lanes=" + uploadLanes + " upMs=" + uploadMs +
         (testAid ? " test=1" : ""), true, aid);
@@ -3263,6 +3270,8 @@
         (repaired ? ", " + repaired + " repaired" : "") +
         (failed ? ", " + failed + " failed" : "") +
         (skipNote ? ". " + skipNote : "") + (skipNote ? "" : " ✓"), skipNote ? 9000 : 5000);
+      if (typeof maybeAutoAnalyseFaces === "function")
+        maybeAutoAnalyseFaces({ reason: "ref-sync" });
     } catch (e) {
       beacon("face-refs-fail", friendly(e), true, aid);
       setStatus("Face sync failed", false);

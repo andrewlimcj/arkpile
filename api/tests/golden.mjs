@@ -56,6 +56,10 @@
       orphan temp matching deterministic by entry index, count
       invariant selected=persisted+refused+cancelled and
       shared+queued+stranded=unique+refused.
+   G18 Face auto-enable after wipe + preview-url chunking:
+      unset fps_face_enabled + enrolment refs auto-enables (explicit
+      off respected), blocked reason beaconed, hero explains,
+      previews/urls chunked at 50 (500-hash IN 500ed).
    G17 Restore guard + chunked check + deduped jobs (upload5):
       restore deferred during Add (pendingAdd temps untouched),
       items/check chunked at 50 hashes, one upload job per hash.
@@ -1221,6 +1225,53 @@ await test("G17 Restore guard during Add, chunked check, deduped upload jobs", a
   assert(out.deduped === 100 && out.preferSize === 2,
     "deduped=" + out.deduped + " preferSize=" + out.preferSize);
   return "restore defer-add, chunks 50/50/9, jobs 109->100";
+});
+
+
+await test("G18 Face auto-enable after wipe, blocked beacon, hero explain, preview chunks", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/__arkpileEnsureFaceEnabledAuto\("ref-sync"\)/,
+      /preview-urls-chunks/, /__arkpileChunkHashes\(want, 50\)/])
+    assert(m.test(shared), "shared face/preview path missing: " + m);
+  assert((worker.match(/i \+= 50/g) || []).length >= 2,
+    "worker items/check + previews/urls must both chunk D1 at 50");
+  for (const m of [/face-auto-enabled/, /face-queue-blocked/,
+      /__arkpilePreparingExplain\(c\.preparing,reason\)/,
+      /ensureFaceEnabledAuto\("boot"\)/])
+    assert(m.test(index), "index face auto-enable path missing: " + m);
+  const block = index.match(
+    /\/\* __arkpileFaceAutoEnableStart \*\/([\s\S]*?)\/\* __arkpileFaceAutoEnableEnd \*\//)[1];
+  const out = await evaluate(`(() => {
+    ${block}
+    return {
+      decisions: [
+        window.__arkpileFaceAutoEnableDecision({stored:null,refsReady:true,faceEnabled:false}),
+        window.__arkpileFaceAutoEnableDecision({stored:"0",refsReady:true,faceEnabled:false}),
+        window.__arkpileFaceAutoEnableDecision({stored:null,refsReady:false,faceEnabled:false}),
+        window.__arkpileFaceAutoEnableDecision({stored:"1",refsReady:true,faceEnabled:true})],
+      blocked: [
+        window.__arkpileFaceBlockedReason({uploading:true,refsReady:true,faceEnabled:true,due:5}),
+        window.__arkpileFaceBlockedReason({refsReady:false,faceEnabled:false,due:5}),
+        window.__arkpileFaceBlockedReason({refsReady:true,faceEnabled:false,stored:"0",due:5}),
+        window.__arkpileFaceBlockedReason({refsReady:true,faceEnabled:true,due:0}),
+        window.__arkpileFaceBlockedReason({refsReady:true,faceEnabled:true,due:3})],
+      heroOff: window.__arkpilePreparingExplain(100,"explicit-off"),
+      heroNoRefs: window.__arkpilePreparingExplain(100,"no-refs"),
+      heroAuto: window.__arkpilePreparingExplain(100,"")};
+  })()`);
+  assert(JSON.stringify(out.decisions) === JSON.stringify(
+    ["auto-enable","explicit-off","no-refs","already-on"]),
+    "decisions " + JSON.stringify(out.decisions));
+  assert(JSON.stringify(out.blocked) === JSON.stringify(
+    ["uploading","no-refs","explicit-off","none-due",""]),
+    "blocked " + JSON.stringify(out.blocked));
+  assert(/face checking is off/.test(out.heroOff) &&
+    /enrol faces/.test(out.heroNoRefs) &&
+    /auto-enables from enrolment/.test(out.heroAuto),
+    "hero explain " + JSON.stringify(out));
+  return "wipe+refs auto-enable, explicit-off respected, hero explains";
 });
 
 const failed = results.filter(r => !r.ok);
