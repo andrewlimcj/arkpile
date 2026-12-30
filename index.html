@@ -1303,6 +1303,61 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .prep-meta{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted);font-weight:600}
 .sort-hero .prep-meta{color:rgba(255,255,255,.92)}
 .prep-stages{margin-top:12px;text-align:left}
+/* One progress surface (upload UX mock): head/guidance/stages/footer.
+   Replaces hero + Preparing card + toast + floating pill. */
+.batch-surface{background:#fffdf8;border:1px solid #e4d7bf;border-radius:26px;overflow:hidden;box-shadow:0 8px 22px rgba(84,58,18,.10);text-align:left}
+#add-processing .batch-surface,#add-done .batch-surface{margin:14px 16px 0}
+.sort-hero:has(.batch-surface){background:none;padding:0;box-shadow:none}
+.bs-head{padding:22px 22px 20px;color:#fff8ec;text-align:center;background:linear-gradient(160deg,#b57e24,#96620f)}
+.batch-surface.phase-paused .bs-head{background:linear-gradient(160deg,#8a7a63,#6f6049)}
+.batch-surface.phase-complete .bs-head{background:linear-gradient(160deg,#2c7a55,#1c5c3e)}
+.batch-surface.phase-stranded .bs-head{background:linear-gradient(160deg,#a34a28,#7e3519)}
+.bs-icon{width:56px;height:56px;margin:0 auto;border-radius:50%;background:rgba(255,248,236,.18);display:grid;place-items:center;font-size:27px;font-weight:800}
+.bs-head h2{font-family:var(--serif);font-weight:600;font-size:29px;line-height:1.12;margin:10px 0 8px;color:#fff8ec}
+.bs-sentence{margin:0;font-size:14.5px;line-height:1.5;color:rgba(255,248,236,.93)}
+.bs-main{margin-top:16px;text-align:left}
+.bs-main-track{height:9px;border-radius:99px;background:rgba(255,248,236,.28);overflow:hidden}
+.bs-main-track i{display:block;height:100%;background:#fff3da;border-radius:99px;transition:width .5s ease}
+.bs-main-caption{display:flex;justify-content:space-between;gap:10px;margin-top:7px;font-size:12.5px;font-weight:700}
+.bs-heartbeat{margin-top:12px;font-size:12.5px;font-weight:600;color:rgba(255,248,236,.9);display:flex;justify-content:center;align-items:center;gap:7px}
+.bs-pulse{width:8px;height:8px;border-radius:50%;background:#bfe6c9;flex:none;animation:bsPulse 1.6s ease-in-out infinite}
+@keyframes bsPulse{0%,100%{transform:scale(.75);opacity:.55}50%{transform:scale(1.15);opacity:1}}
+.bs-guidance{display:flex;gap:10px;padding:14px 18px;background:#f6eeda;border-bottom:1px solid #e4d7bf;font-size:13.5px;line-height:1.45;color:var(--ink)}
+.bs-guidance .bs-gicon{font-size:19px;color:#8f5c12;margin-top:1px;flex:none}
+.bs-guidance b{display:block}
+.bs-guidance span{color:var(--muted)}
+.bs-stages{list-style:none;margin:0;padding:8px 18px 4px}
+.bs-stages li{display:grid;grid-template-columns:34px 1fr;gap:12px;padding:13px 0;border-bottom:1px solid #f0e6d2;align-items:start}
+.bs-stages li:last-child{border-bottom:0}
+.bs-stages li.pending{opacity:.55}
+.bs-stage-icon{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:800;background:#efe3cb;color:var(--muted)}
+.bs-stages li.done .bs-stage-icon{background:#e2efe0;color:#1f6b4a}
+.bs-stages li.active .bs-stage-icon{background:#f6e3c8;color:#8f5c12}
+.bs-stages li.paused .bs-stage-icon{background:#ece2d2;color:#6f6049}
+.bs-stage-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.bs-stage-name{font-size:14.5px;font-weight:700;color:var(--ink)}
+.bs-stage-count{font-size:13px;font-weight:700;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.bs-stages li.done .bs-stage-count{color:#1f6b4a}
+.bs-stage-bar{height:6px;border-radius:99px;background:#eee2ca;margin-top:8px;overflow:hidden}
+.bs-stage-bar i{display:block;height:100%;border-radius:99px;background:#b5502a;transition:width .5s ease}
+.bs-stages li.active .bs-stage-bar i{background:#a96f1d}
+.bs-stages li.done .bs-stage-bar i{background:#1f6b4a}
+.bs-stages li.paused .bs-stage-bar i,.bs-stages li.pending .bs-stage-bar i{background:#b8a888}
+.bs-footer{padding:14px 18px 18px;border-top:1px solid #e4d7bf;background:#fffaf0}
+.bs-waiting{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.bs-waiting b{font-size:15px;color:var(--ink)}
+.bs-waiting small{display:block;color:var(--muted);font-size:12.5px;line-height:1.45;margin-top:2px}
+.bs-start{flex:none;padding:10px 16px;border:1.5px solid #d8c6a2;border-radius:14px;background:#fffdf8;font-weight:700;min-height:46px;color:var(--ink)}
+.bs-start:disabled{opacity:.45}
+.bs-cta{display:block;width:100%;min-height:52px;padding:15px;border:0;border-radius:16px;background:#1f6b4a;color:#fff;font-size:16px;font-weight:800}
+.bs-footer-sub{text-align:center;color:var(--muted);font-size:12.5px;margin:9px 0 0;line-height:1.45}
+.bs-stages li>span:last-child{min-width:0}
+.add-steps .step.on .n{background:var(--terra);border-color:var(--terra);color:#fff;box-shadow:var(--sh1)}
+.add-steps .step.done .n{background:var(--green);border-color:var(--green);color:#fff}
+.add-steps .step.on .step-label,.add-steps .step.done .step-label{color:var(--ink)}
+#panel-add:has(#add-processing:not([hidden])) .flow-head,
+#panel-add:has(#add-done:not([hidden])) .flow-head{display:none}
+@media(max-width:560px){.bs-stage-count{font-size:12.5px}.bs-head{padding:20px 18px 18px}}
 .prep-stages li{font-size:13px}
 .sort-hero .prep-stages li{color:rgba(255,255,255,.75)}
 .sort-hero .prep-stages li.doing{color:#fff}
@@ -2988,6 +3043,39 @@ html.boxes-hidden .face-box-remove.flip-x.flip-y{transform:translate(-130%,30%) 
   background:var(--terra,#a34a28);color:#fff;font:700 14px/1 var(--sans);cursor:pointer}
 @media (prefers-reduced-motion:reduce){.original-spinner{animation-duration:1.6s}}
 @media (prefers-reduced-motion:reduce){.brand.ark-settles.playing .ark-mark,.brand.ark-settles.playing .ark-wave,.brand.ark-settles.playing .ark-bar1,.brand.ark-settles.playing .ark-bar2,.brand.ark-settles.playing .brand-ark,.brand.ark-settles.playing .brand-pile,.brand.ark-settles.playing .brand-tag{animation:none!important}}
+
+/* Slim sticky header + bottom clearance audit (v1.46.22):
+   small mark, tagline collapses on scroll, shared pill sits in the
+   header row; body 170px + wrap 128px stacked padding made ~298px
+   of empty bottom on every tab. Nav is ~70px + 12px offset + safe
+   area, so one 96px+safe clearance is enough. */
+:root{--nav-clearance:calc(96px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+body{padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
+.wrap{padding-bottom:var(--nav-clearance);box-sizing:border-box}
+.toast{bottom:calc(var(--nav-clearance) + 8px)}
+.select-bar{bottom:calc(90px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+.topbar,#view-library .topbar,#view-memories .topbar,#view-search .topbar,#view-sort .topbar{
+  position:sticky;top:0;z-index:60;
+  padding:calc(8px + env(safe-area-inset-top,0px)) 16px 8px;
+  background:color-mix(in srgb,var(--bg) 94%,transparent);
+  backdrop-filter:blur(12px);border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent);
+  transition:padding .22s ease}
+.mock-strip{padding:0;margin:0;min-height:40px;align-items:center}
+html.arkpile-shared-mode .mock-strip{padding-right:min(44vw,196px)}
+.brand.ark-settles{gap:7px}
+.brand.ark-settles .ark-mark,#view-library .brand.ark-settles .ark-mark,
+#view-memories .brand.ark-settles .ark-mark,#view-search .brand.ark-settles .ark-mark{
+  width:30px;height:30px;transition:width .22s ease,height .22s ease}
+.brand.ark-settles .brand-name{font-size:21px;line-height:1.05;transition:font-size .22s ease}
+.brand.ark-settles .brand-tag{font-size:11px;margin-top:1px;max-height:16px;overflow:hidden;
+  opacity:1;transform:none;transition:max-height .22s ease,opacity .18s ease,transform .22s ease,margin .22s ease}
+body.header-compact .topbar{padding-bottom:6px}
+body.header-compact .brand.ark-settles .ark-mark{width:26px;height:26px}
+body.header-compact .brand.ark-settles .brand-name{font-size:20px}
+body.header-compact .brand.ark-settles .brand-tag{max-height:0;opacity:0;margin-top:0;transform:translateY(-2px)}
+@media(min-width:1024px){.wrap{padding-bottom:32px}body{padding-bottom:0}}
+@media(prefers-reduced-motion:reduce){
+  .topbar,.brand.ark-settles .ark-mark,.brand.ark-settles .brand-name,.brand.ark-settles .brand-tag{transition:none}}
 </style>
 
 </head>
@@ -3183,29 +3271,11 @@ html.boxes-hidden .face-box-remove.flip-x.flip-y{transform:translate(-130%,30%) 
         <button class="ghost-cta" id="btn-demo" style="margin-top:10px">Try demo photos &amp; clip</button>
       </div>
       <div id="add-processing" hidden>
-        <div class="progress-wrap" role="status" aria-live="polite">
-          <div class="progress-top"><strong id="proc-title">Adding your batch…</strong><span id="proc-pct"></span></div>
-          <div class="bar"><i id="proc-bar"></i></div>
-          <ul class="stage-list" id="stage-list">
-            <li data-stage="0"><span class="st">1</span>Hashing &amp; uploading</li>
-            <li data-stage="1"><span class="st">2</span>Finding faces in photos &amp; video frames</li>
-            <li data-stage="2"><span class="st">3</span>Auto-tagging confident matches</li>
-            <li data-stage="3"><span class="st">4</span>Grouping bursts &amp; building piles</li>
-          </ul>
-        </div>
-        <div class="file-list" id="file-list"></div>
-        <p class="add-status-note" style="text-align:center">You can leave — processing carries on.</p>
+        <div id="add-processing-surface" role="status" aria-live="polite"></div>
         <button class="cancel-btn cancel-btn--wide" id="btn-cancel-add">Stop adding — keep what's read so far</button>
       </div>
       <div id="add-done" hidden>
-        <div class="done-hero" id="done-hero">
-          <div class="big-tick" id="done-hero-tick" aria-hidden="true">✓</div>
-          <h3 id="done-hero-title">Batch added</h3>
-          <p id="done-hero-sub">Most sorted themselves — the rest need a quick check.</p>
-        </div>
-        <div class="summary-grid" id="done-summary"></div>
-        <div class="note-card" style="margin-top:14px"><span class="ic" aria-hidden="true">✓</span><span id="done-note">Nothing archived until you tap Promote.</span></div>
-        <button class="big-cta green" id="done-to-piles" data-goto="piles">See piles →</button>
+        <div id="done-surface" role="status" aria-live="polite"></div>
         <button class="ghost-cta" id="add-more">Add another batch</button>
       </div>
       <div id="add-status" aria-live="polite"></div>
@@ -5495,7 +5565,7 @@ async function addFiles(fileList,sourceLabel,waveOpts){
         ? '. A clip over '+fmtSize(MAX_STORED_VIDEO_BYTES)+' plays only this session' : '')+
       '.</p>';
     state.lastAddSummary={added:added,already:prior.alreadyKnown+alreadyKnown,skipped:prior.skipped+skipped,failed:prior.failed+failed,failedNames:prior.failedNames.concat(failedNames),skippedNames:prior.failedNames.concat(failedNames),total:waveTotal||files.length};renderBatchSummary();updateSteps();
-    toast(window.__arkpileSharedMode?added+" read — uploading to shared pile…"+((prior.failed+failed)?" "+(prior.failed+failed)+" couldn't be saved — re-add them.":""):added+" added — check your piles"+((prior.failed+failed)?" · "+(prior.failed+failed)+" couldn't be read — re-add them":""));
+    /* No toast: the one progress surface carries this story. */
     if(state.step==="add")gotoStep("piles"); /* don't yank them if they wandered off */
     maybeAutoAnalyseFaces();
     return{added:done-failed,failed,alreadyKnown,skipped,items:waveItems,
@@ -5745,6 +5815,7 @@ function pileCounts(){
   return{
     needs:it.filter(needsCheck), /* untagged, or an uncertain face still to check */
     autoreview:it.filter(needsAutoReview), /* auto-tagged, not yet human-reviewed */
+    autoTagged:it.filter(x=>autoPeopleOf(x).length),
     duplicates:dupGroups.filter(g=>g.unresolved).flatMap(g=>g.items),
     duplicateGroups:dupGroups,
     duplicateGroupsUnresolved:dupGroups.filter(g=>g.unresolved),
@@ -5772,7 +5843,7 @@ function pileCounts(){
     libraryCount:state.catalog.size,
   };
 }
-/* "Checks to go" = unique items still needing you, never the sum
+/* "Checks waiting" = unique settled items still needing you, never the sum
    of overlapping piles (30 Dec video: 100 photos showed 121 checks
    = 20 needs + 81 auto-tags + 20 burst groups, most items counted
    twice). Burst/duplicate groups contribute their items once; the
@@ -5827,77 +5898,273 @@ function fmtEta(sec){
   if(sec<60)return "~"+Math.max(5,Math.round(sec/5)*5)+"s left";
   return "~"+Math.ceil(sec/60)+" min left";
 }
-/* The 4-step stage panel must not vanish when the initial
-   processing screen flips to Batch shared: it stays, with live
-   states, through upload -> face checking -> piles, and only
-   leaves when Preparing reaches 0. */
-function stageStates(c){
-  /* Stages overlap in the pipeline (faces are found while later
-     waves still hash; auto-tagging is the same pass as finding),
-     so state is per-stage truth with counts, not one sequential
-     cursor: a stage is done only when its own count completes,
-     and grouping/piles is never "doing" while Preparing > 0.
-     Upload6 screenshot: all four ellipsis, none done, title
-     "Finding faces 75%" with Finding checked + Auto-tagging
-     active — paintProcessing mapped faceBusy to stage 2. */
-  const up=window.__arkpileBatchUploadState||null;
-  const hashing=!!state.addBusy||!!window.__arkpileUploading||
-    !!(up&&(up.state==="uploading"||up.state==="preparing"));
-  const total=c.total+c.preparing;
-  return[
-    hashing?"doing":"done",
-    c.preparing?"doing":"done",
-    !c.preparing?"done":(state.faceBusy&&!hashing)?"doing":"todo",
-    !c.preparing?(total?"done":"todo"):"todo",
+/* One progress surface (upload UX mock, upload7 video): the amber
+   hero, Preparing card, stage card, toast and floating pill told
+   conflicting stories. One card now: coloured head (title, sentence,
+   main bar, heartbeat), leave/stay guidance, 4 truthful stages,
+   checks-waiting footer. Ticks only on truly finished stages; every
+   count names its denominator (added vs shared vs checked);
+   "checks waiting" is settled items only, labelled "so far" while
+   processing (it rises as items settle — never "checks to go"). */
+const STAGE_LABELS=["Uploading to shared pile","Finding faces",
+  "Auto-tagging confident matches","Grouping bursts & building piles"];
+let progressTrack={sig:"",lastChangeAt:Date.now(),samples:[]};
+let batchPausedUntil=0,batchHiddenAt=0,batchCompletedAt=0;
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden){batchHiddenAt=Date.now();return;}
+  const gap=batchHiddenAt?Date.now()-batchHiddenAt:0;
+  const c=pileCounts();
+  if(gap>15000&&(c.preparing||state.addBusy||window.__arkpileUploading)){
+    batchPausedUntil=Date.now()+8000;
+    progressTrack.lastChangeAt=batchHiddenAt;
+  }
+  batchHiddenAt=0;
+});
+window.addEventListener("offline",()=>{batchPausedUntil=Date.now()+3600000;});
+window.addEventListener("online",()=>{batchPausedUntil=Date.now()+5000;});
+function fmtAgo(ms){
+  const sec=Math.max(0,Math.round(ms/1000));
+  if(sec<5)return "just now";
+  if(sec<60)return sec+"s ago";
+  return Math.round(sec/60)+" min ago";
+}
+function batchProgressModel(c,now,opts){
+  c=c||pileCounts();now=now||Date.now();opts=opts||{};
+  const up=opts.up!==undefined?opts.up:(window.__arkpileBatchUploadState||null);
+  const universe=c.total+c.preparing;
+  const selected=Math.max(0,opts.selected||(up&&up.total)||universe||c.batchCount||0);
+  let added=opts.added!=null?opts.added
+    :(up&&up.added!=null?up.added:up?selected:universe);
+  added=Math.max(0,Math.min(selected,added));
+  const shared=Math.max(0,Math.min(selected,
+    up&&up.shared!=null?up.shared:added));
+  let checked=opts.checked!=null?opts.checked
+    :(up&&up.checked!=null?up.checked:c.total);
+  checked=Math.max(0,Math.min(selected,checked));
+  const tagged=(c.autoTagged||c.autoreview||[]).length;
+  const needs=(c.needs||[]).length;
+  const waiting=checksTotal(c);
+  const groups=(c.burstGroups||[]).length;
+  const stranded=up?up.stranded||0:0;
+  const addBusy=opts.addBusy!=null?opts.addBusy:!!state.addBusy;
+  const uploading=opts.uploading!=null?opts.uploading:!!window.__arkpileUploading;
+  const faceBusy=opts.faceBusy!=null?opts.faceBusy:!!state.faceBusy;
+  const paused=!!(opts.paused||(batchPausedUntil>now)||
+    (typeof navigator!=="undefined"&&navigator.onLine===false));
+  const complete=selected>0&&added>=selected&&shared>=selected&&
+    checked>=selected&&!stranded;
+  if(complete&&!batchCompletedAt)batchCompletedAt=now;
+  if(!complete)batchCompletedAt=0;
+  const preparingBatch=Math.max(0,selected-checked);
+  const sig=[added,shared,checked,tagged,waiting,groups].join("/");
+  if(sig!==progressTrack.sig){
+    progressTrack.sig=sig;progressTrack.lastChangeAt=now;
+    progressTrack.samples.push({t:now,added,checked});
+  }
+  progressTrack.samples=progressTrack.samples
+    .filter(x=>now-x.t<=120000).slice(-60);
+  const lastChangeAt=opts.lastProgressAt||progressTrack.lastChangeAt;
+  const recentChecked=progressTrack.samples.length
+    ?checked-(progressTrack.samples.find(x=>now-x.t<=30000)||
+      progressTrack.samples[0]).checked:0;
+  const prep=preparingProgress(c,now);
+  const etaSec=opts.etaSec!=null?opts.etaSec:(prep?prep.etaSec:null);
+  const upProg=window.__arkpileUploadProgress||null;
+  const speedBps=opts.speedBps!=null?opts.speedBps
+    :(upProg&&now-upProg.updatedAt<5000?upProg.speedBps:0);
+  const uploadEta=opts.uploadEtaSec!=null?opts.uploadEtaSec
+    :(upProg&&now-upProg.updatedAt<5000?upProg.etaSec:0);
+  let phase;
+  if(complete)phase="complete";
+  else if(stranded&&added>=selected&&shared+stranded>=selected)phase="stranded";
+  else if(paused&&selected)phase="paused";
+  else if(added<selected)phase="waves";
+  else if(shared<selected)phase="uploading";
+  else if(preparingBatch<=10||(selected&&checked/selected>=0.9))phase="tail";
+  else phase="face";
+  const pct=(n,d)=>d?Math.max(0,Math.min(100,Math.round(n/d*100))):0;
+  const denom=phase==="waves"?Math.max(added,1):selected;
+  const stageState=(done,active)=>{
+    if(done)return "done";
+    if(phase==="paused")return "paused";
+    return active?"active":"pending";
+  };
+  const stages=[
+    {name:STAGE_LABELS[0],
+     count:phase==="waves"?shared+" of "+added+" added"
+       :shared+" of "+selected+" shared",
+     pct:pct(shared,denom),
+     state:stageState(shared>=selected&&selected>0,
+       addBusy||uploading||shared<selected)},
+    {name:STAGE_LABELS[1],
+     count:phase==="waves"?checked+" of "+added+" added"
+       :checked+" of "+selected+" checked",
+     pct:pct(checked,denom),
+     state:stageState(checked>=selected&&selected>0,
+       faceBusy||checked>0||shared>=selected)},
+    {name:STAGE_LABELS[2],
+     count:tagged+" tagged · "+needs+" need check",
+     pct:pct(checked,selected),
+     state:stageState(checked>=selected&&selected>0,
+       faceBusy||checked>0)},
+    {name:STAGE_LABELS[3],
+     count:complete?groups+" groups":groups+" groups so far",
+     pct:complete?100:pct(checked,selected),
+     state:complete?"done":checked>0&&phase!=="paused"?"active":"pending"},
   ];
+  const checksWord=waiting===1?"check":"checks";
+  let title,sentence,mainLabel,mainCount,mainPct,heartbeat,guidanceTitle,
+    guidanceText,footerNote,icon="•••";
+  if(phase==="waves"){
+    title="Adding your photos…";
+    sentence=added+" of "+selected+" added so far. Photos arrive in waves from your library — uploading and face-checking start on each wave as it lands."+
+      (stranded?" "+stranded+" couldn't be saved — re-add them after.":"");
+    mainLabel="Added to this batch";mainCount=added+" of "+selected;
+    mainPct=pct(added,selected);
+    heartbeat="Working · updated "+fmtAgo(now-lastChangeAt);
+    guidanceTitle="Keep ArkPile open";
+    guidanceText="Adding and checking happen on this phone. Leaving pauses the batch where it is.";
+    footerNote="Settled items only, so far — more join as waves land.";
+  }else if(phase==="uploading"){
+    title="Uploading to shared pile…";
+    sentence=shared+" of "+selected+" shared. Face-checking runs alongside on this phone — "+checked+" checked so far."+
+      (stranded?" "+stranded+" couldn't be saved — re-add them after.":"");
+    mainLabel="Shared to the pile";mainCount=shared+" of "+selected;
+    mainPct=pct(shared,selected);
+    heartbeat="Working"+(speedBps>0?" · "+(speedBps/1048576).toFixed(1)+" MB/s":"")+
+      (uploadEta>5?" · about "+(uploadEta>=60?Math.ceil(uploadEta/60)+" min":Math.round(uploadEta)+"s")+" of uploading left"
+        :" · updated "+fmtAgo(now-lastChangeAt));
+    guidanceTitle="Keep ArkPile open";
+    guidanceText="Uploading pauses if you leave. Nothing is lost — it resumes from "+shared+" when you come back.";
+    footerNote="You can start on settled items now, or wait for the batch to finish.";
+  }else if(phase==="face"){
+    title="Finding faces…";
+    sentence="All "+selected+" are shared. Now checking faces on this phone — "+checked+" of "+selected+" checked, "+tagged+" auto-tagged so far.";
+    mainLabel="Faces checked";mainCount=checked+" of "+selected;
+    mainPct=pct(checked,selected);
+    heartbeat="Working"+(recentChecked>0?" · "+recentChecked+" checked in the last 30s":" · updated "+fmtAgo(now-lastChangeAt))+
+      (etaSec&&checked>=20?" · about "+fmtEta(etaSec).replace(" left","")+" left":"");
+    guidanceTitle="Keep ArkPile open";
+    guidanceText="Your photos are safe in the shared pile. Face-checking happens on this phone, so it pauses if you leave.";
+    footerNote="Settled items only, so far. More will join as checking finishes.";
+  }else if(phase==="tail"){
+    title="Finishing the last few…";
+    sentence=checked+" of "+selected+" checked. The last "+preparingBatch+" take longer — videos and empty-face retries with backoff. This is normal, not stuck.";
+    mainLabel="Faces checked";mainCount=checked+" of "+selected;
+    mainPct=pct(checked,selected);
+    heartbeat="Still working · last check "+fmtAgo(now-lastChangeAt)+" · the last few can take a couple of minutes";
+    guidanceTitle="Keep ArkPile open a little longer";
+    guidanceText=waiting?"Or start checking the "+waiting+" waiting now — the last few will join the pile when they settle."
+      :"The last few will join the pile when they settle.";
+    footerNote="Ready now, so far. The last "+preparingBatch+" will add to this only once they settle.";
+  }else if(phase==="paused"){
+    icon="❚❚";title="Paused";
+    sentence=shared+" of "+selected+" shared, "+checked+" of "+selected+" checked. Progress is saved on this phone — nothing restarts from zero.";
+    mainLabel="Shared to the pile";mainCount=shared+" of "+selected;
+    mainPct=pct(shared,selected);
+    heartbeat="Paused · last progress "+fmtAgo(now-lastChangeAt)+" · nothing is lost";
+    guidanceTitle="Safe to leave";
+    guidanceText="Nothing moves while ArkPile is closed. Reopen it and uploading resumes from "+shared+".";
+    footerNote="These are settled and ready whenever you are.";
+  }else if(phase==="stranded"){
+    icon="!";title="Some items need re-adding";
+    sentence=shared+" of "+selected+" shared · "+stranded+" couldn't be saved — re-add them. "+checked+" of "+selected+" checked.";
+    mainLabel="Shared to the pile";mainCount=shared+" of "+selected;
+    mainPct=pct(shared,selected);
+    heartbeat="Waiting for the missing items · nothing already shared is lost";
+    guidanceTitle="Re-add the missing items";
+    guidanceText="Everything already shared is safe. Re-adding the rest resumes from "+shared+".";
+    footerNote="Settled items only, so far.";
+  }else{
+    icon="⚑";title="Your turn";
+    sentence="All "+selected+" shared and checked. "+tagged+" were auto-tagged — "+waiting+" "+(waiting===1?"is":"are")+" waiting for your check before they join the piles.";
+    mainLabel="Batch prepared";mainCount=selected+" of "+selected;
+    mainPct=100;
+    heartbeat="Finished "+fmtAgo(now-(batchCompletedAt||now))+" · "+groups+" burst groups built";
+    guidanceTitle="Safe to leave";
+    guidanceText="Everything is in the shared pile. The "+waiting+" "+checksWord+" will be here when you come back.";
+    footerNote="";
+  }
+  if(opts.blockedExplain&&phase!=="complete"&&phase!=="stranded"){
+    sentence=opts.blockedExplain;
+  }
+  return{phase,selected,added,shared,checked,tagged,needs,waiting,groups,
+    stranded,preparing:preparingBatch,complete,title,sentence,mainLabel,
+    mainCount,mainPct,heartbeat,guidanceTitle,guidanceText,footerNote,
+    icon,stages,checksWord,lastChangeAt};
+}
+window.__arkpileBatchProgressModel=batchProgressModel;
+function stageStates(c){
+  return batchProgressModel(c).stages.map(st=>
+    st.state==="done"?"done":st.state==="active"?"doing":"todo");
 }
 window.__arkpileStageStates=stageStates;
 function stageCounts(c){
-  const up=window.__arkpileBatchUploadState||null;
-  const total=c.total+c.preparing,checked=c.total;
-  const shared=up&&up.total?Math.min(up.shared,up.total):total;
-  const sharedTotal=up&&up.total?up.total:total;
-  const tagged=(c.autoreview||[]).length;
-  const needs=(c.needs||[]).length;
-  const bursts=(c.burstGroupsLeft||c.burstGroups||[]).length;
-  const pct=(n,d)=>d?Math.max(0,Math.min(100,Math.round(n/d*100))):100;
-  return[
-    {count:shared+" of "+sharedTotal+" shared",pct:pct(shared,sharedTotal)},
-    {count:checked+" of "+total+" checked",pct:pct(checked,total)},
-    {count:tagged+" auto-tagged"+(needs?" · "+needs+" to check":""),
-     pct:pct(checked,total)},
-    {count:c.preparing?bursts+" burst groups so far"
-      :bursts+" burst groups · piles ready",
-     pct:c.preparing?pct(checked,total):100},
-  ];
+  return batchProgressModel(c).stages.map(st=>
+    ({count:st.count,pct:st.pct,state:st.state}));
 }
 window.__arkpileStageCounts=stageCounts;
-const STAGE_LABELS=["Hashing & uploading","Finding faces",
-  "Auto-tagging confident matches","Grouping bursts & building piles"];
-function stageListHTML(c){
-  const counts=stageCounts(c);
-  return '<ul class="stage-list prep-stages" aria-label="Processing stages">'+
-    stageStates(c).map((st,i)=>'<li class="'+st+'"><span class="st">'+
-      (st==="done"?"\u2713":st==="doing"?"\u2026":String(i+1))+"</span>"+
-      '<span class="stage-main">'+STAGE_LABELS[i]+
-      '<span class="stage-bar" aria-hidden="true"><i style="width:'+
-      counts[i].pct+'%"></i></span></span>'+
-      '<span class="stage-count">'+counts[i].count+"</span></li>").join("")+"</ul>";
+function stageListHTML(c,m){
+  m=m||batchProgressModel(c);
+  return '<ul class="bs-stages" aria-label="Processing stages">'+
+    m.stages.map((st,i)=>'<li class="'+st.state+'">'+
+      '<span class="bs-stage-icon" aria-hidden="true">'+
+      (st.state==="done"?"✓":st.state==="active"?"•••"
+        :st.state==="paused"?"❚❚":String(i+1))+"</span>"+
+      '<span><span class="bs-stage-top"><span class="bs-stage-name">'+
+      esc(st.name)+'</span><span class="bs-stage-count">'+esc(st.count)+
+      '</span></span><span class="bs-stage-bar" aria-hidden="true"><i style="width:'+
+      st.pct+'%"></i></span></span></li>').join("")+"</ul>";
+}
+function batchSurfaceHTML(c,opts){
+  const m=batchProgressModel(c,Date.now(),opts);
+  if(!m.selected)return "";
+  const live=["waves","uploading","face","tail"].includes(m.phase);
+  const guidanceIcon=(m.phase==="paused"||m.phase==="complete")?"→":"☎";
+  const footer=m.phase==="complete"
+    ?'<div class="bs-footer"><button type="button" class="bs-cta" data-batch-start>'+
+      (m.waiting?"Start checking — "+m.waiting+" waiting":"See piles")+
+      '</button><p class="bs-footer-sub">One tap per pile: looks right, or reject. Auto-tagged items are already sorted.</p></div>'
+    :'<div class="bs-footer"><div class="bs-waiting"><span><b>'+
+      m.waiting+" "+m.checksWord+' waiting</b><small>'+esc(m.footerNote)+
+      '</small></span><button type="button" class="bs-start" data-batch-start'+
+      (m.waiting?"":" disabled")+'>Start now</button></div></div>';
+  return '<section class="batch-surface phase-'+m.phase+'" aria-label="Batch progress: '+
+    esc(m.title)+'"><div class="bs-head"><div class="bs-icon" aria-hidden="true">'+
+    esc(m.icon)+'</div><h2>'+esc(m.title)+'</h2><p class="bs-sentence">'+
+    esc(m.sentence)+'</p><div class="bs-main"><div class="bs-main-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+
+    m.mainPct+'" aria-label="'+esc(m.mainLabel)+": "+esc(m.mainCount)+'"><i style="width:'+
+    m.mainPct+'%"></i></div><div class="bs-main-caption"><span>'+
+    esc(m.mainLabel)+'</span><span>'+esc(m.mainCount)+" · "+m.mainPct+
+    '%</span></div></div><div class="bs-heartbeat">'+
+    (live?'<span class="bs-pulse" aria-hidden="true"></span>':"")+
+    "<span>"+esc(m.heartbeat)+"</span></div></div>"+
+    '<div class="bs-guidance"><span class="bs-gicon" aria-hidden="true">'+
+    guidanceIcon+'</span><span><b>'+esc(m.guidanceTitle)+"</b><span>"+
+    esc(m.guidanceText)+"</span></span></div>"+
+    stageListHTML(c,m)+footer+"</section>";
+}
+window.__arkpileBatchSurfaceHTML=batchSurfaceHTML;
+function startWaitingChecks(c){
+  c=c||pileCounts();
+  if(c.needs.length)openQueue("needs");
+  else if(c.autoreview.length)openQueue("autoreview");
+  else if(c.burstGroupsLeft.length)openBurstReview();
+  else if(c.duplicateGroupsUnresolved.length)openQueue("duplicates");
+  else gotoStep("piles");
+}
+window.__arkpileStartWaitingChecks=startWaitingChecks;
+function bindBatchSurface(root){
+  if(!root)return;
+  root.querySelectorAll("[data-batch-start]").forEach(b=>{
+    b.onclick=()=>startWaitingChecks();
+  });
 }
 function preparingHTML(c){
-  const p=preparingProgress(c);if(!p)return "";
-  /* No preview thumbnails here (Andrew, upload7): lagging/broken
-     thumbs undermined trust and added no decision value — the
-     bar, stage counts and ETA already show activity. */
-  return '<div class="prep" role="progressbar" aria-valuemin="0" '+
-    'aria-valuemax="100" aria-valuenow="'+p.pct+'" aria-label="'+
-    esc(p.stage)+": "+p.checked+" of "+p.total+' checked">'+
-    '<div class="prep-bar"><i style="width:'+p.pct+'%"></i></div>'+
-    '<div class="prep-meta"><span>'+esc(p.stage)+" \u00b7 "+
-    p.checked+" of "+p.total+" checked</span><span>"+p.pct+"% \u00b7 "+
-    (p.preparing<=10?"finishing last "+p.preparing+"\u2026"
-      :fmtEta(p.etaSec))+"</span></div>"+
-    stageListHTML(c)+"</div>";
+  const up=window.__arkpileBatchUploadState||null;
+  if(!c.preparing&&!state.addBusy&&!window.__arkpileUploading&&
+      !(up&&(up.state==="uploading"||up.state==="preparing")))return "";
+  return batchSurfaceHTML(c);
 }
 function renderBatchSummary(){
   const c=pileCounts();
@@ -15030,7 +15297,7 @@ function updateBadge(){
   prevBadgeN=n;
   const breakdown=checksBreakdown(c).join(" · ");
   const btn=$('[data-nav="sort"]');
-  if(btn)btn.setAttribute("aria-label",n?"Sort, "+n+" to check: "+breakdown:"Sort, all clear");
+  if(btn)btn.setAttribute("aria-label",n?"Sort, "+n+" checks waiting: "+breakdown:"Sort, all clear");
   badge.title=breakdown;
   const pill=$("#sort-count-pill");
   if(pill){setText(pill,state.catalogLoading?"LOADING…":"SORT");
@@ -15422,9 +15689,9 @@ const PILE_STYLE={
 function pileSub(key,c){
   if(key==="needs"){if(!c.needs.length)return c.preparing?"Preparing…":"All tagged ✓";
     const dates=c.needs.map(x=>x.date?new Date(x.date):null).filter(Boolean).sort((a,b)=>a-b);
-    return "One question each"+(dates.length?" · waiting since "+dates[0].toLocaleDateString(undefined,{day:"numeric",month:"short"}):"");}
+    return (c.preparing?"So far · ":"")+"One question each"+(dates.length?" · waiting since "+dates[0].toLocaleDateString(undefined,{day:"numeric",month:"short"}):"");}
   if(key==="autoreview")return c.autoreview.length
-    ?"Fast once-over"
+    ?(c.preparing?"So far · fast once-over":"Fast once-over")
     :c.preparing?"Preparing…":"All reviewed ✓";
   if(key==="bursts")return !c.burstGroups.length?"None waiting"
     :c.burstGroupsLeft.length?plural(c.bursts.length,"similar shot")
@@ -15510,12 +15777,12 @@ function afterPiles(){
   const hero=$("#sort-hero");
   if(hero){
     const drained=prevChecksN!=null&&prevChecksN>0&&checks===0&&c.total>0;
-    const heroState=c.preparing&&!checks?"preparing"
-      :!c.total?"empty":checks?"checks":"clear";
+    const heroState=c.preparing?"preparing"
+      :!c.total&&!c.batchCount?"empty":checks?"checks":"clear";
     if(hero.dataset.state!==heroState){
       hero.dataset.state=heroState;
       hero.innerHTML=heroState==="preparing"
-        ?"<small>Preparing</small><h2>Uploading &amp; checking faces…</h2><p id=\"hero-preparing-sub\"></p><div id=\"hero-preparing-progress\"></div>"
+        ?'<div id="hero-preparing-progress"></div>' 
         :heroState==="empty"
         ?"<h2>Add this week’s photos</h2>"
         :heroState==="checks"
@@ -15530,11 +15797,10 @@ function afterPiles(){
         faceBusy:state.faceBusy,refsReady:refsReady(),
         faceEnabled:state.faceEnabled,stored:stored,
         due:faceQueueCounts(c.uncheckedFull||[]).due});
-      const sub=hero.querySelector("#hero-preparing-sub");
-      if(sub)setText(sub,window.__arkpilePreparingExplain(c.preparing,reason));
       const prog=hero.querySelector("#hero-preparing-progress");
-      if(prog){const html=preparingHTML(c);
-        if(prog.innerHTML!==html)prog.innerHTML=html;}
+      if(prog){const html=batchSurfaceHTML(c,reason&&!window.__arkpileUploading&&!state.addBusy
+          ?{blockedExplain:window.__arkpilePreparingExplain(c.preparing,reason)}:null);
+        if(prog.innerHTML!==html){prog.innerHTML=html;bindBatchSurface(prog);}}
       if(reason)beaconFaceBlocked(reason,"preparing="+c.preparing+" trigger=hero");
     }
     if(heroState==="checks"){
@@ -15567,7 +15833,8 @@ function afterPiles(){
   const stepState={};
   order.forEach((k,i)=>{
     stepState[k]=i===here?"now"
-      :k==="add"&&c.total?"done"
+      :k==="add"&&c.total&&!c.preparing?"done"
+      :k==="add"&&c.preparing?"now"
       :k==="piles"&&c.total&&!checks?"done"
       :k==="tag"&&c.total&&!checks?"done":"";
   });
@@ -15602,7 +15869,7 @@ function renderTray(){
     let rb=$("#resume-banner");const c0=pileCounts();const checks0=checksTotal(c0);
     if(c0.total&&checks0&&!state.addBusy){
       if(!rb){rb=document.createElement("div");rb.id="resume-banner";rb.className="resume-banner";choose.insertBefore(rb,choose.firstChild);}
-      rb.innerHTML="<span><b>Batch in progress</b> — "+plural(checks0,"check")+" left</span><button type=\"button\">Continue →</button>";
+      rb.innerHTML="<span><b>Batch in progress</b> — "+plural(checks0,"check")+" waiting"+(c0.preparing?" so far":"")+"</span><button type=\"button\">Continue →</button>";
       rb.querySelector("button").onclick=()=>gotoStep("piles");
     }else if(rb)rb.remove();
   }
@@ -15693,24 +15960,9 @@ function enterSummaryCards(box){
   settleSummaryCards(box);
 }
 function addSummaryCards(c){
-  const cards=[];
-  if(c.preparing)cards.push({key:"preparing",cls:"warn wide",num:c.preparing,
-    title:"Preparing",sub:"Uploading / checking faces",
-    html:'<div class="card-html">'+preparingHTML(c)+"</div>"});
-  cards.push(
-    {key:"autoreview",cls:"good",num:c.autoreview.length,
-     title:"Review auto-tags",sub:"In Piles"},
-    {key:"needs",cls:"warn",num:c.needs.length,
-     title:"Needs people / check",sub:"One question each"});
-  if(c.duplicateGroupsUnresolved.length)cards.push(
-    {key:"duplicates",cls:"",num:c.duplicateGroupsUnresolved.length,
-     title:"Duplicate set"+(c.duplicateGroupsUnresolved.length===1?"":"s"),
-     sub:"In Piles"});
-  if(c.burstGroupsLeft.length)cards.push(
-    {key:"bursts",cls:"",num:c.burstGroupsLeft.length,
-     title:"Burst group"+(c.burstGroupsLeft.length===1?"":"s"),
-     sub:"Star the keeper"});
-  return cards;
+  /* One progress surface carries preparing + pile counts; summary
+     cards duplicated them with rising totals (upload7 video). */
+  return [];
 }
 /* Coalesced to at most twice a second with a trailing refresh, and
    skipped entirely when nothing changed — upload ticks and library
@@ -15733,78 +15985,33 @@ function refreshAddSummary(enter){
   if(addSummaryTimer){clearTimeout(addSummaryTimer);addSummaryTimer=null;}
   addSummaryLastAt=now;
   const c=pileCounts();
-  const checks=checksTotal(c);
-  const cards=addSummaryCards(c);
-  const ls=state.lastAddSummary;
-  const upEarly=window.__arkpileBatchUploadState||null;
-  const failedCount=ls?(ls.failed||0):0;
-  const failedNames=ls?(ls.failedNames||ls.skippedNames||[]):[];
-  /* Honest copy: files that couldn't be saved/read are never
-     "skipped" and never "All clear" (upload4: 22 added, 78 failed,
-     hero said "78 skipped … All clear ✓"). When the shared hero
-     already carries the stranded count, don't repeat it here. */
-  const heroSub=ls?(ls.added+" added"+(ls.already?" · "+ls.already+" already in your pile":"")+
-    (failedCount&&!(upEarly&&upEarly.state==="stranded")?" · "+failedCount+" couldn't be saved/read — re-add them"+(failedNames.length?" ("+failedNames.slice(0,3).join(", ")+")":""):"")+
-    (ls.skipped?" · "+ls.skipped+" skipped":"")+". "+
-    (checks?plural(checks,"check")+" to go.":failedCount?"Re-add the missing items to finish.":"All clear ✓"))
-    :plural(c.batchCount,"item")+" in. "+(checks?plural(checks,"check")+" to go.":"All clear ✓");
-  const noteReady=plural(c.ready.length,"item")+" ready.";
-  /* Shared mode: green tick only when actually shared. Uploading /
-     stranded states are explicit (Andrew: "Batch added" tick while
-     upload stuck was misleading). */
-  const up=window.__arkpileBatchUploadState||null;
-  const upSig=up?[up.state,up.shared,up.queued,up.stranded,up.total].join("/"):"local";
-  const sig=summarySig(cards)+"#"+heroSub+"#"+noteReady+"#"+upSig;
+  const m=batchProgressModel(c);
+  const sig=JSON.stringify([m.phase,m.added,m.shared,m.checked,m.tagged,
+    m.waiting,m.groups,m.stranded,m.heartbeat]);
   const entering=addSummaryEnter;addSummaryEnter=false;
-  if(sig===addSummarySig&&$("#done-summary").children.length===cards.length){
-    if(entering&&!reducedMotion())enterSummaryCards($("#done-summary"));
-    return;
-  }
-  addSummarySig=sig;
-  renderSummaryCards($("#done-summary"),cards,entering);
-  const hero=$("#done-hero"),tick=$("#done-hero-tick"),title=$("#done-hero-title");
-  if(hero){
-    /* Amber while processing or checks remain; green only when
-       complete. Upload6: green "Batch shared" at preparing=10,
-       checks=90 read as done. Shared != finished. */
-    const processing=c.preparing>0||checks>0||
-      (up&&(up.state==="uploading"||up.state==="preparing"));
-    const stranded=up&&up.state==="stranded";
-    hero.classList.toggle("uploading",!!processing&&!stranded);
-    hero.classList.toggle("stranded",!!stranded);
-    if(tick)setText(tick,stranded?"!":processing?"\u2026":"\u2713");
-    if(title)setText(title,stranded?"Some items need re-adding"
-      :up&&up.state==="uploading"?"Uploading to shared pile\u2026"
-      :up&&up.state==="preparing"?"Preparing batch\u2026"
-      :c.preparing?"Preparing batch\u2026"
-      :checks?"Batch shared \u2014 checks to go"
-      :up?"Batch shared \u2713":"Batch added \u2713");
-    const upSub=!up?""
-      :up.state==="shared"?up.shared+" of "+up.total+" shared. "
-      :stranded?up.shared+" shared \u00b7 "+up.stranded+
-        " couldn't be saved \u2014 re-add them. "
-      :up.state==="preparing"?(up.saved!=null?up.saved:up.queued)+
-        " saved on this device \u2014 hashing and checking faces\u2026 "
-      :up.shared+" of "+up.total+" shared \u00b7 "+up.queued+
-        " uploading/queued \u2014 keep ArkPile open. ";
-    const prepSub=c.preparing?c.preparing+" still preparing. ":"";
-    setText($("#done-hero-sub"),upSub+prepSub+heroSub);
-    const complete=!processing&&!stranded;
-    if(!complete)hero.classList.remove("celebrate");
-    if(complete&&window.__arkpileLastBatchState!=="complete"&&
-        !reducedMotion()){
-      hero.classList.remove("celebrate");void hero.offsetWidth;
-      hero.classList.add("celebrate");
+  const box=$("#done-surface");
+  if(box&&sig!==addSummarySig){
+    addSummarySig=sig;
+    box.innerHTML=batchSurfaceHTML(c);
+    bindBatchSurface(box);
+    if(entering&&m.complete&&!reducedMotion()){
+      const surf=box.querySelector(".batch-surface");
+      if(surf)surf.classList.add("celebrate");
     }
-    window.__arkpileLastBatchState=complete?"complete"
-      :stranded?"stranded":"processing";
   }
-  const note=$("#done-note");
-  if(note){
-    const bold=note.querySelector("b");
-    if(bold)setText(bold,noteReady);
-    else note.innerHTML="<b>"+esc(noteReady)+"</b> Originals untouched.";
-  }
+  /* Stepper advances only at Your turn: Add done-check, Piles now. */
+  $$(".add-steps .step").forEach((el,i)=>{
+    const doneStep=m.complete&&i===0;
+    const nowStep=m.complete?i===1:i===0;
+    el.classList.toggle("done",doneStep);
+    el.classList.toggle("on",nowStep);
+    const n=el.querySelector(".n");
+    if(n)n.textContent=doneStep?"✓":String(i+1);
+    if(nowStep)el.setAttribute("aria-current","step");
+    else el.removeAttribute("aria-current");
+  });
+  window.__arkpileLastBatchState=m.complete?"complete"
+    :m.phase==="stranded"?"stranded":"processing";
 }
 window.__arkpileRefreshAddSummary=refreshAddSummary;
 let lastAddState=null;
@@ -15819,12 +16026,7 @@ function showAddState(which){
     /* entrance + celebrate only on arriving at Batch added — status
        mutations during an upload re-call this while already here */
     refreshAddSummary(transition);
-    const hero=document.querySelector("#add-done .done-hero");
-    const upState=window.__arkpileBatchUploadState&&window.__arkpileBatchUploadState.state;
-    if(transition&&hero&&!reducedMotion()&&upState!=="uploading"&&upState!=="stranded"){
-      hero.classList.remove("celebrate");void hero.offsetWidth;
-      hero.classList.add("celebrate");
-    }
+    /* completion celebration lives on the one surface */
   }
   if(which==="choose"&&transition)renderTray();
 }
@@ -15832,64 +16034,17 @@ let fileListSig="",fileRowSeen=new Set();
 function paintProcessing(){
   const status=$("#add-status");
   const text=status?status.textContent.trim():"";
-  const bar=status?status.querySelector(".progress>div"):null;
-  const pct=bar?parseFloat(bar.style.width)||0:null;
-  const title=$("#proc-title"),pctEl=$("#proc-pct"),procBar=$("#proc-bar");
-  /* One source of truth: title + % + stage list all derive from
-     stageStates/stageCounts. Title is the earliest doing stage;
-     % is that stage's own progress (hashing % while hashing,
-     checked % while finding faces) — never "Finding faces 75%"
-     with Finding checked and Auto-tagging active. */
+  const box=$("#add-processing-surface");
+  if(!box)return;
+  /* Waves: status carries Reading/Read N of total; surface counts
+     use that as added-so-far with the full selected denominator. */
+  let opts=null;
+  const mm=text.match(/(?:Reading|Read)\s+(\d+)\s+of\s+(\d+)/);
+  if(mm)opts={added:Math.max(0,Number(mm[1])-(text.startsWith("Reading")?1:0)),
+    selected:Number(mm[2])};
   const c=pileCounts();
-  const states=stageStates(c),counts=stageCounts(c);
-  const active=states.indexOf("doing");
-  const titles=["Hashing & uploading…","Finding faces…",
-    "Auto-tagging confident matches…","Grouping bursts & building piles…"];
-  setText(title,active<0?"Building piles…"
-    :active===1&&states[2]==="doing"?"Finding faces & auto-tagging…"
-    :titles[active]);
-  const shownPct=active===0&&pct!=null?Math.round(pct)
-    :active>=0?counts[active].pct:100;
-  setText(pctEl,shownPct+"%");
-  if(procBar)procBar.style.width=shownPct+"%";
-  const listEl=$("#stage-list");
-  if(listEl){
-    const html=stageListHTML(c)
-      .replace('class="stage-list prep-stages"','class="stage-list" id="stage-list"');
-    if(listEl.outerHTML!==html)listEl.outerHTML=html;
-  }
-  const list=$("#file-list");
-  if(list){
-    list.setAttribute("aria-busy","true");
-    const rows=batchItems().slice(-6).map(it=>({
-      key:String(it.hash||it.id||it.name),
-      name:it.name,
-      thumb:itemThumb(it),
-      fmt:(it.name.split(".").pop()||"").toUpperCase()+
-        (it.isVideo&&it.duration?" · "+fmtDuration(it.duration):""),
-      stage:state.faceBusy?"Checking faces…"
-        :autoPeopleOf(it).length?"✓ Auto-tagged"
-        :needsCheck(it)?"Needs people / check":"✓ Read",
-      bar:state.faceBusy?"55":"100",
-    }));
-    const sig=rows.map(r=>[r.key,r.thumb,r.fmt,r.stage,r.bar].join(":")).join("|")+
-      (rows.length?"":"#"+text);
-    if(sig!==fileListSig){
-      fileListSig=sig;
-      list.innerHTML=rows.map(r=>
-        '<div class="file-row'+(!fileRowSeen.has(r.key)&&!reducedMotion()?" card-in":"")+
-        '"><div class="frow"><span class="thumb">'+r.thumb+"</span>"+
-        '<span style="min-width:0"><span class="fname">'+esc(r.name)+"</span>"+
-        '<span class="fstatus">'+esc(r.stage)+"</span></span>"+
-        '<span class="fmt-tag">'+esc(r.fmt)+"</span></div>"+
-        '<div class="fbar"><i style="width:'+r.bar+'%"></i></div></div>'
-      ).join("")+(text&&!rows.length?'<p class="add-status-note">'+esc(text)+"</p>":"");
-      fileRowSeen=new Set(rows.map(r=>r.key));
-      const entered=Array.from(list.querySelectorAll(".card-in"));
-      if(entered.length)setTimeout(()=>
-        entered.forEach(el=>el.classList.remove("card-in")),450);
-    }
-  }
+  const html=batchSurfaceHTML(c,opts);
+  if(box.innerHTML!==html){box.innerHTML=html;bindBatchSurface(box);}
 }
 function afterBatchSummary(){
   const box=$("#batch-summary");
@@ -16539,6 +16694,11 @@ document.addEventListener("DOMContentLoaded",setup);
 
 <script>(()=>{const b=document.getElementById("btn-density");if(!b)return;const apply=on=>{document.body.classList.toggle("lib-compact",on);b.setAttribute("aria-pressed",on);b.textContent=on?"Comfortable grid":"Compact grid";};apply(localStorage.getItem("arkpile_density")==="compact");b.onclick=()=>{const on=!document.body.classList.contains("lib-compact");localStorage.setItem("arkpile_density",on?"compact":"comfortable");apply(on);};})();</script><script>(()=>{const c=document.getElementById("onboard-card");if(!c)return;const check=()=>{try{c.hidden=!(window.state&&state.catalog&&state.catalog.size===0);}catch(e){c.hidden=false;}};check();setInterval(check,4000);})();</script><script>(function(){function visibleBrand(){var brands=[].slice.call(document.querySelectorAll(".brand.ark-settles"));return brands.filter(function(b){return b.offsetParent!==null})[0]||brands[0]}function play(){var b=visibleBrand();if(!b)return;if(window.matchMedia&&matchMedia("(prefers-reduced-motion: reduce)").matches)return;b.classList.remove("playing");void b.offsetWidth;b.classList.add("playing");setTimeout(function(){b.classList.remove("playing")},2450)}document.addEventListener("click",function(e){if(e.target.closest&&e.target.closest(".brand.ark-settles"))play()});})();
 </script>
+<script>(()=>{let ticking=false;const apply=()=>{ticking=false;const y=window.scrollY||0;
+  if(y>28)document.body.classList.add("header-compact");
+  else if(y<8)document.body.classList.remove("header-compact");};
+  window.addEventListener("scroll",()=>{if(!ticking){ticking=true;requestAnimationFrame(apply);}},{passive:true});
+  apply();window.__arkpileHeaderCompact=()=>document.body.classList.contains("header-compact");})();</script>
 </body>
 
 </html>

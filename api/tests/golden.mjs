@@ -83,7 +83,11 @@
    G23 Test inheritance + preview retry + faceChecked sync +
       safe speed (upload6): child activities inherit the labelled
       test, preview no-blob requeues, faceChecked counts all video
-      frames, pushes flush at face-run end, video frames bounded. */
+      frames, pushes flush at face-run end, video frames bounded.
+   G24 One progress surface + slim sticky header + bottom
+      clearance (upload7 video): six mock states, truthful
+      denominators, checks waiting, no pill/toast/thumbnails,
+      tagline collapses, no stacked empty bottom padding. */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -779,7 +783,7 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
     ", temps 100->92 after wave finalize";
 });
 
-await test("G12 Batch hero: tick only when shared", async () => {
+await test("G12 Batch surface: tick only when finished", async () => {
   const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
   for (const m of [/updateBatchUploadState/, /__arkpileBatchUploadState/,
       /lastBatchHashes = batchHashes/])
@@ -788,58 +792,55 @@ await test("G12 Batch hero: tick only when shared", async () => {
     state.lastAddSummary = {added: 100, already: 0, skipped: 0,
       skippedNames: [], total: 100};
     document.querySelector("#add-done").hidden = false;
-    const read = () => ({
-      title: document.querySelector("#done-hero-title").textContent,
-      tick: document.querySelector("#done-hero-tick").textContent,
-      cls: document.querySelector("#done-hero").className,
-      sub: document.querySelector("#done-hero-sub").textContent});
-    window.__arkpileBatchUploadState = {state: "uploading",
-      shared: 47, queued: 53, stranded: 0, total: 100};
+    const read = () => { const surf=document.querySelector("#done-surface .batch-surface");
+      return {title: surf.querySelector("h2").textContent,
+      tick: surf.querySelector(".bs-icon").textContent,
+      cls: surf.className, sub: surf.textContent}; };
+    window.__arkpileBatchUploadState = {state: "uploading", added: 100,
+      checked: 0, shared: 47, queued: 53, stranded: 0, total: 100};
     window.__arkpileRefreshAddSummary(true);
     const uploading = read();
     state.lastAddSummary = {added: 47, already: 0, skipped: 0,
       failed: 53, failedNames: ["x.jpg"], skippedNames: ["x.jpg"],
       total: 100};
-    window.__arkpileBatchUploadState = {state: "stranded",
-      shared: 47, queued: 0, stranded: 53, total: 100};
+    window.__arkpileBatchUploadState = {state: "stranded", added: 100,
+      checked: 0, shared: 47, queued: 0, stranded: 53, total: 100};
     window.__arkpileRefreshAddSummary(true);
     const stranded = read();
     state.lastAddSummary = {added: 100, already: 0, skipped: 0,
       failed: 0, failedNames: [], skippedNames: [], total: 100};
-    window.__arkpileBatchUploadState = {state: "preparing",
-      shared: 0, queued: 100, saved: 100, stranded: 0, total: 100};
+    window.__arkpileBatchUploadState = {state: "preparing", added: 100,
+      checked: 0, shared: 0, queued: 100, saved: 100, stranded: 0, total: 100};
     window.__arkpileRefreshAddSummary(true);
     const preparing = read();
-    window.__arkpileBatchUploadState = {state: "shared",
-      shared: 100, queued: 0, stranded: 0, total: 100};
+    window.__arkpileBatchUploadState = {state: "shared", added: 100,
+      checked: 0, shared: 100, queued: 0, stranded: 0, total: 100};
     window.__arkpileRefreshAddSummary(true);
     const sharedState = read();
     window.__arkpileBatchUploadState = null;
     return {uploading, stranded, preparing, sharedState};
   })()`);
   assert(out.uploading.title.includes("Uploading") &&
-    out.uploading.tick !== "✓" && out.uploading.cls.includes("uploading") &&
+    out.uploading.tick !== "✓" && out.uploading.cls.includes("phase-uploading") &&
     out.uploading.sub.includes("47 of 100 shared"),
     "uploading hero " + JSON.stringify(out.uploading));
   assert(out.stranded.title.includes("re-adding") &&
-    out.stranded.tick === "!" && out.stranded.cls.includes("stranded") &&
+    out.stranded.tick === "!" && out.stranded.cls.includes("phase-stranded") &&
     out.stranded.sub.includes("53 couldn't be saved") &&
     !out.stranded.sub.includes("skipped") &&
     !out.stranded.sub.includes("All clear"),
     "stranded hero honest copy " + JSON.stringify(out.stranded));
-  assert(out.preparing.title.includes("Preparing") &&
+  assert(out.preparing.title.includes("Uploading") &&
     out.preparing.tick !== "✓" &&
-    out.preparing.sub.includes("100 saved on this device"),
+    out.preparing.sub.includes("0 of 100 shared"),
     "preparing hero " + JSON.stringify(out.preparing));
-  assert(out.sharedState.title.includes("Batch shared") &&
+  assert(out.sharedState.title.includes("Finding faces") &&
     out.sharedState.sub.includes("100 of 100 shared") &&
-    (out.sharedState.tick === "✓" ||
-     (out.sharedState.cls.includes("uploading") &&
-      /checks to go|still preparing/.test(
-        out.sharedState.title + out.sharedState.sub))),
+    out.sharedState.tick !== "✓" &&
+    !/checks to go|All clear/.test(out.sharedState.sub),
     "shared hero green only when complete " +
     JSON.stringify(out.sharedState));
-  return "preparing/uploading/stranded/shared hero copy + tick verified";
+  return "uploading/stranded/finding surface copy + tick verified";
 });
 
 await test("G13 Pile gate: preparing, not 100 Needs", async () => {
@@ -1381,7 +1382,7 @@ await test("G20 Checks unique, preparing progress/stages, stale pill, count over
   const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
   const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
   /* Stale Checking-100 pill: every uploadBatch exit clears it. */
-  assert(/clearTask\("upload"\);\s*\n\s*if \(recovered\)/.test(shared),
+  assert(/clearTask\("upload"\);[\s\S]{0,220}pull\(false\)/.test(shared),
     "all-existing exit must clear upload task");
   assert(/Checking \\d\+ items\? to upload/.test(shared),
     "upload-done must sweep stale Checking pill");
@@ -1423,13 +1424,13 @@ await test("G20 Checks unique, preparing progress/stages, stale pill, count over
     "ETA bucketed (10 in 10s, 39 left ~39s -> 45s bucket) got " +
     out.p2.etaSec);
   assert(JSON.stringify(out.stagesMid) ===
-    JSON.stringify(["done","doing","todo","todo"]),
-    "stages mid (grouping never doing while preparing) " +
+    JSON.stringify(["done","doing","doing","doing"]),
+    "stages mid (overlap active, ticks only finished) " +
     JSON.stringify(out.stagesMid));
   assert(out.stagesDone.slice(1).every(x => x === "done"),
     "stages done " + JSON.stringify(out.stagesDone));
-  for (const m of [/prep-bar/, /stageListHTML\(c\)/,
-      /hero-preparing-progress/, /checked.*of.*checked|of "\+p\.total\+" checked/])
+  for (const m of [/batch-surface/, /stageListHTML\(c,m\)/,
+      /hero-preparing-progress/, /checks waiting|checksWord/])
     assert(m.test(index), "preparing UX missing: " + m);
   assert(!/prep-thumbs|prep-thumb/.test(index),
     "Preparing must not show preview thumbnails (upload7)");
@@ -1484,24 +1485,25 @@ await test("G22 Stage counts/title coherence, no duplicate Preparing", async () 
     window.__arkpileUploading=false; state.addBusy=false; state.faceBusy=false;
     const c = {total:75, preparing:25, uncheckedFull:items(25),
       gatedItems:[], preparingItems:[], autoreview:items(88),
-      needs:items(25), burstGroupsLeft:items(21)};
+      autoTagged:items(88), needs:items(25),
+      burstGroups:items(21), burstGroupsLeft:items(21)};
     return {states: window.__arkpileStageStates(c),
       counts: window.__arkpileStageCounts(c),
       prog: window.__arkpilePreparingProgress(c, 2000000)};
   })()`);
   assert(JSON.stringify(out.states) ===
-    JSON.stringify(["done","doing","todo","todo"]),
+    JSON.stringify(["done","doing","doing","doing"]),
     "75 checked/25 preparing states " + JSON.stringify(out.states));
   assert(out.counts[1].count === "75 of 100 checked" &&
     out.counts[1].pct === 75,
     "finding count " + JSON.stringify(out.counts[1]));
-  assert(/88 auto-tagged/.test(out.counts[2].count) &&
-    /21 burst groups/.test(out.counts[3].count),
+  assert(/88 tagged/.test(out.counts[2].count) &&
+    /21 groups so far/.test(out.counts[3].count),
     "stage counts " + JSON.stringify(out.counts));
   assert(out.prog.stage === "Finding faces & auto-tagging" &&
     out.prog.checked === 75 && out.prog.pct === 75,
     "progress stage/checked " + JSON.stringify(out.prog));
-  return "75/100 checked, finding doing, grouping todo, counts shown";
+  return "75/100 checked, overlap stages active, counts shown";
 });
 
 
@@ -1550,6 +1552,94 @@ await test("G23 Test inheritance, preview retry, faceChecked sync, safe speed", 
     ["retry-delay","backfill","retry-delay","backfill","backfill"]),
     "preview retry decisions " + JSON.stringify(out));
   return "children inherit test, no-blob requeues x2, flush+reconcile, video bounded";
+});
+
+
+await test("G24 One surface, slim header, bottom clearance", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/surfaceVisible/, /t\.id === "faces"/,
+      /Adding previews\\u2026/, /top:calc\(env\(safe-area-inset-top,0px\) \+ 10px\)/,
+      /max-width:min\(44vw,196px\)/])
+    assert(m.test(shared), "shared one-surface/header missing: " + m);
+  assert(!/Shared pile updated/.test(shared), "success toast must be gone");
+  assert(!/Adding previews " \+/.test(shared),
+    "preview denominator must not flip in pill");
+  for (const m of [/Slim sticky header \+ bottom clearance/,
+      /--nav-clearance:calc\(96px/, /body\.header-compact \.brand\.ark-settles \.brand-tag/,
+      /__arkpileHeaderCompact/, /batch-surface phase-/])
+    assert(m.test(index), "index surface/header/bottom missing: " + m);
+  assert(!/id="file-list"|id="done-summary"|You can leave — processing carries on/.test(index),
+    "duplicate file/summary/leave surfaces must be gone");
+  const out = await evaluate(`(() => {
+    const items=n=>Array.from({length:n},(_,i)=>({hash:"g24-"+i}));
+    const mk=(total,preparing,needs,tagged,groups)=>({total,preparing,
+      needs:items(needs),autoreview:[],autoTagged:items(tagged),
+      burstGroups:items(groups),burstGroupsLeft:items(groups),
+      duplicateGroupsUnresolved:[],uncheckedFull:items(preparing),
+      gatedItems:[],preparingItems:[]});
+    const model=(c,up,opts)=>window.__arkpileBatchProgressModel(c,3000000,
+      Object.assign({up,addBusy:false,uploading:false,faceBusy:false},opts||{}));
+    const waves=model(mk(9,91,1,8,2),
+      {state:"preparing",added:34,shared:21,checked:9,queued:79,stranded:0,total:100});
+    const uploading=model(mk(7,93,1,6,3),
+      {state:"uploading",added:100,shared:63,checked:7,queued:37,stranded:0,total:100},
+      {uploading:true,speedBps:11.2*1048576,uploadEtaSec:40});
+    const face=model(mk(58,42,9,49,14),
+      {state:"shared",added:100,shared:100,checked:58,queued:0,stranded:0,total:100},
+      {faceBusy:true});
+    const tail=model(mk(95,5,19,71,20),
+      {state:"shared",added:100,shared:100,checked:95,queued:0,stranded:0,total:100},
+      {faceBusy:true,lastProgressAt:2988000});
+    const paused=model(mk(41,59,5,36,11),
+      {state:"uploading",added:100,shared:63,checked:41,queued:37,stranded:0,total:100},
+      {paused:true,lastProgressAt:2760000});
+    const completeC=mk(100,0,23,77,20);
+    const complete=model(completeC,
+      {state:"shared",added:100,shared:100,checked:100,queued:0,stranded:0,total:100});
+    const html=window.__arkpileBatchSurfaceHTML(completeC,
+      {up:{state:"shared",added:100,shared:100,checked:100,queued:0,stranded:0,total:100},
+       addBusy:false,uploading:false,faceBusy:false});
+    const topbar=document.querySelector(".topbar");
+    const mark=document.querySelector(".brand.ark-settles .ark-mark");
+    const tag=document.querySelector(".brand.ark-settles .brand-tag");
+    const before={position:getComputedStyle(topbar).position,
+      mark:parseFloat(getComputedStyle(mark).width),
+      wrapPad:getComputedStyle(document.querySelector(".wrap")).paddingBottom,
+      bodyPad:getComputedStyle(document.body).paddingBottom,
+      navBottom:getComputedStyle(document.querySelector(".bottom-nav")).bottom};
+    document.body.classList.add("header-compact");
+    const compactTag=getComputedStyle(tag).maxHeight;
+    document.body.classList.remove("header-compact");
+    return {waves,uploading,face,tail,paused,complete,html,before,compactTag};
+  })()`);
+  assert(out.waves.phase==="waves"&&out.waves.title==="Adding your photos…"&&
+    out.waves.mainCount==="34 of 100"&&
+    out.waves.stages[0].count==="21 of 34 added"&&
+    out.waves.stages[1].count==="9 of 34 added"&&
+    out.waves.waiting===1,"waves "+JSON.stringify(out.waves));
+  assert(out.uploading.phase==="uploading"&&out.uploading.mainPct===63&&
+    /11\.2 MB\/s/.test(out.uploading.heartbeat)&&
+    /resumes from 63/.test(out.uploading.guidanceText),
+    "uploading "+JSON.stringify(out.uploading));
+  assert(out.face.phase==="face"&&out.face.stages[0].state==="done"&&
+    out.face.stages[1].count==="58 of 100 checked"&&out.face.waiting===9,
+    "face "+JSON.stringify(out.face));
+  assert(out.tail.phase==="tail"&&/last check 12s ago/.test(out.tail.heartbeat)&&
+    /not stuck/.test(out.tail.sentence),"tail "+JSON.stringify(out.tail));
+  assert(out.paused.phase==="paused"&&out.paused.guidanceTitle==="Safe to leave"&&
+    out.paused.stages[0].state==="paused"&&out.paused.stages[3].state==="pending",
+    "paused "+JSON.stringify(out.paused));
+  assert(out.complete.phase==="complete"&&out.complete.title==="Your turn"&&
+    out.complete.waiting===23&&out.complete.stages.every(x=>x.state==="done")&&
+    /Start checking — 23 waiting/.test(out.html)&&
+    !/checks to go|All clear|prep-thumb/.test(out.html),
+    "complete "+JSON.stringify(out.complete));
+  assert(out.before.position==="sticky"&&out.before.mark===30&&
+    out.before.wrapPad==="96px"&&out.before.bodyPad==="0px"&&
+    out.before.navBottom==="12px"&&out.compactTag==="0px",
+    "header/bottom "+JSON.stringify(out.before)+" tag="+out.compactTag);
+  return "6 states, checks waiting, sticky slim header, 96px nav clearance";
 });
 
 

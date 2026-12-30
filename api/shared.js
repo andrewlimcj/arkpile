@@ -128,15 +128,15 @@
   css.textContent = `
     /* Floating pill top-right, logo left (Andrew): smaller font so both
        fit one row; max-width reserves the lockup, status ellipsises. */
-    #shared-bar{min-width:0;justify-content:center;animation:sharedFade .45s ease both;position:fixed;top:calc(env(safe-area-inset-top,0px) + 20px);right:16px;z-index:9000;cursor:pointer;
+    #shared-bar{min-width:0;justify-content:center;animation:sharedFade .45s ease both;position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:16px;z-index:9000;cursor:pointer;
       display:flex;gap:5px;align-items:center;background:var(--surface,#fffdf6);border:1px solid var(--line,#e2d5b8);
-      border-radius:999px;padding:5px 9px;font-weight:600;font-size:11px;line-height:1.2;font-family:inherit;max-width:calc(100vw - 238px);color:#3d3627;white-space:nowrap;
+      border-radius:999px;padding:6px 10px;min-height:34px;box-sizing:border-box;font-weight:600;font-size:11px;line-height:1.2;font-family:inherit;max-width:min(44vw,196px);color:#3d3627;white-space:nowrap;
       box-shadow:0 4px 18px rgba(61,54,39,.16);backdrop-filter:blur(6px);color:var(--ink,#3d3627)}
     #shared-bar button{border:0;border-radius:999px;background:#3e7c59;color:#fff;font:700 12px inherit;
       padding:6px 10px;cursor:pointer}
     #shared-bar button.ghost{background:transparent;color:#3e7c59}
     #shared-bar:not(.open) button{display:none}
-    #shared-bar.open{flex-direction:column;align-items:stretch;border-radius:20px;padding:14px;min-width:220px}
+    #shared-bar.open{flex-direction:column;align-items:stretch;border-radius:20px;padding:14px;min-width:220px;max-width:calc(100vw - 32px)}
     #shared-bar.open button{display:block;width:100%;padding:12px 14px;font-size:15px;text-align:left}
     #shared-bar.open #sh-refs{background:#3e7c59;color:#fff}
     #shared-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -156,11 +156,11 @@
     #shared-overlay input{width:100%;box-sizing:border-box;border:1.5px solid #d8c9a3;border-radius:12px;
       padding:13px;font-size:15px;text-align:center;letter-spacing:2px;text-transform:uppercase;margin-top:14px}
     #shared-overlay .err{color:#b5452f;min-height:20px;font-size:13px}
-    #shared-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 142px);
+    #shared-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 150px);
       z-index:9000;background:#3d3627;color:#fff8e8;border-radius:12px;padding:10px 16px;
       font:600 13.5px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:92vw;text-align:center}
     #shared-statusbar{position:fixed;left:50%;transform:translateX(-50%);
-      bottom:calc(env(safe-area-inset-bottom,0px) + 104px);z-index:8999;width:min(92vw,520px);box-sizing:border-box;
+      bottom:calc(env(safe-area-inset-bottom,0px) + 96px);z-index:8999;width:min(92vw,520px);box-sizing:border-box;
       background:var(--surface,#fffdf6);border:1px solid var(--line,#e2d5b8);border-radius:999px;
       padding:7px 14px;font:600 12.5px/1.25 system-ui,sans-serif;color:var(--ink,#3d3627);
       box-shadow:0 4px 16px rgba(61,54,39,.16);display:none;align-items:center;gap:10px;
@@ -182,7 +182,7 @@
     #viewer-sync-state{font:600 13px inherit;color:#3e7c59;margin-top:2px}
     #viewer-sync-state.local-only{color:#b5452f}
     #lib-sync-count{font:600 13px inherit;color:#6b6250;margin:6px 2px}
-    @media (max-width:380px){#shared-bar{font-size:10.5px;right:12px;max-width:calc(100vw - 212px)}}
+    @media (max-width:380px){#shared-bar{font-size:10.5px;right:12px;max-width:42vw}#sh-version{display:none}}
     @media (prefers-reduced-motion:reduce){#shared-bar{animation:none}#shared-bar .dot.busy{animation:none}
       #shared-statusbar .fill{transition:none}}`;
   document.head.appendChild(css);
@@ -271,13 +271,17 @@
        upload pill repeats it — hide non-failed upload/preview
        tasks then; they return when the user leaves Add. */
     const procEl = $s("#add-processing");
-    const procVisible = !!(procEl && !procEl.hidden &&
+    const surfaceVisible = !!document.querySelector(
+      "#add-processing:not([hidden]) .batch-surface," +
+      "#add-done:not([hidden]) .batch-surface," +
+      "#panel-piles:not(.hidden) .batch-surface");
+    const procVisible = surfaceVisible || !!(procEl && !procEl.hidden &&
       procEl.offsetParent !== null);
     const priority = { upload: 0, previews: 1, faces: 2, recovery: 3, sync: 4, localonly: 5 };
     const tasks = [...bgTasks.values()]
       .filter(t => !isDismissed(t) && !(busy && t.id === "localonly") &&
         !(procVisible && !t.failed &&
-          (t.id === "upload" || t.id === "previews")))
+          (t.id === "upload" || t.id === "previews" || t.id === "faces")))
       .sort((a, b) => (a.failed - b.failed) ||
         ((priority[a.id] ?? 9) - (priority[b.id] ?? 9)) || (a.ts - b.ts));
     const active = tasks.find(t => !t.failed);
@@ -367,6 +371,9 @@
   function syncCountLabel() {
     if (!syncSettled)  // never show an unsettled count
       return "Syncing\u2026";
+    const bs = window.__arkpileBatchUploadState;
+    if (bs && bs.total && (addBatchProcessing || uploading))
+      return bs.added < bs.total ? "Adding\u2026" : bs.shared + " shared";
     const c = syncCounts();
     if (!c.total) return "shared \u2713";
     return c.localOnly.length
@@ -1173,21 +1180,29 @@
      any batch hash is queued/unconfirmed; stranded when a hash is
      neither known-remote nor queued (refused/unreadable). */
   let lastBatchHashes = [], lastBatchRefused = 0;
-  function updateBatchUploadState() {
-    if (!lastBatchHashes.length && !lastBatchRefused) return null;
-    let shared = 0, queued = 0, stranded = lastBatchRefused;
+  function updateBatchUploadState(extra) {
+    const prev = window.__arkpileBatchUploadState || {};
+    if (!lastBatchHashes.length && !lastBatchRefused && !prev.total) return null;
+    let shared = 0, queued = 0, stranded = lastBatchRefused, checked = 0;
     for (const hash of lastBatchHashes) {
       if (uploadQueueRecords.has(hash)) queued++;
       else if (knownRemote.has(hash)) shared++;
       else stranded++;
+      const item = (state.items || []).find(x => x.hash === hash) ||
+        (state.catalog && state.catalog.get(hash));
+      if (item && window.__arkpilePileGate && window.__arkpilePileGate(item))
+        checked++;
     }
     const state = stranded ? "stranded"
       : queued ? "uploading" : "shared";
-    const prevShared = window.__arkpileBatchUploadState &&
-      window.__arkpileBatchUploadState.shared;
+    const prevShared = prev.shared;
+    const total = (extra && extra.selected) || prev.total ||
+      lastBatchHashes.length + lastBatchRefused;
+    const added = extra && extra.added != null ? extra.added
+      : prev.added != null ? Math.max(prev.added, lastBatchHashes.length)
+      : lastBatchHashes.length;
     window.__arkpileBatchUploadState = { state, shared, queued,
-      stranded, refused: lastBatchRefused,
-      total: lastBatchHashes.length + lastBatchRefused };
+      stranded, refused: lastBatchRefused, added, checked, total };
     if (prevShared !== shared) {
       try { if (typeof renderPiles === "function") renderPiles(); } catch (e) {}
       try { if (typeof updateSteps === "function") updateSteps(); } catch (e) {}
@@ -2181,7 +2196,7 @@
           total += jobs.length;
           const lanes = window.__arkpilePreviewAttachPlan(
             jobs.length, uploadConcurrency()).lanes;
-          setTask("previews", "Adding previews " + done + "/" + total + "…",
+          setTask("previews", "Adding previews\u2026",
             total ? done / total * 100 : 100);
           let next = 0;
           await Promise.all(Array.from({ length: lanes }, async () => {
@@ -2209,8 +2224,7 @@
                   failReasons[reason] = (failReasons[reason] || 0) + 1;
                 }
               }
-              setTask("previews",
-                "Adding previews " + (done + failed) + "/" + total + "…",
+              setTask("previews", "Adding previews\u2026",
                 total ? (done + failed) / total * 100 : 100);
             }
           }));
@@ -2533,8 +2547,8 @@
         const t = Date.now();
         if (t - lastBanner < 400 && settled < runnable.length) return;
         lastBanner = t;
-        setStatus("Adding previews " + settled + "/" + runnable.length + "…", true);
-        setTask("previews", "Adding previews " + settled + " of " + runnable.length,
+        setStatus("Adding previews\u2026", true);
+        setTask("previews", "Adding previews\u2026",
           runnable.length ? settled / runnable.length * 100 : 100);
       };
       progress();
@@ -2976,7 +2990,7 @@
          "Checking 100 items to upload…" pill — it used to stick
          for the whole face-checking session (30 Dec video). */
       clearTask("upload");
-      if (recovered) banner("Shared pile updated ✓ (" + recovered + " recovered)", 3500);
+      /* recovered: surface/sync label carries it, no toast */
       pull(false).catch(() => {});
       return;
     }
@@ -3063,6 +3077,8 @@
           (eta > 5 ? " · ~" + (eta >= 60 ? Math.ceil(eta / 60) + " min" : eta + "s") + " left" : "")
         : "";
       updateBatchUploadState();
+      window.__arkpileUploadProgress = { done, total: jobs.length,
+        pct: peakPct, speedBps, etaSec: eta, updatedAt: now };
       setStatus("Uploading " + jobs.length + "…", true);
       setTask("upload", "Uploading " + done + "/" + jobs.length + " done · " +
         peakPct + "%" + speedTxt + " — keep ArkPile open", peakPct);
@@ -3122,7 +3138,7 @@
        shared, so uploadNewItems releases __arkpileUploading and
        face checking starts; preview lanes drain behind it. */
     if (deferredPreviews.size)
-      setTask("previews", "Adding previews " + deferredPreviews.size + "…");
+      setTask("previews", "Adding previews\u2026");
     beacon(failed ? "fg-fail" : "fg-done", "done=" + done + " failed=" + failed +
       " retries=" + retries + " elapsedMs=" + (Date.now() - fgStartedAt) +
       " avgMBps=" + ((totalBytes / 1048576) /
@@ -3142,10 +3158,10 @@
       "upload-failed:" + failedNames.slice().sort().join(","));
     else clearTask("upload");
     // Exactly one summary toast per batch, never per-file spam.
-    banner(failed
-      ? failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload (" +
-        failedNames.slice(0, 3).join(", ") + ") \u2014 tap Retry these " + failed + " in the status bar"
-      : "Shared pile updated ✓ (" + (done + recovered) + ")", failed ? 8000 : 4000);
+    if (failed) banner(failed + " item" + (failed === 1 ? "" : "s") +
+      " couldn't upload (" + failedNames.slice(0, 3).join(", ") +
+      ") \u2014 tap Retry these " + failed + " in the status bar", 8000);
+    /* Success: no toast — the one progress surface says it. */
     updateBatchUploadState();
     decorateSyncUI();
     pull(false).catch(() => {});
@@ -3622,7 +3638,7 @@
           lastBatchHashes = [];
           window.__arkpileBatchUploadState = {
             state: refusedEntries.length ? "stranded" : "preparing",
-            shared: 0, queued: liveEntries.length,
+            shared: 0, queued: liveEntries.length, added: 0, checked: 0,
             saved: liveEntries.length,
             stranded: refusedEntries.length,
             refused: refusedEntries.length,
@@ -3703,6 +3719,9 @@
             " queued=" + queued.queued + " refused=" + queued.refused +
             " released=" + released + " ms=" + (Date.now() - t0), true);
           offset += waveEntries.length;
+          lastBatchHashes = batchHashes.slice();
+          updateBatchUploadState({ added: batchHashes.length,
+            selected: liveEntries.length + refusedEntries.length });
           if (cancelled) break;
         }
         lastBatchHashes = batchHashes;

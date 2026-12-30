@@ -179,3 +179,15 @@ deadline 7s and thorough best-frame 12s (was unbounded).
 Preparing thumbnails removed (v1.46.21): the Preparing hero/card
 shows progress bar, stage counts and ETA only — no preview
 thumbnail strip (lagging/broken thumbs, no decision value).
+
+One progress surface + slim header + bottom clearance (v1.46.22):
+upload processing is one card (head/guidance/4 stages/footer) in
+six states — waves, uploading, finding faces, slow tail, paused,
+your turn — with truthful denominators (added/shared/checked),
+ticks only on finished stages, "checks waiting" settled-only
+labelled "so far", heartbeat instead of unreliable tail ETA, and
+no floating pill/toast/duplicate Preparing card/file cards while
+the surface is visible. Header is slim sticky on every tab: 30px
+mark (26px compact), tagline collapses on scroll, shared pill
+aligned in the header row. Bottom clearance is one 96px+safe-area
+nav allowance (body 170px + wrap 128px stacking removed).
