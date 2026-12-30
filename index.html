@@ -2927,7 +2927,6 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
       </nav>
       <div class="fyi-head"><h2>Needs your attention</h2></div>
       <div id="piles-people" class="piles-people" aria-label="Photos per person in this batch"></div>
-      <div id="face-queue-banner"></div>
       <div id="piles-grid-action" class="piles"></div>
       <div class="clear-note" id="sort-clear-note"></div>
       <button class="promote" id="promote-btn" data-goto="export">Promote ready items<small id="promote-sub">Copies only — originals stay put</small></button>
@@ -5385,18 +5384,10 @@ function renderPiles(){
   $$("#piles-people [data-pile-person]").forEach(b=>b.addEventListener("click",()=>openQueue(b.dataset.pilePerson)));
   $("#piles-grid-action").innerHTML=action.map(pileHTML).join("");
   $("#piles-grid-collections").innerHTML=collections.map(pileHTML).join("");
-  const fq=$("#face-queue-banner");
-  if(fq){
-    fq.innerHTML=c.unchecked.length
-      ?'<div class="still-sorting-btn" role="status" style="cursor:default"><b>'+c.unchecked.length+
-        ' not face-checked yet</b> — '+(state.faceBusy?"checking now… · ":"")+
-        faceQueueExplain(c.unchecked)+
-        '. They stay out of Promote until checked.'+
-        (state.faceBusy?"":' <button type="button" class="btn small-btn primary" id="btn-face-queue-now" style="margin-left:8px">Check now</button>')+
-        '</div>':"";
-    const qb=$("#btn-face-queue-now");
-    if(qb)qb.addEventListener("click",()=>analyseBatch(true));
-  }
+  /* No Piles banner for the face queue (Andrew chose hide + auto-check
+     silently): prepareFaceQueue above still enqueues/settles, the
+     Promote gate still holds, and subtle status lives in the face
+     setup panel + Promote/export counts (faceQueueExplain). */
   $$("#panel-piles [data-pile]").forEach(b=>b.addEventListener("click",()=>{
     const pile=b.dataset.pile;
     if(pile==="ready"){gotoStep("export");return;}
@@ -8878,7 +8869,7 @@ function boundedFaceWork(work,ms,stage){
     .finally(()=>{if(timer)clearTimeout(timer);});
 }
 
-/* ===== Persistent face-detection queue (storage39, queue accounting storage40) =====
+/* ===== Persistent face-detection queue (storage39, queue accounting storage40, silent/no-banner storage41) =====
    Root cause of the missed pool photos: detection ran oldest-first
    during upload, the app was backgrounded before the tail of the
    queue, and nothing remembered the unfinished items. This queue is
@@ -9455,8 +9446,8 @@ async function analyseBatch(manual,opts){
       ' · '+facesFound+' face'+(facesFound===1?"":"s")+' boxed · auto-tagged '+autoTaggedItems+'</b>'+
       (needCheck?' · '+needCheck+' to check':' · all clear ✓')+
       (missing.length?' · '+missing.join(", ")+' not enrolled yet':'')+'</p>');
-    /* Always report the result — silence read as “did nothing”. */
-    if(manual||autoTaggedItems)toast("✓ Face check done — "+targets.length+" checked · "+
+    /* Manual runs report; auto-check stays silent (Andrew's choice). */
+    if(manual)toast("✓ Face check done — "+targets.length+" checked · "+
       facesFound+" face"+(facesFound===1?"":"s")+" found · "+autoTaggedItems+" auto-tagged"+
       (needCheck?" · "+needCheck+" need a check":""),5600);
   }else{
@@ -9490,9 +9481,7 @@ function maybeAutoAnalyseFaces(opts){
   const counts=faceQueueCounts(pileCounts().unchecked);
   scheduleFaceQueueTimer();
   if(!counts.due)return;
-  if(opts&&opts.announce&&counts.due)
-    toast("Resuming face check — "+counts.due+" item"+(counts.due===1?"":"s")+
-      " didn't finish checking",5200);
+  /* Silent resume: no toast; beacon + face-setup status only. */
   if(window.__arkpileBeacon)window.__arkpileBeacon("face-queue-resume",
     "due="+counts.due+" queued="+counts.queued+" added="+added+
     " reason="+((opts&&opts.reason)||"auto"));

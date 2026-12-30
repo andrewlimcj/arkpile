@@ -2289,8 +2289,7 @@ async function main() {
     })()`);
     assert(out.eligibleBefore===false && out.eligibleAfterEmpty===false,
       "promote gate holds while unchecked " + JSON.stringify(out));
-    assert(/1 not face-checked yet/.test(out.banner) && /stay out of Promote/.test(out.banner),
-      "unchecked banner " + JSON.stringify(out));
+    assert(out.banner==="", "no Piles face-queue banner (silent auto-check) " + JSON.stringify(out));
     assert(out.paused && out.callsWhileHidden===0, "hidden pause keeps queue " + JSON.stringify(out));
     assert(out.emptyAttempts===1 && out.emptyBackoff, "empty retry backoff " + JSON.stringify(out));
     assert(out.cleared && out.faceChecked && out.eligibleAfter===true,
@@ -2335,12 +2334,14 @@ async function main() {
       document.querySelector('[data-nav="sort"]').click(); gotoStep("piles"); renderPiles();
       const banner=document.querySelector("#face-queue-banner")?.innerText||"";
       const q=faceQueueLoad(); const c=pileCounts(); const counts=faceQueueCounts(c.unchecked);
+  const explain=faceQueueExplain(c.unchecked);
+      const explain=faceQueueExplain(c.unchecked);
       /* enqueueing is just remembering: it must happen even with face
          checking off / nobody enrolled (maybeAutoAnalyseFaces guard) */
       localStorage.removeItem(FACE_QUEUE_KEY); state.faceEnabled=false;
       maybeAutoAnalyseFaces({reason:"test-disabled"});
       const qDisabled=faceQueueLoad(); state.faceEnabled=true;
-      return {banner,unchecked:c.unchecked.length,counts,
+      return {banner,explain,unchecked:c.unchecked.length,counts,
         queuedDet:!!q[det.hash],queuedBack:!!q[back.hash],
         queuedHum:!!q[hum.hash],queuedStale:!!q[stale.hash],
         staleChecked:stale.faceChecked,
@@ -2354,12 +2355,11 @@ async function main() {
     assert(out.counts.due===1 && out.counts.backoff===1 && out.counts.waitingHuman===1 &&
       out.counts.notQueued===0 && out.counts.stale===0,
       "breakdown due/backoff/human " + JSON.stringify(out));
-    assert(/3 not face-checked yet/.test(out.banner) &&
-      /1 queued to check here/.test(out.banner) &&
-      /1 queued, retrying in ~10 min \(backoff after an empty check/.test(out.banner) &&
-      /1 already detected — waiting for your check in Tag/.test(out.banner) &&
-      /stay out of Promote/.test(out.banner),
-      "banner accounts for every unchecked " + JSON.stringify(out));
+    assert(out.banner==="" &&
+      /1 queued to check here/.test(out.explain) &&
+      /1 queued, retrying in ~10 min \(backoff after an empty check/.test(out.explain) &&
+      /1 already detected — waiting for your check in Tag/.test(out.explain),
+      "no banner; subtle explain accounts for every unchecked " + JSON.stringify(out));
     assert(out.staleChecked && out.staleRowChecked && out.staleBoxes===1,
       "stale flag settled + persisted, boxes kept " + JSON.stringify(out));
     assert(out.queuedWhenDisabled, "enqueue even when checking off " + JSON.stringify(out));
