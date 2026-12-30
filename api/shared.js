@@ -181,7 +181,6 @@
     .tile-media{position:relative}
     #viewer-sync-state{font:600 13px inherit;color:#3e7c59;margin-top:2px}
     #viewer-sync-state.local-only{color:#b5452f}
-    #lib-sync-count{font:600 13px inherit;color:#6b6250;margin:6px 2px}
     @media (max-width:380px){#shared-bar{font-size:10.5px;right:12px;max-width:42vw}#sh-version{display:none}}
     @media (prefers-reduced-motion:reduce){#shared-bar{animation:none}#shared-bar .dot.busy{animation:none}
       #shared-statusbar .fill{transition:none}}`;
@@ -397,13 +396,8 @@
       const status = $s("#shared-status");
       if (status && !/Uploading|Syncing|Loading|Adding|Checking|Learning/.test(status.textContent))
         status.textContent = syncCountLabel();
-      const libCount = $s("#lib-sync-count");
-      if (libCount) {
-        const label = c.total ? syncCountLabel() +
-          (c.localOnly.length ? " \u2014 Library shows all " + c.total : "") : "";
-        if (libCount.textContent !== label) libCount.textContent = label;
-        libCount.style.display = label ? "" : "none";
-      }
+      /* No duplicate shared-count line under the Library header:
+         the header pill already says it (v1.46.24). */
       document.querySelectorAll("[data-lib-open]").forEach(tile => {
         const hash = tile.getAttribute("data-lib-open");
         const media = tile.querySelector(".tile-media") || tile;

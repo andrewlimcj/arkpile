@@ -1566,12 +1566,14 @@ await test("G24 One surface, slim header, bottom clearance", async () => {
   assert(!/Adding previews " \+/.test(shared),
     "preview denominator must not flip in pill");
   for (const m of [/Slim sticky header \+ bottom clearance/,
-      /--nav-clearance:calc\(84px/, /\.topbar \.brand\.ark-settles \.brand-tag\{display:none!important\}/, /min-height:0\}/,
+      /--nav-clearance:calc\(84px/, /\.topbar \.brand\.ark-settles \.brand-tag\{display:none!important\}/, /html,body\{background:var\(--bg\)\}/, /\.wrap\{background:var\(--bg\);padding-bottom:var\(--nav-clearance\);box-sizing:border-box;min-height:100dvh\}/,
       /__arkpileHeaderCompact/, /batch-surface phase-/])
     assert(m.test(index), "index surface/header/bottom missing: " + m);
   assert(index.includes('plural(checks0,"check")+" waiting"'),
     "resume banner must say checks waiting");
   assert(!/checks left/.test(index), "checks left copy must be gone");
+  assert(!/lib-sync-count/.test(index) && !/lib-sync-count/.test(shared),
+    "duplicate shared-count line under Library header must be gone");
   assert(!/id="file-list"|id="done-summary"|You can leave — processing carries on/.test(index),
     "duplicate file/summary/leave surfaces must be gone");
   const out = await evaluate(`(() => {
@@ -1610,6 +1612,11 @@ await test("G24 One surface, slim header, bottom clearance", async () => {
       mark:parseFloat(getComputedStyle(mark).width),
       wrapPad:getComputedStyle(document.querySelector(".wrap")).paddingBottom,
       wrapMinH:getComputedStyle(document.querySelector(".wrap")).minHeight,
+      innerH:window.innerHeight,
+      bodyBg:getComputedStyle(document.body).backgroundColor,
+      bodyBgImg:getComputedStyle(document.body).backgroundImage,
+      wrapBg:getComputedStyle(document.querySelector(".wrap")).backgroundColor,
+      libSync:!!document.querySelector("#lib-sync-count"),
       tagDisplay:getComputedStyle(tag).display,
       bodyPad:getComputedStyle(document.body).paddingBottom,
       navBottom:getComputedStyle(document.querySelector(".bottom-nav")).bottom};
@@ -1641,11 +1648,13 @@ await test("G24 One surface, slim header, bottom clearance", async () => {
     !/checks to go|All clear|prep-thumb/.test(out.html),
     "complete "+JSON.stringify(out.complete));
   assert(out.before.position==="sticky"&&out.before.mark===26&&
-    out.before.tagDisplay==="none"&&out.before.wrapMinH==="0px"&&
+    out.before.tagDisplay==="none"&&parseFloat(out.before.wrapMinH)===out.before.innerH&&
+    out.before.bodyBgImg==="none"&&out.before.bodyBg===out.before.wrapBg&&
+    out.before.libSync===false&&
     out.before.wrapPad==="84px"&&out.before.bodyPad==="0px"&&
     out.before.navBottom==="12px"&&out.compactTag==="0px",
     "header/bottom "+JSON.stringify(out.before)+" tag="+out.compactTag);
-  return "6 states, checks waiting, slim-always header (no tagline), 84px clearance, no forced viewport blank";
+  return "6 states, checks waiting, slim-always header, flat bg wrap fills viewport, no duplicate shared line";
 });
 
 

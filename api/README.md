@@ -195,7 +195,13 @@ nav allowance (body 170px + wrap 128px stacking removed).
 Slim header always + no blank bottom (v1.46.23): tab headers are
 slim at rest, not only on scroll — 26px mark, tagline hidden in
 every topbar (full lockup splash-only), shared pill in the row.
-Bottom clearance 84px+safe and .wrap no longer forces
-min-height:100dvh, so short tabs (Sort Add, empty Library/
-Memories/Search) don't scroll into blank. Resume banner copy is
+Bottom clearance 84px+safe. Resume banner copy is
 "checks waiting", never "checks left" (golden-asserted).
+
+Flat background + no duplicate shared line (v1.46.24): html/body/
+.wrap share one flat var(--bg) — the old body radial gradients
+showed below the solid wrap on short tabs as a colour-mismatched
+band. .wrap fills the viewport (min-height:100dvh, border-box,
+nav clearance inside) so short tabs end flush without scrolling
+into blank. The duplicate "100 shared" line under the Library
+header is removed; the header pill is the one shared count.

@@ -2523,8 +2523,6 @@ img.skel-fade{transition:opacity var(--d-screen) ease,transform .35s ease}
 .tile-placeholder.video-placeholder b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tile-placeholder.video-placeholder span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* sync-state hooks filled by the shared layer; empty = local mode, hidden */
-#lib-sync-count{margin:0;padding:2px 16px 4px;color:var(--muted);font-size:12px;font-weight:600}
-#lib-sync-count:empty{display:none}
 #viewer-sync-state{margin-top:2px;color:var(--muted);font-size:12px;font-weight:600}
 #viewer-sync-state:empty{display:none}
 .spot .video-placeholder,.spot-card .video-placeholder{position:absolute;inset:0}
@@ -3052,8 +3050,15 @@ html.boxes-hidden .face-box-remove.flip-x.flip-y{transform:translate(-130%,30%) 
    min-height:100dvh — short tabs (Sort Add, empty Library/
    Memories/Search) were scrollable into a screen of blank. */
 :root{--nav-clearance:calc(84px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
-body{padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
-.wrap{padding-bottom:var(--nav-clearance);box-sizing:border-box;min-height:0}
+/* Flat background everywhere (v1.46.24): the body radial gradients
+   (peach top-left, green bottom-right) showed below the solid .wrap
+   on short tabs as a colour-mismatched band with a hard edge where
+   the wrap ended. html/body/.wrap now share one flat var(--bg), and
+   .wrap fills the viewport (border-box, nav clearance inside the
+   100dvh) so short tabs end flush with no scroll-into-blank. */
+html,body{background:var(--bg)}
+body{padding-bottom:0}
+.wrap{background:var(--bg);padding-bottom:var(--nav-clearance);box-sizing:border-box;min-height:100dvh}
 .topbar .brand.ark-settles .brand-tag{display:none!important}
 .toast{bottom:calc(var(--nav-clearance) + 8px)}
 .select-bar{bottom:calc(90px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
@@ -3113,7 +3118,6 @@ body.header-compact .brand.ark-settles .brand-tag{max-height:0;opacity:0;margin-
     <div id="clear-library-panel" class="confirm-panel hidden" role="alertdialog" aria-labelledby="clear-library-title" aria-describedby="clear-library-desc" style="margin:12px 16px 0"></div>
     <div id="lib-photos-view">
       <div class="people-chips" id="people-chips" role="group" aria-label="Filter by person"></div>
-      <p id="lib-sync-count" aria-live="polite"></p>
       <div class="active-filters" id="active-filters" role="status" aria-label="Active library filters"></div>
       <div id="still-sorting"></div>
       <div id="spotlight"></div>
