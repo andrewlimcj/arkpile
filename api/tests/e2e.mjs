@@ -960,9 +960,12 @@ async function main() {
       "fp-face chosen must not use ui-pop (scale overrides centring translate = jerk)");
     assert(!/\.face-box\.selected\{animation:ui-pop/.test(bundle),
       "face-box selected must not use ui-pop");
-    for (const m of [/arkpile_test_activity/, /Boot sync must not clobber/])
+    for (const m of [/arkpile_test_activity/, /Boot sync must not clobber/,
+      /__arkpileActiveTestActivity/, /face-refs-done/])
       assert(m.test(shared), "shared missing " + m);
-    return "enrol bytes materialized at selection, geometry-safe box animation, test activity survives reload";
+    assert(!/async function syncRefs\(\) \{\s*const aid = window\.__arkpileNewActivity\("face"\);/.test(shared),
+      "syncRefs must keep test activity, not mint face- unconditionally");
+    return "enrol bytes materialized, geometry-safe boxes, test activity survives reload + ref sync";
   });
 
   /* ----- browser ----- */

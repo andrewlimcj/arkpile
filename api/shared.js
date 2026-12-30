@@ -32,6 +32,22 @@
         "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
       window.__arkpileCurrentActivity = id; return id;
     };
+  /* The active labelled test, if any: current activity, or the saved
+     marker (a face-check/upload sub-activity may have clobbered the
+     current id since marking). Ref sync uses this so enrolment ->
+     reference sync stays one trace (enrollment2, 30 Dec: sync ran
+     under a separate face- activity and recent-test ended early). */
+  window.__arkpileActiveTestActivity = () => {
+    if (/^test-/.test(window.__arkpileCurrentActivity || ""))
+      return window.__arkpileCurrentActivity;
+    try {
+      const saved = JSON.parse(localStorage.getItem("arkpile_test_activity") || "null");
+      if (saved && /^test-[A-Za-z0-9-]{7,63}$/.test(saved.aid || "") &&
+          Date.now() - (saved.at || 0) < 2 * 3600e3)
+        return saved.aid;
+    } catch (e) {}
+    return "";
+  };
   window.__arkpileTrace = () => ({ session_id: window.__arkpileSessionId,
     activity_id: window.__arkpileCurrentActivity });
   /* Labelled test marker: Andrew taps/asks "debug my recent test",
@@ -1352,8 +1368,9 @@
       xhr.send(blob);
     });
   }
-  async function presign(method, key) {
-    const out = await api("/api/presign", { method: "POST", body: JSON.stringify({ method, key }) });
+  async function presign(method, key, activityId) {
+    const out = await api("/api/presign", { method: "POST",
+      body: JSON.stringify({ method, key }), activityId });
     return out.url;
   }
   async function presignBatch(requests, expires) {
@@ -2347,12 +2364,18 @@
 
   /* ---------- face reference sync (D2) ---------- */
   async function syncRefs() {
-    const aid = window.__arkpileNewActivity("face");
-    beacon("face-refs-start", "", true, aid);
+    /* Keep a labelled test activity through ref sync: enrolment ->
+       sync is one end-to-end trace. Only mint a face- activity when
+       no test is active, and restore the previous activity after. */
+    const prevActivity = window.__arkpileCurrentActivity;
+    const testAid = window.__arkpileActiveTestActivity();
+    const aid = testAid || window.__arkpileNewActivity("face");
+    if (testAid) window.__arkpileCurrentActivity = testAid;
+    beacon("face-refs-start", testAid ? "test=1" : "", true, aid);
     try {
       setStatus("Syncing faces…", true);
       setTask("faces", "Syncing face references…");
-      const data = await api("/api/bootstrap");
+      const data = await api("/api/bootstrap", { activityId: aid });
       const serverIds = new Set(data.refs.map(r => r.id));
       const refs = loadRefs();
       const deletedIds = new Set(data.deleted_ref_ids || []);
@@ -2415,8 +2438,8 @@
           if (!blob) { skippedNoThumb[person] = (skippedNoThumb[person] || 0) + 1; continue; }
           try {
             const key = "face-references/" + person + "/" + ref.id + ".jpg";
-            await putWithProgress(await presign("PUT", key), blob, () => {});
-            await api("/api/refs", { method: "POST",
+            await putWithProgress(await presign("PUT", key, aid), blob, () => {});
+            await api("/api/refs", { method: "POST", activityId: aid,
               body: JSON.stringify({ id: ref.id, person, src: ref.src, key }) });
             uploaded++;
           } catch (e) { failed++; }
@@ -2435,7 +2458,7 @@
         const local = (refs[r.person] || []).find(x => !x.id && x.d && x.d.length);
         if (local) { local.id = r.id; localIds.add(r.id); adopted++; }
       }
-      if (adopted) { saveRefs(refs); beacon("faces-adopted", adopted + " already-learned", true); }
+      if (adopted) { saveRefs(refs); beacon("faces-adopted", adopted + " already-learned", true, aid); }
       const noFaceIds = new Set(JSON.parse(localStorage.getItem("arkpile_ref_noface") || "[]"));
       const missing = data.refs.filter(r => !localIds.has(r.id) && !noFaceIds.has(r.id) && PEOPLE.includes(r.person));
       const skippedNoFace = data.refs.filter(r => noFaceIds.has(r.id)).length;
@@ -2443,17 +2466,17 @@
         const withTimeout = (promise, ms, label) => Promise.race([promise,
           new Promise((_, rej) => setTimeout(() =>
             rej(new Error(label + " timed out")), ms))]);
-        beacon("faces-learn-start", missing.length + " refs", true);
+        beacon("faces-learn-start", missing.length + " refs", true, aid);
         setTask("faces", "Loading face model… then learning " + missing.length + " references", 0);
         banner("Learning " + missing.length + " shared face references on this device…");
         let faceapi;
         try {
-          beacon("faces-model-start", "", true);
+          beacon("faces-model-start", "", true, aid);
           faceapi = await withTimeout(loadFaceLib(), 90000, "face model load");
-          beacon("faces-model-ready", "", true);
+          beacon("faces-model-ready", "", true, aid);
           setTask("faces", "Learning face references 0/" + missing.length + "…", 0);
         } catch (e) {
-          beacon("faces-model-fail", friendly(e), true);
+          beacon("faces-model-fail", friendly(e), true, aid);
           throw new Error("face model couldn't load (" + friendly(e) + ")");
         }
         let learnedCount = 0;
@@ -2482,7 +2505,7 @@
             if (!det) { failed++;
               noFaceIds.add(r.id);
               try { localStorage.setItem("arkpile_ref_noface", JSON.stringify([...noFaceIds])); } catch (e) {}
-              beacon("faces-ref-noface", r.person + " " + r.id, true); }
+              beacon("faces-ref-noface", r.person + " " + r.id, true, aid); }
             else {
               const thumb = await withTimeout(new Promise(res => {
                 const fr = new FileReader(); fr.onload = () => res(fr.result);
@@ -2494,26 +2517,26 @@
             }
           } catch (e) {
             failed++;
-            beacon("faces-ref-fail", r.person + " " + friendly(e), true);
+            beacon("faces-ref-fail", r.person + " " + friendly(e), true, aid);
           }
           learnedCount++;
           const avgMs = Math.round((Date.now() - learnT0) / learnedCount);
           setTask("faces", "Learning face references " + learnedCount + "/" +
             missing.length + "…", Math.round(learnedCount / missing.length * 100));
           if (learnedCount % 10 === 0)
-            beacon("faces-timing", "avgMs=" + avgMs + " lastMs=" + (Date.now() - refT0), true);
+            beacon("faces-timing", "avgMs=" + avgMs + " lastMs=" + (Date.now() - refT0), true, aid);
           // Cards update as each person learns; progress survives a hang.
           if (downloaded && (learnedCount % 5 === 0 || learnedCount === missing.length)) {
             saveRefs(refs); renderFaceRefs();
           }
           if (learnedCount % 10 === 0)
-            beacon("faces-progress", learnedCount + "/" + missing.length, true);
+            beacon("faces-progress", learnedCount + "/" + missing.length, true, aid);
           await new Promise(res => setTimeout(res, 0)); // never block UI
          }
         }
         await Promise.all([learnLane(), learnLane()]); // 2 lanes, iOS-safe
         if (downloaded) { saveRefs(refs); renderFaceRefs(); }
-        beacon("faces-learn-done", "learned=" + downloaded + " failed=" + failed, true);
+        beacon("faces-learn-done", "learned=" + downloaded + " failed=" + failed, true, aid);
       }
       setStatus(me.name + " · shared ✓", false);
       if (failed && downloaded === 0 && missing.length && failed === missing.length)
@@ -2524,15 +2547,20 @@
         .map(([p, n]) => n + " of " + p + "'s couldn't sync (no crop on this device — re-enrol to share)")
         .join("; ");
       try { localStorage.setItem("arkpile_faces_synced_at", new Date().toISOString()); } catch (e) {}
+      beacon("face-refs-done", "up=" + uploaded + " learned=" + downloaded +
+        " failed=" + failed + (testAid ? " test=1" : ""), true, aid);
       banner("Face references synced: " + uploaded + " up, " + downloaded + " learned here" +
         (repaired ? ", " + repaired + " repaired" : "") +
         (failed ? ", " + failed + " failed" : "") +
         (skipNote ? ". " + skipNote : "") + (skipNote ? "" : " ✓"), skipNote ? 9000 : 5000);
     } catch (e) {
+      beacon("face-refs-fail", friendly(e), true, aid);
       setStatus("Face sync failed", false);
       failTask("faces", "Face sync failed (" + friendly(e).slice(0, 90) + ")", () => syncRefs());
       banner("Face sync failed — " + friendly(e), 5000);
     }
+    if (!testAid && window.__arkpileCurrentActivity === aid)
+      window.__arkpileCurrentActivity = prevActivity;
   }
 
   /* ---------- hooks into the app ---------- */

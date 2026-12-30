@@ -17,7 +17,10 @@
    G4 Tag face-box geometry: selected box rect identical through
       its animation; label settles without moving the box.
    G5 Enrolment beacons: enrol-materialized/start/skip-or-done
-      fire so a future failure is traceable, never silent. */
+      fire so a future failure is traceable, never silent.
+   G6 Labelled test activity survives ref sync: syncRefs reuses
+      the test id (enrollment2 sync ran under face- and the
+      recent-test timeline ended at enrol-done). */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -317,6 +320,39 @@ await test("G4 Tag selected face box never jerks (rect identical)", async () => 
   for (const s of out.samples)
     assert(JSON.stringify(s) === first, `tag box jerked: ${first} vs ${s}`);
   return `rect=${first} identical across ${out.samples.length} samples, anim=${out.anim}`;
+});
+
+await test("G6 test activity kept through ref sync", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const seg = shared.slice(shared.indexOf("async function syncRefs()"),
+    shared.indexOf("/* ---------- hooks into the app ---------- */"));
+  assert(/__arkpileActiveTestActivity\(\)/.test(seg),
+    "syncRefs does not consult the active test activity");
+  assert(!/const aid = window\.__arkpileNewActivity\("face"\);/.test(seg),
+    "syncRefs unconditionally mints a face- activity (clobbers test)");
+  for (const m of [/api\("\/api\/bootstrap", \{ activityId: aid \}\)/,
+      /presign\("PUT", key, aid\)/, /activityId: aid,[\s\S]*?\/api\/refs|\/api\/refs[\s\S]*?activityId: aid/,
+      /beacon\("face-refs-done"[^;]*aid\)/])
+    assert(m.test(seg), "syncRefs missing explicit test activity: " + m);
+  /* Functional: the helper itself, extracted verbatim, recovers the
+     saved test id even after a face- activity clobbered current. */
+  const helper = shared.match(
+    /window\.__arkpileActiveTestActivity = \(\) => \{[\s\S]*?\n  \};/)[0];
+  const out = await evaluate(`(() => {
+    ${helper.replace(/`/g, "\\`")}
+    localStorage.setItem("arkpile_test_activity", JSON.stringify(
+      {aid:"test-golden123", label:"golden", at:Date.now()}));
+    window.__arkpileCurrentActivity = "face-clobbered123";
+    const recovered = window.__arkpileActiveTestActivity();
+    localStorage.setItem("arkpile_test_activity", JSON.stringify(
+      {aid:"test-golden123", label:"golden", at:Date.now()-3*3600e3}));
+    const expired = window.__arkpileActiveTestActivity();
+    localStorage.removeItem("arkpile_test_activity");
+    return {recovered, expired};
+  })()`);
+  assert(out.recovered === "test-golden123", "helper recovered " + out.recovered);
+  assert(out.expired === "", "expired marker still active: " + out.expired);
+  return "syncRefs reuses test aid explicitly; helper recovers clobbered current, expiry honoured";
 });
 
 const failed = results.filter(r => !r.ok);
