@@ -756,6 +756,57 @@ async function main() {
   });
 
 
+  await test("end-to-end trace: session/activity, test marker, timeline summary", async () => {
+    const sid = "s-e2e-" + RUN + "-trace";
+    const aid = "test-e2e-" + RUN + "-trace";
+    const label = "e2e-trace-" + RUN;
+    const hdr = { "X-ArkPile-Session": sid, "X-ArkPile-Activity": aid };
+    const mark = await api("/api/diag", { method: "POST", headers: hdr,
+      body: JSON.stringify({ stage: "test-start",
+        detail: "label=" + label + " name=secret-family.jpg seq=1",
+        session_id: sid, activity_id: aid, seq: 1 }) });
+    assert(mark.status === 200, "test-start " + mark.status);
+    assert(mark.body.trace && mark.body.trace.activity_id === aid,
+      "trace echo missing");
+    const pre = await api("/api/presign/batch", { method: "POST", headers: hdr,
+      body: JSON.stringify({ requests: [] }) });
+    assert(pre.status === 200, "presign batch " + pre.status);
+    const tl = await api("/api/admin/timeline?activity=" + aid + "&limit=50",
+      { headers: { "x-arkpile-test": testToken } });
+    assert(tl.status === 200, "timeline " + tl.status);
+    const stages = (tl.body.timeline || []).map(r => r.stage);
+    assert(stages.includes("test-start"), "client marker missing: " + stages);
+    assert(stages.includes("upload-presign-batch"),
+      "server stage missing: " + stages);
+    assert((tl.body.timeline || []).every(r => r.session_id === sid),
+      "session id not propagated");
+    assert(!JSON.stringify(tl.body.timeline).includes("secret-family"),
+      "filename not redacted");
+    const sum = (tl.body.summary.activities || [])[0];
+    assert(sum && sum.label === label && sum.count >= 2,
+      "summary wrong: " + JSON.stringify(sum));
+    const recent = await api("/api/admin/timeline/recent-test?label=" + label,
+      { headers: { "x-arkpile-test": testToken } });
+    assert(recent.body.test && recent.body.test.activity_id === aid,
+      "recent-test resolution failed");
+    const bogus = await fetch(BASE + "/api/boot-diag", { method: "POST",
+      headers: { "Content-Type": "application/json", ...hdr },
+      body: JSON.stringify({ stage: "bogus-xyz", detail: RUN,
+        session_id: sid, activity_id: aid }) });
+    const bogusBody = await bogus.json().catch(() => ({}));
+    assert(bogusBody.dropped === "stage", "boot allowlist not enforced");
+    const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
+    const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    for (const m of [/pruneDiag/, /diagRateOk/, /redactDetail/,
+      /auth-login-done/, /promote-start/, /face-ref-added/, /server-error/])
+      assert(m.test(worker), "worker trace missing " + m);
+    for (const m of [/__arkpileMarkTest/, /X-ArkPile-Session/,
+      /newActivity\("upload"\)/, /newActivity\("promote"\)/,
+      /newActivity\("auth"\)/, /newActivity\("face"\)/])
+      assert(m.test(shared), "shared trace missing " + m);
+    return "client+server timeline under one activity, label=" + label;
+  });
+
   await test("token mint batch (one bad hash cannot kill batch)", async () => {
     const good = sha256(Buffer.from(RUN + "tokbatch"));
     const r = await api("/api/upload-token/batch", { method: "POST",

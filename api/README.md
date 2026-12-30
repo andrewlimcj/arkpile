@@ -1,61 +1,19 @@
-# ArkPile API — shared pile (Cloudflare Worker + D1 + S3)
+# ArkPile API + shared app (Phase 1)
 
-The shared-mode backend for ArkPile. One Worker serves the app and API
-same-origin (passkeys require this); photo/video bytes travel phone ↔ S3
-directly via presigned URLs and never pass through Cloudflare. Face
-detection and face descriptors stay on each device — only tags, face-box
-coordinates, and reference-photo crops sync.
+Live: https://arkpile-api.ndrewlcj.workers.dev/ — app + API same origin.
+Local-only app stays at https://andrewlimcj.github.io/arkpile/ untouched.
 
-## Architecture
-
-- `worker.js` — API + auth + serving. Proxies the published static app
-  (GitHub Pages build), widens CSP only for the S3 bucket and the model
-  host, injects `shared.js`. Passkey (WebAuthn) invite-only registration,
-  30-day HttpOnly session cookie, admin invite minting. Session-gated
-  presigned S3 URLs (single + batch + multipart), shared catalog API with
-  manual-beats-auto tag merging, descriptor fields stripped server-side.
-- `shared.js` — client shared-mode layer injected into the app: auth
-  overlay, shared chip + background status bar, pull/push sync, parallel
-  uploads with dedupe, preview backfill, face-reference sync (crops up,
-  descriptors generated locally on each device).
-- `schema.sql`, `schema-phase1.sql` — D1 catalog schema (items, people,
-  memories, events, users, credentials, sessions, invites, face_refs).
-- `deploy.py` — bundles `shared.js` + icons into `worker.js` and deploys
-  via the Cloudflare API. `cf_call.py` — generic Cloudflare API helper.
-
-Storage: one private S3 bucket (`staging/`, `previews/`,
-`face-references/`, `rejects/`, `manifest/`, `archive/`), versioning on,
-public access blocked, TLS-only, rejects expire after 90 days. The Worker
-IAM user has no delete permission on `archive/`.
-
-## Setup (your own stack)
-
-1. Create the S3 bucket (private, versioning, SSE-S3, CORS for your web
-   origin: PUT/GET/HEAD, expose ETag) and a scoped IAM user for the Worker
-   (Put/Get/Head on the prefixes above; no DeleteObject on `archive/`).
-2. Create a D1 database and apply `schema.sql` then `schema-phase1.sql`.
-3. Set Worker secrets (names only — values never in code):
-   - `AWS_ACCESS_KEY_ID`
-   - `AWS_SECRET_ACCESS_KEY`
-   - `TEST_TOKEN` (bootstrap invite minting; rotate/disable after setup)
-4. Bind D1 as `DB` on the Worker.
-5. Configure constants at the top of `worker.js` (bucket, region, app
-   source URL) for your deployment.
-6. Deploy: set `CLOUDFLARE_ACCOUNT_ID` and `ARKPILE_D1_DATABASE_ID`
-   environment variables, then run `python3 deploy.py` (adapt its
-   Cloudflare auth to your own API token).
-7. Mint the first invite: `POST /api/admin/invites` with the
-   `x-arkpile-test` header, or from a signed-in admin session. Invite
-   codes are hashed, single-use, 7-day.
-
-## Notes
-
-- Single-household by design: invite-only, one shared catalog, no
-  multi-tenancy. Each family runs its own stack.
-- Uploads are parallel (6 concurrent, adaptive), multipart above 25 MB,
-  hash-deduped before transfer. Catalog rows are created as soon as an
-  original lands; orphaned originals reconcile on next app open.
-- No licence file yet — all rights reserved by default.
+- `worker.js` — API, passkey auth, presign, serves app (proxied from
+  GitHub Pages build; CSP widened only for S3 bucket + github.io models)
+- `shared.js` — injected shared-mode client (auth overlay, sync, upload,
+  reference sync). Bundled into worker.js by `deploy.py`.
+- `schema.sql` / `schema-phase1.sql` — D1 arkpile-catalog schema
+- Deploy: `python3 deploy.py` (Cloudflare API via custom.cloudflare)
+- Bootstrap invites: POST /api/admin/invites with x-arkpile-test header
+  (TEST_TOKEN secret) or signed-in admin session. Codes hashed, 7-day,
+  single-use. Add-device: signed-in user re-registers via invite for
+  existing name or register/options with session.
+- Face descriptors never sync; server strips desc fields defensively.
 
 ## Versioning
 
@@ -73,3 +31,42 @@ is kept for diagnostics/cache-busting only and does not affect precedence.
 builds map to `v1.N.0`. The version lives in `APP_VERSION` in `worker.js`
 and surfaces in the chip, `/health` (`version`, `version_label`, `build`,
 `full_version`), response headers, and diagnostic beacons.
+
+## End-to-end trace diagnostics (v1.46.0)
+
+Every page load has a session id (`s-…`, minted in the boot script);
+every upload batch, face run, Promote, auth attempt, sync and labelled
+test has an activity id (`upload-…`, `face-…`, `promote-…`, `auth-…`,
+`test-…`). Client beacons (`/api/diag`, `/api/boot-diag`) carry both
+ids + a per-session sequence number; `api()` sends both as
+`X-ArkPile-Session` / `X-ArkPile-Activity` headers on every request,
+and server routes log their side (auth, presign/multipart, item
+create/update events, preview attach, Promote/Unpromote, manifest,
+rejects, face refs, bootstrap, server errors) under the same ids in
+D1 `upload_log` (structured `session_id`/`activity_id`/`stage`/`source`
+columns) merged with family `events`.
+
+Admin timeline (admin session or test token):
+
+- `GET /api/admin/timeline?activity=<id>` — one activity, client+server, ordered
+- `GET /api/admin/timeline?session=<id>` — whole page-load session
+- `GET /api/admin/timeline/recent-test` — latest labelled test
+- `GET /api/admin/timeline/recent-test?label=<label>` — test by label
+- Filters: `stage`, `kind`, `hash` (prefix), `since`, `until`,
+  `limit` (≤1000), `order=asc|desc`. Response includes a per-activity
+  `summary` (label, first/last, count, errors, stages).
+  `/api/admin/upload-log` is the same handler (back-compat).
+
+Mark a test from the Activity panel ("Mark test start", label prompt)
+or `window.__arkpileMarkTest("upload-5-photos")`; then do the test and
+ask for the recent-test timeline. `window.__arkpileTrace()` shows the
+current ids.
+
+Privacy/retention: diag detail is redacted server-side (filenames and
+emails stripped, hash prefixes only), diag auth is `diag:u-<id-prefix>`
+not a name, boot-diag stages are allowlisted and rate-capped per
+IP-hash (IP never stored), authenticated diag is rate-capped per user.
+Nightly cron prunes diag rows after 30 days, other upload_log after
+90 days, invariant/error/fail stages after 180 days
+(`POST /api/admin/diag/prune` runs it manually). Family activity
+events are kept as pile history.

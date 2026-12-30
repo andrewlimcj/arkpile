@@ -9453,6 +9453,13 @@ function videoPlayableSrc(x){
   return videoStreamSrc(x)||x.url||"";
 }
 async function analyseBatch(manual,opts){
+  /* One activity id for the whole face run: every face-* beacon and
+     same-origin bytes fetch in this run shares it in the timeline. */
+  const __prevActivity=window.__arkpileCurrentActivity;
+  const __faceActivity=window.__arkpileNewActivity
+    ?window.__arkpileNewActivity("face"):null;
+  if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-start",
+    "manual="+!!manual);
   prepareFaceQueue();
   if(state.enrolBusy){
     if(manual)faceStatus('<p class="muted">Still checking references — one moment.</p>');
@@ -9921,6 +9928,8 @@ async function analyseBatch(manual,opts){
     " pausedHidden="+pausedHidden+" queued="+queueAfter.queued+
     " unchecked="+pileCounts().unchecked.length+
     " elapsedMs="+runElapsedMs);
+  if(__faceActivity&&window.__arkpileCurrentActivity===__faceActivity)
+    window.__arkpileCurrentActivity=__prevActivity;
   updateSteps();renderBatchSummary();renderLibrary();
   if(state.step==="piles")renderPiles();
   if(state.step==="tag")renderTag();

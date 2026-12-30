@@ -9,6 +9,32 @@
   document.documentElement.classList.add("arkpile-shared-mode");
   const $s = sel => document.querySelector(sel);
   let me = null, applyingRemote = false, pollTimer = null;
+  /* End-to-end trace ids: session per page load (minted in boot
+     script), activity per upload/face/Promote/auth/test run. */
+  if (!window.__arkpileSessionId)
+    window.__arkpileSessionId = "s-" + Date.now().toString(36) + "-" +
+      Math.random().toString(36).slice(2, 12);
+  if (!window.__arkpileCurrentActivity)
+    window.__arkpileCurrentActivity = window.__arkpileSessionId;
+  if (!window.__arkpileNewActivity)
+    window.__arkpileNewActivity = kind => {
+      const id = String(kind || "act").replace(/[^a-z0-9-]/gi, "").slice(0, 16) +
+        "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+      window.__arkpileCurrentActivity = id; return id;
+    };
+  window.__arkpileTrace = () => ({ session_id: window.__arkpileSessionId,
+    activity_id: window.__arkpileCurrentActivity });
+  /* Labelled test marker: Andrew taps/asks "debug my recent test",
+     everything after this beacon shares the test activity id until
+     the next activity starts, and admin timeline can fetch it by
+     label or as the most recent test. */
+  window.__arkpileMarkTest = label => {
+    const clean = String(label || "test").replace(/[^A-Za-z0-9 _-]/g, "")
+      .trim().slice(0, 60) || "test";
+    const aid = window.__arkpileNewActivity("test");
+    try { beacon("test-start", "label=" + clean.replace(/\s+/g, "-"), true, aid); } catch (e) {}
+    return aid;
+  };
   const pendingPush = new Map();       // hash -> {entry, timer}
   const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]")); window.__arkpileKnownRemote = knownRemote;
   window.__arkpileIsShared = hash => knownRemote.has(hash);
@@ -609,12 +635,27 @@
   }
   async function api(path, opts) {
     opts = opts || {};
+    const activityId = opts.activityId || window.__arkpileCurrentActivity;
     if (!opts.signal && typeof AbortSignal !== "undefined" && AbortSignal.timeout)
       opts = { ...opts, signal: AbortSignal.timeout(20000) };
-    const r = await fetch(path, { credentials: "same-origin", ...opts,
-      headers: { "Content-Type": "application/json", ...(opts && opts.headers || {}) } });
+    const { activityId: _aid, ...fetchOpts } = opts;
+    let r;
+    try {
+      r = await fetch(path, { credentials: "same-origin", ...fetchOpts,
+        headers: { "Content-Type": "application/json",
+          "X-ArkPile-Session": window.__arkpileSessionId,
+          "X-ArkPile-Activity": activityId,
+          ...(opts && opts.headers || {}) } });
+    } catch (e) {
+      try { beacon("api-error", path.split("?")[0] + " " + friendly(e), true, activityId); } catch (_) {}
+      throw e;
+    }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+    if (!r.ok) {
+      try { beacon("api-error", path.split("?")[0] + " HTTP " + r.status +
+        " " + String(data.error || "").slice(0, 80), true, activityId); } catch (_) {}
+      throw new Error(data.error || ("HTTP " + r.status));
+    }
     return data;
   }
   /* Viewer Download original: fresh presigned GET (archive after
@@ -660,7 +701,10 @@
      original kept); merge the returned item and re-render every
      promoted-only surface so it leaves Library/Memories/Search. */
   window.__arkpileUnpromote = async hash => {
-    const out = await api("/api/items/" + hash + "/unpromote", { method: "POST", body: "{}" });
+    const aid = window.__arkpileNewActivity("promote");
+    beacon("promote-start", "unpromote", true, aid);
+    const out = await api("/api/items/" + hash + "/unpromote", { method: "POST", body: "{}", activityId: aid });
+    beacon("promote-done", "unpromote", true, aid);
     if (out.item) mergeItems([out.item]);
     try {
       if (typeof renderLibrary === "function") renderLibrary(true);
@@ -675,15 +719,27 @@
      in upload_log (kind=diag) so a hang is diagnosable without the phone.
      Fire-and-forget, throttled, never blocks or throws. */
   const beaconSeen = new Map();
-  function beacon(stage, detail, force) {
+  function beacon(stage, detail, force, activityId) {
     try {
       const now = Date.now();
-      if (!force && now - (beaconSeen.get(stage) || 0) < 10000) return;
-      beaconSeen.set(stage, now);
+      const aid = activityId || window.__arkpileCurrentActivity ||
+        window.__arkpileSessionId;
+      const key = stage + "|" + aid;
+      if (!force && now - (beaconSeen.get(key) || 0) < 10000) return;
+      beaconSeen.set(key, now);
+      window.__arkpileBeaconSeq = (window.__arkpileBeaconSeq || 0) + 1;
       fetch("/api/diag", { method: "POST", credentials: "same-origin", keepalive: true,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stage, version: window.__arkpileVersion || "", build: window.__arkpileBuild || "", detail: String(detail || "").slice(0, 260),
-          hidden: !!document.hidden, vis: document.visibilityState || "" }) }).catch(() => {});
+        headers: { "Content-Type": "application/json",
+          "X-ArkPile-Session": window.__arkpileSessionId,
+          "X-ArkPile-Activity": aid },
+        body: JSON.stringify({ stage, version: window.__arkpileVersion || "",
+          build: window.__arkpileBuild || "",
+          detail: String(detail || "").slice(0, 260),
+          session_id: window.__arkpileSessionId, activity_id: aid,
+          seq: window.__arkpileBeaconSeq,
+          elapsed_ms: window.__arkpileBootAt ? now - window.__arkpileBootAt : 0,
+          hidden: !!document.hidden, vis: document.visibilityState || "" }) })
+        .catch(() => {});
     } catch (e) {}
   }
   window.__arkpileBeacon = beacon;
@@ -730,6 +786,8 @@
     const errEl = ov.querySelector("#sh-err");
     ov.querySelector("#sh-login").onclick = async ev => {
       ev.target.disabled = true; errEl.textContent = "";
+      const aid = window.__arkpileNewActivity("auth");
+      beacon("auth-start", "login", true, aid);
       try {
         const { challenge_id, options } = await api("/api/auth/login/options", { method: "POST", body: "{}" });
         options.challenge = b64urlToBuf(options.challenge);
@@ -740,13 +798,17 @@
           authenticatorData: bufToB64url(cred.response.authenticatorData),
           signature: bufToB64url(cred.response.signature),
         })});
-        me = out.user; ov.remove(); startShared();
-      } catch (e) { errEl.textContent = friendly(e); ev.target.disabled = false; }
+        me = out.user; beacon("auth-done", "login", true, aid);
+        ov.remove(); startShared();
+      } catch (e) { beacon("auth-fail", "login " + friendly(e), true, aid);
+        errEl.textContent = friendly(e); ev.target.disabled = false; }
     };
     ov.querySelector("#sh-register").onclick = async ev => {
       const invite = ov.querySelector("#sh-invite").value.trim();
       if (!invite) { errEl.textContent = "Enter your invite code first."; return; }
       ev.target.disabled = true; errEl.textContent = "";
+      const aid = window.__arkpileNewActivity("auth");
+      beacon("auth-start", "register", true, aid);
       try {
         const { challenge_id, options, name } = await api("/api/auth/register/options",
           { method: "POST", body: JSON.stringify({ invite }) });
@@ -761,8 +823,10 @@
           attestationObject: bufToB64url(cred.response.attestationObject),
           transports: cred.response.getTransports ? cred.response.getTransports() : [],
         })});
-        me = out.user; ov.remove(); banner("Welcome, " + me.name + " ✓", 3000); startShared();
-      } catch (e) { errEl.textContent = friendly(e); ev.target.disabled = false; }
+        me = out.user; beacon("auth-done", "register", true, aid);
+        ov.remove(); banner("Welcome, " + me.name + " ✓", 3000); startShared();
+      } catch (e) { beacon("auth-fail", "register " + friendly(e), true, aid);
+        errEl.textContent = friendly(e); ev.target.disabled = false; }
     };
   }
   function friendly(e) {
@@ -796,16 +860,56 @@
         panel.style.cssText = "position:fixed;left:12px;right:12px;top:64px;z-index:9001;background:#fffdf7;color:#2b2620;border:1px solid #e2d5b8;border-radius:16px;padding:16px;box-shadow:0 12px 32px rgba(61,54,39,.22);max-height:60vh;overflow:auto;overscroll-behavior:contain;font:15px inherit";
         document.body.appendChild(panel); }
       panel.style.display = "block";
-      panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Faces: " + (localStorage.getItem("arkpile_faces_synced_at") ? "last synced " + new Date(localStorage.getItem("arkpile_faces_synced_at")).toLocaleString() : "not synced yet on this device") + "</p><p>Loading…</p>";
+      panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Faces: " + (localStorage.getItem("arkpile_faces_synced_at") ? "last synced " + new Date(localStorage.getItem("arkpile_faces_synced_at")).toLocaleString() : "not synced yet on this device") + "</p>" +
+        "<p style=\"font-size:12px;opacity:.75\">Session " + window.__arkpileSessionId +
+        "<br>Activity " + window.__arkpileCurrentActivity + "</p>" +
+        '<button id="sh-mark-test" class="cancel-btn" style="margin:4px 0">Mark test start</button>' +
+        '<div id="sh-trace-summary"></div><p>Loading…</p>';
+      const markBtn = panel.querySelector("#sh-mark-test");
+      if (markBtn) markBtn.onclick = () => {
+        const label = prompt("Test label (e.g. upload-5-photos)", "test");
+        if (label == null) return;
+        const aid = window.__arkpileMarkTest(label);
+        banner("Test marked — " + aid, 5000);
+        panel.querySelector("#sh-trace-summary").innerHTML =
+          "<p style=\"font-size:12px\">Test activity <b>" + aid +
+          "</b> — do the test now, then ask Luna to debug your recent test.</p>";
+      };
       try {
         const out = await api("/api/bootstrap?lite=1");
         const rows = (out.activity || []).slice(0, 30).map(a =>
           "<div style=\"padding:8px 0;border-top:1px solid #eee3cb\">" +
           (a.actor || "Someone") + " · " + (a.action || "") +
           "<div style=\"opacity:.65;font-size:12px\">" + (a.created_at || "") + "</div></div>").join("");
+        const traceHtml = "<p style=\"font-size:12px;opacity:.75\">Session " +
+          window.__arkpileSessionId + "<br>Activity " +
+          window.__arkpileCurrentActivity + "</p>" +
+          '<button id="sh-mark-test" class="cancel-btn" style="margin:4px 0">Mark test start</button>' +
+          '<div id="sh-trace-summary"></div>';
         panel.innerHTML = "<strong>Activity</strong><p>" + syncCountLabel() + "</p><p>Faces: " + (localStorage.getItem("arkpile_faces_synced_at") ? "last synced " + new Date(localStorage.getItem("arkpile_faces_synced_at")).toLocaleString() : "not synced yet on this device") + "</p>" +
-          (rows || "<p>No activity yet.</p>") +
+          traceHtml + (rows || "<p>No activity yet.</p>") +
           '<button id="sh-activity-close" class="cancel-btn" style="margin-top:12px">Close</button>';
+        const mb = panel.querySelector("#sh-mark-test");
+        if (mb) mb.onclick = () => {
+          const label = prompt("Test label (e.g. upload-5-photos)", "test");
+          if (label == null) return;
+          const aid = window.__arkpileMarkTest(label);
+          banner("Test marked — " + aid, 5000);
+          panel.querySelector("#sh-trace-summary").innerHTML =
+            "<p style=\"font-size:12px\">Test activity <b>" + aid +
+            "</b> — do the test now, then ask Luna to debug your recent test.</p>";
+        };
+        if (me && me.is_admin) {
+          api("/api/admin/timeline/recent-test?limit=200").then(t => {
+            const el = panel.querySelector("#sh-trace-summary");
+            if (!el || !t || !t.summary) return;
+            const a = (t.summary.activities || [])[0];
+            el.innerHTML = a ? "<p style=\"font-size:12px\">Recent test <b>" +
+              (a.label || a.activity_id) + "</b>: " + a.count + " events, " +
+              a.errors + " errors<br>" + a.first + " → " + a.last + "</p>"
+              : "<p style=\"font-size:12px\">No marked test yet.</p>";
+          }).catch(() => {});
+        }
       } catch (e) { panel.innerHTML = "<strong>Activity</strong><p>Couldn't load activity.</p>"; }
       const c = panel.querySelector("#sh-activity-close");
       if (c) c.onclick = () => { panel.style.display = "none"; };
@@ -1745,7 +1849,9 @@
     }
     uploading = true; window.__arkpileUploading = true;
     uploadStartedAt = Date.now(); lastUploadProgressAt = Date.now();
-    beacon("upload-start", "");
+    const prevActivity = window.__arkpileCurrentActivity;
+    const uploadAid = window.__arkpileNewActivity("upload");
+    beacon("upload-start", "", true, uploadAid);
     setTask("upload", "Preparing upload…");
     try {
       do { uploadAgain = false; await uploadBatch(); } while (uploadAgain);
@@ -1754,6 +1860,9 @@
         () => uploadNewItems().catch(() => {}), "Retry", "upload-start:" + friendly(e));
       banner("Upload couldn't start — " + friendly(e), 6000);
     } finally {
+      beacon("upload-activity-done", "", true, uploadAid);
+      if (window.__arkpileCurrentActivity === uploadAid)
+        window.__arkpileCurrentActivity = prevActivity;
       uploading = false; window.__arkpileUploading = false;
       window.dispatchEvent(new Event("arkpile:upload-done"));
       renderStatusBar();
@@ -2145,13 +2254,17 @@
     const promoteBtn = host.querySelector("#btn-shared-promote");
     if (promoteBtn) promoteBtn.onclick = async () => {
       promoteBusy = true; renderSharedPromote();
+      const aid = window.__arkpileNewActivity("promote");
+      beacon("promote-start", "eligible=" + eligible, true, aid);
       try {
-        const out = await api("/api/promote", { method: "POST", body: "{}" });
+        const out = await api("/api/promote", { method: "POST", body: "{}", activityId: aid });
+        beacon("promote-done", "promoted=" + out.promoted + " skipped=" + out.skipped, true, aid);
         banner("Promoted " + out.promoted + " to Glacier ✓" +
           (out.unreviewed_auto ? " · " + out.unreviewed_auto + " unreviewed auto-tags excluded" : "") +
           (out.unchecked_faces ? " · " + out.unchecked_faces + " not face-checked yet, excluded" : ""), 6000);
         await pull(false).catch(() => {});
-      } catch (e) { banner("Promote failed — " + friendly(e), 6000); }
+      } catch (e) { beacon("promote-fail", friendly(e), true, aid);
+        banner("Promote failed — " + friendly(e), 6000); }
       promoteBusy = false; renderSharedPromote();
       try { renderLibrary(true); renderPiles(); } catch (e) {}
     };
@@ -2222,6 +2335,8 @@
 
   /* ---------- face reference sync (D2) ---------- */
   async function syncRefs() {
+    const aid = window.__arkpileNewActivity("face");
+    beacon("face-refs-start", "", true, aid);
     try {
       setStatus("Syncing faces…", true);
       setTask("faces", "Syncing face references…");
@@ -2483,6 +2598,7 @@
     cleanupBackgroundUploadOnce().catch(() => {});
     setStatus("Loading shared pile…", true);
     window.__arkpileBootStage = "sync";
+    window.__arkpileNewActivity("sync");
     beacon("boot-sync-start", "catalog=" + state.catalog.size, true);
     /* Let the shell paint (dismissing the PWA splash) before sync/merge/
        render can block the main thread. */

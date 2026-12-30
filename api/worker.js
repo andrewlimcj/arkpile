@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.45.2";
+const APP_VERSION = "1.46.0";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20261230.upload-materialize";
+const APP_BUILD = "20261230.trace-e2e";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -162,11 +162,212 @@ async function stagingKeyFor(env, hash) {
 /* Same-origin upload proxy: streams body to S3, UNSIGNED-PAYLOAD,
    no whole-file buffering. Cloudflare request-body cap is 100MB on
    Free/Pro, so proxy cap 95MB; larger uses foreground multipart. */
-async function logUpload(env, req, hash, status, reason, auth) {
-  try { await env.DB.prepare("INSERT INTO upload_log (ts,hash_prefix,status,reason,content_type,content_length,auth,kind) VALUES (?,?,?,?,?,?,?,?)")
-    .bind(nowISO(), String(hash||"").slice(0,12), status, String(reason||"").slice(0,300),
-      (req.headers.get("Content-Type")||"").slice(0,80), Number(req.headers.get("Content-Length")||new URL(req.url).searchParams.get("size")||0),
-      auth||"", String(auth||"").startsWith("diag:") ? "diag" : (new URL(req.url).searchParams.get("kind")||"original")).run(); } catch(e) {}
+/* ---------- end-to-end trace (v1.46.0) ----------
+   Every page load gets a session id (sid, minted in the boot script
+   before any other JS) and every user activity (upload batch, face
+   run, Promote, auth attempt, sync) an activity id (aid). Client
+   beacons carry both; api() sends both as headers on every request;
+   server routes log their side under the same ids, so one timeline
+   query reconstructs client + server activity in order. IDs are
+   random, carry no personal data, and are sanitised server-side. */
+const TRACE_ID_RE = /^[A-Za-z][A-Za-z0-9-]{7,63}$/;
+const sanitizeTraceId = v => TRACE_ID_RE.test(String(v || "")) ? String(v) : "";
+function newTraceId(prefix) {
+  return prefix + "-" + Date.now().toString(36) + "-" + rand(9).replace(/[^A-Za-z0-9]/g, "").slice(0, 10).toLowerCase();
+}
+function traceFrom(req, body) {
+  const b = body || {};
+  const session = sanitizeTraceId(req.headers.get("x-arkpile-session") || b.session_id || b.sid) || newTraceId("s");
+  const activity = sanitizeTraceId(req.headers.get("x-arkpile-activity") || b.activity_id || b.aid) || session;
+  return { session, activity };
+}
+const traceHeaders = t => t ? { "X-ArkPile-Session": t.session, "X-ArkPile-Activity": t.activity } : {};
+/* Privacy: diag detail is counts/timings/stages only. Strip filenames
+   and emails server-side even if a client beacon includes them, so
+   retention never accumulates personal identifiers. Hash prefixes
+   (already in hash_prefix) are enough to correlate an item. */
+function redactDetail(detail) {
+  return String(detail || "")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]")
+    .replace(/\b(name|file|filename)=[^\s]+/gi, "$1=[file]")
+    .replace(/\b[^\s/]+\.(?:jpe?g|png|gif|webp|heic|heif|avif|mp4|mov|m4v|webm|3gp)\b/gi, "[file]")
+    .slice(0, 300);
+}
+let traceSchemaAt = 0;
+async function ensureTraceSchema(env) {
+  if (Date.now() - traceSchemaAt < 3600e3) return;
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS upload_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, hash_prefix TEXT,
+      status INTEGER, reason TEXT, content_type TEXT,
+      content_length INTEGER, auth TEXT, kind TEXT)`).run();
+    for (const table of ["upload_log", "events"]) {
+      const cols = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
+      const have = new Set((cols.results || []).map(c => c.name));
+      for (const [name, type] of [["session_id","TEXT"],["activity_id","TEXT"],
+          ["stage","TEXT"],["source","TEXT"]])
+        if (!have.has(name))
+          await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`).run();
+    }
+    await env.DB.batch([
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_upload_log_session ON upload_log(session_id,id)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_upload_log_activity ON upload_log(activity_id,id)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_upload_log_ts ON upload_log(ts)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_upload_log_stage ON upload_log(stage,ts)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id,id)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_events_activity ON events(activity_id,id)"),
+    ]);
+    traceSchemaAt = Date.now();
+  } catch (e) { /* tracing must never break the action */ }
+}
+async function logTrace(env, req, o) {
+  try {
+    await ensureTraceSchema(env);
+    const t = o.trace || {};
+    await env.DB.prepare(`INSERT INTO upload_log
+      (ts,hash_prefix,status,reason,content_type,content_length,auth,kind,session_id,activity_id,stage,source)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(nowISO(), String(o.hash || "").slice(0, 12), o.status || 0,
+        redactDetail(o.detail),
+        req ? (req.headers.get("Content-Type") || "").slice(0, 80) : "",
+        req ? Number(req.headers.get("Content-Length") ||
+          new URL(req.url).searchParams.get("size") || 0) : 0,
+        o.auth || "", o.kind || "diag",
+        t.session || "", t.activity || "",
+        String(o.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 48),
+        o.source || "server").run();
+  } catch (e) { /* tracing must never break the action */ }
+}
+async function logUpload(env, req, hash, status, reason, auth, trace) {
+  const isDiag = String(auth || "").startsWith("diag:");
+  await logTrace(env, req, { hash, status, detail: reason, auth, trace,
+    kind: isDiag ? "diag" : (new URL(req.url).searchParams.get("kind") || "original"),
+    stage: isDiag ? String(reason || "").split(":")[0] : "upload-proxy",
+    source: isDiag ? "client" : "server" });
+}
+/* Retention: heartbeat/boot/diag rows are operational, not history.
+   Nightly cron prunes diag 30d, other upload_log 90d, invariant /
+   error stages 180d. Family activity events are kept (they are the
+   pile's history) with trace ids for correlation. */
+async function pruneDiag(env) {
+  await ensureTraceSchema(env);
+  const cut = days => new Date(Date.now() - days * 864e5).toISOString();
+  const runs = [
+    ["diag30", "DELETE FROM upload_log WHERE kind='diag' AND stage NOT LIKE '%invariant%' AND stage NOT LIKE '%error%' AND stage NOT LIKE '%fail%' AND ts<?", cut(30)],
+    ["log90", "DELETE FROM upload_log WHERE kind<>'diag' AND ts<?", cut(90)],
+    ["alert180", "DELETE FROM upload_log WHERE kind='diag' AND (stage LIKE '%invariant%' OR stage LIKE '%error%' OR stage LIKE '%fail%') AND ts<?", cut(180)],
+  ];
+  const out = {};
+  for (const [name, sql, when] of runs) {
+    const r = await env.DB.prepare(sql).bind(when).run().catch(() => null);
+    out[name] = r && r.meta ? (r.meta.changes || 0) : 0;
+  }
+  return out;
+}
+/* Boot-diag is unauthenticated by necessity (pre-login crash
+   capture): allowlisted stages only + per-IP-hash rate cap held in
+   isolate memory (IP itself is never stored). */
+const BOOT_STAGE_RE = /^(shell|painted|error|rejection|watchdog-[a-z-]+|catalog-[a-z-]+|boot-[a-z-]+|sync[a-z-]*|merge-[a-z-]+|render[a-z-]*|post-sync|heartbeat|e2e)$/;
+const diagRate = new Map();
+async function diagRateOk(req, bucket, limit) {
+  try {
+    const ip = req.headers.get("cf-connecting-ip") || "unknown";
+    const key = bucket + ":" + (await sha256hex(ip)).slice(0, 16);
+    const now = Date.now(), win = diagRate.get(key);
+    if (!win || now - win.at > 60e3) { diagRate.set(key, { at: now, n: 1 }); return true; }
+    if (++win.n > limit) return false;
+    if (diagRate.size > 5000) diagRate.clear();
+    return true;
+  } catch (e) { return true; }
+}
+/* Admin timeline: one merged, filterable, ordered view of client
+   beacons (upload_log) + server/family events under the same
+   session/activity ids. Filters: session, activity, stage, kind,
+   hash (prefix), since, until, limit (<=1000), order asc|desc. */
+async function adminTimeline(env, u) {
+  await ensureTraceSchema(env);
+  const q = n => String(u.searchParams.get(n) || "").slice(0, 80);
+  /* Recent labelled test: resolve the latest test-start marker (or a
+     label match) to its activity id, then return that activity's
+     whole client+server timeline. This is the "debug my recent
+     test" query: no timestamp archaeology. */
+  let testMarker = null;
+  if (u.searchParams.get("recent_test") || q("label") ||
+      u.pathname.endsWith("/recent-test")) {
+    const label = q("label").replace(/\s+/g, "-");
+    testMarker = label
+      ? await env.DB.prepare(`SELECT * FROM upload_log WHERE stage='test-start'
+          AND reason LIKE ? ORDER BY id DESC LIMIT 1`)
+          .bind("%label=" + label + "%").first()
+      : await env.DB.prepare(`SELECT * FROM upload_log WHERE stage='test-start'
+          ORDER BY id DESC LIMIT 1`).first();
+    if (!testMarker)
+      return { ok: true, count: 0, test: null, summary: { activities: [] },
+        timeline: [], log: [] };
+  }
+  const limit = Math.min(1000, Math.max(1, Number(u.searchParams.get("limit")) || 200));
+  const asc = u.searchParams.get("order") !== "desc";
+  const where = [], binds = [], ewhere = [], ebinds = [];
+  const add = (sql, esql, v) => { where.push(sql); binds.push(v); if (esql) { ewhere.push(esql); ebinds.push(v); } };
+  if (q("session")) add("session_id=?", "session_id=?", q("session"));
+  const activityFilter = q("activity") ||
+    (testMarker ? testMarker.activity_id : "");
+  if (activityFilter) add("activity_id=?", "activity_id=?", activityFilter);
+  if (q("stage")) add("(stage=? OR stage LIKE ?)", "action=?", q("stage"));
+  if (q("stage")) { binds.push(q("stage") + "%"); }
+  if (q("kind")) { where.push("kind=?"); binds.push(q("kind")); }
+  if (q("hash")) add("hash_prefix LIKE ?", "hash LIKE ?", q("hash").slice(0, 12) + "%");
+  if (q("since")) add("ts>=?", "created_at>=?", q("since"));
+  if (q("until")) add("ts<=?", "created_at<=?", q("until"));
+  const dir = asc ? "ASC" : "DESC";
+  const logSql = "SELECT * FROM upload_log" +
+    (where.length ? " WHERE " + where.join(" AND ") : "") +
+    ` ORDER BY id ${dir} LIMIT ?`;
+  const logRows = (await env.DB.prepare(logSql).bind(...binds, limit).all()).results || [];
+  let eventRows = [];
+  if (!q("kind") || q("kind") === "event") {
+    const evSql = "SELECT * FROM events" +
+      (ewhere.length ? " WHERE " + ewhere.join(" AND ") : "") +
+      ` ORDER BY id ${dir} LIMIT ?`;
+    eventRows = (await env.DB.prepare(evSql).bind(...ebinds, limit).all()).results || [];
+  }
+  const timeline = [
+    ...logRows.map(r => ({ ts: r.ts, source: r.source || (r.kind === "diag" ? "client" : "server"),
+      stage: r.stage || "", kind: r.kind || "", session_id: r.session_id || "",
+      activity_id: r.activity_id || "", hash_prefix: r.hash_prefix || "",
+      status: r.status, actor: r.auth || "", detail: r.reason || "" })),
+    ...eventRows.map(r => ({ ts: r.created_at, source: "server", stage: r.action || "",
+      kind: "event", session_id: r.session_id || "", activity_id: r.activity_id || "",
+      hash_prefix: String(r.hash || "").slice(0, 12), status: 0,
+      actor: r.actor || "", detail: redactDetail(r.detail || "") })),
+  ].sort((a, b) => asc ? String(a.ts).localeCompare(String(b.ts))
+                       : String(b.ts).localeCompare(String(a.ts)));
+  const sliced = timeline.slice(0, limit);
+  /* Summary grouped by activity: label (from test-start), span,
+     event/error counts, stage list — the at-a-glance debug read. */
+  const byActivity = new Map();
+  for (const r of sliced) {
+    const key = r.activity_id || r.session_id || "(none)";
+    if (!byActivity.has(key)) byActivity.set(key, {
+      activity_id: r.activity_id, session_id: r.session_id, label: "",
+      first: r.ts, last: r.ts, count: 0, errors: 0, stages: [] });
+    const a = byActivity.get(key);
+    a.count++; a.last = r.ts;
+    if (r.stage && !a.stages.includes(r.stage)) a.stages.push(r.stage);
+    if (/error|fail|invariant/.test(r.stage) || r.status >= 400) a.errors++;
+    const lm = String(r.detail || "").match(/label=([A-Za-z0-9_-]+)/);
+    if (r.stage === "test-start" && lm) a.label = lm[1];
+  }
+  return { ok: true, count: sliced.length,
+    test: testMarker ? { activity_id: testMarker.activity_id,
+      session_id: testMarker.session_id, started_at: testMarker.ts,
+      detail: testMarker.reason } : null,
+    summary: { activities: [...byActivity.values()] },
+    filters: { session: q("session"), activity: activityFilter, stage: q("stage"),
+      kind: q("kind"), hash: q("hash"), label: q("label"),
+      recent_test: !!testMarker, since: q("since"), until: q("until"),
+      limit, order: asc ? "asc" : "desc" },
+    timeline: sliced, log: logRows };
 }
 async function uploadToken(env, hash, name, exp) {
   const secret = env.TEST_TOKEN || env.AWS_SECRET_ACCESS_KEY || "arkpile";
@@ -232,11 +433,11 @@ async function proxyUploadInner(env, req, hash, url) {
   if (!r.ok) return err("s3 upload " + r.status, 502);
   return json({ ok: true, key, size: bodyLen });
 }
-async function proxyUpload(env, req, hash, url, auth) {
+async function proxyUpload(env, req, hash, url, auth, trace) {
   const res = await proxyUploadInner(env, req, hash, url);
   let reason = "ok";
   if (!res.ok) { try { reason = (await res.clone().json()).error || res.status; } catch(e) { reason = res.status; } }
-  await logUpload(env, req, hash, res.status, reason, auth);
+  await logUpload(env, req, hash, res.status, reason, auth, trace);
   return res;
 }
 const KEY_RE = /^(staging|previews|face-references|rejects|manifest|archive)\/[A-Za-z0-9._\-/]+$/;
@@ -363,10 +564,18 @@ async function createSession(env, userId, label) {
     .bind(await sha256hex(token), userId, expires, nowISO(), label || "").run();
   return `arkpile_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`;
 }
-async function event(env, hash, actor, action, detail) {
+async function event(env, hash, actor, action, detail, trace) {
   try {
-    await env.DB.prepare("INSERT INTO events (hash,actor,action,detail,created_at) VALUES (?,?,?,?,?)")
-      .bind(hash || "", actor || "", action, typeof detail === "string" ? detail : JSON.stringify(detail || {}), nowISO()).run();
+    await ensureTraceSchema(env);
+    const d = (detail && typeof detail === "object") ? { ...detail } : detail;
+    if (d && typeof d === "object" && trace) { d.session_id = trace.session; d.activity_id = trace.activity; }
+    await env.DB.prepare(`INSERT INTO events
+      (hash,actor,action,detail,created_at,session_id,activity_id,stage,source)
+      VALUES (?,?,?,?,?,?,?,?,?)`)
+      .bind(hash || "", actor || "", action,
+        redactDetail(typeof d === "string" ? d : JSON.stringify(d || {})),
+        nowISO(), trace ? trace.session : "", trace ? trace.activity : "",
+        action, "server").run();
   } catch (e) { /* activity log must never break the action */ }
 }
 
@@ -411,7 +620,7 @@ async function itemPayload(env, row) {
   if (originalKey) e.original_url = await presign(env, "GET", originalKey, 3600);
   return e;
 }
-async function upsertItem(env, user, body, isCreate) {
+async function upsertItem(env, user, body, isCreate, trace) {
   const entry = body.entry || {};
   const hash = String(body.hash || entry.hash || "");
   if (!HASH_RE.test(hash)) return err("bad hash");
@@ -435,7 +644,7 @@ async function upsertItem(env, user, body, isCreate) {
     if (found !== sk) return err("original not in staging", 409);
   }
   if (existing && isCreate && (existing.staging_key || existing.archive_key)) {
-    await event(env, hash, user.name, "also_added", {});
+    await event(env, hash, user.name, "also_added", {}, trace);
     return json({ ok: true, deduped: true, item: await itemPayload(env, existing) });
   }
   if (isCreate && !existing) {
@@ -500,7 +709,7 @@ async function upsertItem(env, user, body, isCreate) {
         .bind(user.name, nowISO(), hash, r.person).run();
     }
   }
-  await event(env, hash, user.name, isCreate ? "added" : "updated", { people });
+  await event(env, hash, user.name, isCreate ? "added" : "updated", { people }, trace);
   const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(hash).first();
   return json({ ok: true, deduped: false, item: await itemPayload(env, row) });
 }
@@ -539,7 +748,7 @@ function archiveKeyFor(row) {
   const name = String(row.filename || (row.hash + ".jpg")).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
   return `archive/${yyyy}/${yyyy}-${mm}/${row.hash.slice(0, 12)}-${name}`;
 }
-async function promoteOne(env, user, row) {
+async function promoteOne(env, user, row, trace) {
   if (row.status === "archived" && row.archive_key) {
     const head = await s3Head(env, row.archive_key);
     if (head.ok) return { hash: row.hash, ok: true, already: true, archive_key: row.archive_key,
@@ -563,13 +772,13 @@ async function promoteOne(env, user, row) {
       staging_key='',version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
     .bind(dst, now, user ? user.name : "manifest-cron", now, row.hash).run();
   if (row.staging_key) await s3Delete(env, row.staging_key).catch(() => {});
-  await event(env, row.hash, user ? user.name : "system", "promoted", { archive_key: dst });
+  await event(env, row.hash, user ? user.name : "system", "promoted", { archive_key: dst }, trace);
   return { hash: row.hash, ok: true, already: false, archive_key: dst, storage_class: storageClass };
 }
 /* Unpromote: hide from Library/Memories/Search, back to Sort.
    Archive original is kept untouched (Worker has no archive delete);
    re-Promote flips status back with no copy. */
-async function unpromoteOne(env, user, row) {
+async function unpromoteOne(env, user, row, trace) {
   if (row.status === "unpromoted" && row.archive_key)
     return { hash: row.hash, ok: true, already: true, archive_key: row.archive_key,
       item: await itemPayload(env, row) };
@@ -579,12 +788,12 @@ async function unpromoteOne(env, user, row) {
   await env.DB.prepare(`UPDATE items SET status='unpromoted',version=version+1,
       updated_by=?,updated_at=? WHERE hash=?`)
     .bind(user.name, now, row.hash).run();
-  await event(env, row.hash, user.name, "unpromoted", { archive_key: row.archive_key });
+  await event(env, row.hash, user.name, "unpromoted", { archive_key: row.archive_key }, trace);
   const fresh = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(row.hash).first();
   return { hash: row.hash, ok: true, already: false, archive_key: row.archive_key,
     item: await itemPayload(env, fresh) };
 }
-async function buildManifest(env, actor) {
+async function buildManifest(env, actor, trace) {
   await ensureIndexes(env);
   const rows = (await env.DB.prepare("SELECT * FROM items ORDER BY captured_at,hash").all()).results || [];
   const items = rows.map(r => {
@@ -609,11 +818,11 @@ async function buildManifest(env, actor) {
     i.favourite ? "yes" : "no", i.caption].map(cell).join(","))).join("\r\n") + "\r\n";
   await s3PutText(env, "manifest/catalog.json", JSON.stringify(doc, null, 2), "application/json");
   await s3PutText(env, "manifest/catalog.csv", csv, "text/csv");
-  await event(env, "", actor || "system", "manifest_written", { count: items.length });
+  await event(env, "", actor || "system", "manifest_written", { count: items.length }, trace);
   return { ok: true, generated_at: generated, count: items.length, promoted: doc.promoted,
     keys: ["manifest/catalog.json", "manifest/catalog.csv"] };
 }
-async function moveToRejects(env, user, row) {
+async function moveToRejects(env, user, row, trace) {
   if (row.status === "rejected" && row.reject_key)
     return { hash: row.hash, ok: true, already: true, reject_key: row.reject_key, rejected_at: row.rejected_at };
   if (row.status === "archived" || (row.status === "unpromoted" && row.archive_key)) return { hash: row.hash, ok: false, reasons: ["already promoted — archive is never deleted"] };
@@ -629,11 +838,11 @@ async function moveToRejects(env, user, row) {
       staging_key='',delete_marked=1,entry_json=?,version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
     .bind(dst, now, JSON.stringify(e), user.name, now, row.hash).run();
   await s3Delete(env, row.staging_key).catch(() => {});
-  await event(env, row.hash, user.name, "rejected", { reject_key: dst });
+  await event(env, row.hash, user.name, "rejected", { reject_key: dst }, trace);
   return { hash: row.hash, ok: true, reject_key: dst, rejected_at: now,
     expires_at: new Date(Date.now() + 90 * 864e5).toISOString() };
 }
-async function rescueReject(env, user, row) {
+async function rescueReject(env, user, row, trace) {
   if (row.status !== "rejected" || !row.reject_key)
     return { hash: row.hash, ok: false, reasons: ["not in rejects"] };
   const name = String(row.filename || (row.hash + ".jpg")).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
@@ -647,7 +856,7 @@ async function rescueReject(env, user, row) {
       rejected_at=NULL,delete_marked=0,entry_json=?,version=version+1,updated_by=?,updated_at=? WHERE hash=?`)
     .bind(dst, JSON.stringify(e), user.name, now, row.hash).run();
   await s3Delete(env, row.reject_key).catch(() => {});
-  await event(env, row.hash, user.name, "rescued", {});
+  await event(env, row.hash, user.name, "rescued", {}, trace);
   return { hash: row.hash, ok: true, staging_key: dst };
 }
 
@@ -669,7 +878,7 @@ async function s3ListKeys(env, prefix) {
   return [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map(m =>
     m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
 }
-async function hardDeleteReject(env, user, row) {
+async function hardDeleteReject(env, user, row, trace) {
   let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
   if (!row.delete_marked && !e.del)
     return { hash: row.hash, ok: false, reasons: ["not delete-marked"] };
@@ -698,7 +907,7 @@ async function hardDeleteReject(env, user, row) {
       .bind(row.hash, now, user.name),
   ]);
   await event(env, row.hash, user.name, "hard_deleted",
-    { keys: deletedKeys, archive_key_kept: row.archive_key || "" });
+    { keys: deletedKeys, archive_key_kept: row.archive_key || "" }, trace);
   return { hash: row.hash, ok: true, deleted_keys: deletedKeys,
     archive_kept: !!row.archive_key };
 }
@@ -734,7 +943,9 @@ async function serveApp(req, env, ctx) {
      calm instead of flickery (Andrew). Reset/hint appear only after
      a 4s stall. Reduced-motion gets a static version. */
   const BOOT_WATCHDOG = "<script>(function(){window.__arkpileBootAt=Date.now();window.__arkpileBootStage=window.__arkpileBootStage||'shell';"
-    + "window.__arkpileBeacon=function(stage,detail){try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({stage:String(stage||'').slice(0,40),detail:String(detail||'').slice(0,260)})}).catch(function(){})}catch(e){}};"
+    + "window.__arkpileSessionId=window.__arkpileSessionId||('s-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12));window.__arkpileCurrentActivity=window.__arkpileCurrentActivity||window.__arkpileSessionId;window.__arkpileBeaconSeq=0;"
+    + "window.__arkpileNewActivity=function(kind){var id=String(kind||'act').replace(/[^a-z0-9-]/gi,'').slice(0,16)+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);window.__arkpileCurrentActivity=id;return id;};"
+    + "window.__arkpileBeacon=function(stage,detail,force,activityId){try{fetch('/api/boot-diag',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-ArkPile-Session':window.__arkpileSessionId,'X-ArkPile-Activity':activityId||window.__arkpileCurrentActivity||window.__arkpileSessionId},body:JSON.stringify({stage:String(stage||'').slice(0,40),detail:String(detail||'').slice(0,260),session_id:window.__arkpileSessionId,activity_id:activityId||window.__arkpileCurrentActivity||window.__arkpileSessionId,seq:++window.__arkpileBeaconSeq,elapsed_ms:Date.now()-window.__arkpileBootAt})}).catch(function(){})}catch(e){}};"
     + "window.__arkpileBeacon('shell',location.pathname);"
     + "requestAnimationFrame(function(){requestAnimationFrame(function(){window.__arkpilePainted=true;window.__arkpileBeacon('painted','stage='+(window.__arkpileBootStage||'?'))})});"
     + "var errN=0;function errBeacon(kind,msg,stack){if(errN++>4)return;window.__arkpileBeacon('error',kind+' stage='+(window.__arkpileBootStage||'?')+' '+String(msg||'').slice(0,90)+' '+String(stack||'').replace(/\s+/g,' ').slice(0,120));}"
@@ -820,11 +1031,21 @@ async function serveApp(req, env, ctx) {
 /* ---------- router ---------- */
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(buildManifest(env, "nightly-cron").catch(() => {}));
+    const trace = { session: newTraceId("cron"), activity: newTraceId("nightly") };
+    ctx.waitUntil((async () => {
+      await buildManifest(env, "nightly-cron", trace).catch(() => {});
+      const pruned = await pruneDiag(env).catch(() => ({}));
+      await logTrace(env, null, { trace, stage: "diag-prune", kind: "diag",
+        source: "server", auth: "cron",
+        detail: "pruned " + JSON.stringify(pruned) });
+    })());
   },
   async fetch(req, env, ctx) {
     const u = new URL(req.url);
     const path = u.pathname;
+    let trace = traceFrom(req, {});
+    const slog = (stage, detail, o) => logTrace(env, req,
+      { trace, stage, detail, kind: "server", source: "server", ...(o || {}) });
     try {
       if (path === "/" || path === "/index.html") return serveApp(req, env, ctx);
       if (path === "/manifest.webmanifest") return new Response(JSON.stringify(MANIFEST),
@@ -859,6 +1080,7 @@ export default {
       const isUpload = /^\/api\/upload\/[a-f0-9]{64}$/.test(path) && req.method === "PUT";
       const body = !isUpload && (req.method === "POST" || req.method === "PUT")
         ? await req.json().catch(() => ({})) : {};
+      trace = traceFrom(req, body);
 
       /* ----- auth: register (invite or signed-in add-device) ----- */
       if (path === "/api/auth/register/options" && req.method === "POST") {
@@ -868,8 +1090,10 @@ export default {
         else {
           const codeHash = await sha256hex(String(body.invite || "").trim().toUpperCase());
           invite = await env.DB.prepare("SELECT * FROM invites WHERE code_hash=?").bind(codeHash).first();
-          if (!invite || invite.used_at || new Date(invite.expires_at) < new Date())
+          if (!invite || invite.used_at || new Date(invite.expires_at) < new Date()) {
+            await slog("auth-register-fail", "invite invalid/used/expired", { status: 401, auth: "auth" });
             return err("invite code not valid", 401);
+          }
           name = invite.name; existingUserId = invite.existing_user_id; isAdmin = invite.is_admin;
           invite._hash = codeHash;
         }
@@ -879,6 +1103,7 @@ export default {
           .bind(cid, "register", userId, invite ? invite._hash : "", challenge,
             new Date(Date.now() + 5 * 60e3).toISOString()).run();
         const existing = await env.DB.prepare("SELECT id FROM credentials WHERE user_id=?").bind(userId).all();
+        await slog("auth-register-options", "addDevice=" + !!user, { auth: "auth" });
         return json({
           challenge_id: cid, name,
           options: {
@@ -926,7 +1151,8 @@ export default {
         if (ch.invite_hash)
           await env.DB.prepare("UPDATE invites SET used_by=?,used_at=? WHERE code_hash=?")
             .bind(user.id, nowISO(), ch.invite_hash).run();
-        await event(env, "", user.name, "passkey_registered", {});
+        await event(env, "", user.name, "passkey_registered", {}, trace);
+        await slog("auth-register-done", "user=u-" + String(user.id).slice(0, 8), { auth: "auth" });
         const cookie = await createSession(env, user.id, "passkey");
         return json({ ok: true, user: { id: user.id, name: user.name, is_admin: !!user.is_admin } },
           200, { "Set-Cookie": cookie });
@@ -948,7 +1174,8 @@ export default {
         const cred = await env.DB.prepare(
           "SELECT c.*, u.name, u.is_admin FROM credentials c JOIN users u ON u.id=c.user_id WHERE c.id=?")
           .bind(String(body.id || "")).first();
-        if (!cred) return err("unknown passkey", 401);
+        if (!cred) { await slog("auth-login-fail", "unknown passkey", { status: 401, auth: "auth" });
+          return err("unknown passkey", 401); }
         const clientDataJSON = unb64url(body.clientDataJSON);
         await checkClientData(clientDataJSON, "webauthn.get", ch.challenge, origin);
         const authData = unb64url(body.authenticatorData);
@@ -958,20 +1185,24 @@ export default {
         if (!(parsed.flags & 0x01)) return err("user presence missing", 401);
         const ok = await verifyAssertion(JSON.parse(cred.public_key), authData, clientDataJSON,
           unb64url(body.signature));
-        if (!ok) return err("signature invalid", 401);
+        if (!ok) { await slog("auth-login-fail", "signature invalid", { status: 401, auth: "auth" });
+          return err("signature invalid", 401); }
         if (parsed.counter > 0 && cred.counter > 0 && parsed.counter <= cred.counter)
           return err("counter replay", 401);
         await env.DB.prepare("UPDATE credentials SET counter=?,last_used_at=? WHERE id=?")
           .bind(parsed.counter, nowISO(), cred.id).run();
         const cookie = await createSession(env, cred.user_id, "passkey");
-        return json({ ok: true, user: { id: cred.user_id, name: cred.name, is_admin: !!cred.is_admin } },
-          200, { "Set-Cookie": cookie });
+        await slog("auth-login-done", "user=u-" + String(cred.user_id).slice(0, 8), { auth: "auth" });
+        return json({ ok: true, user: { id: cred.user_id, name: cred.name, is_admin: !!cred.is_admin },
+            trace: { session_id: trace.session, activity_id: trace.activity } },
+          200, { "Set-Cookie": cookie, ...traceHeaders(trace) });
       }
       if (path === "/api/auth/logout" && req.method === "POST") {
         const cookie = req.headers.get("Cookie") || "";
         const m = cookie.match(/(?:^|;\s*)arkpile_session=([^;]+)/);
         if (m) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?")
           .bind(await sha256hex(m[1])).run();
+        await slog("auth-logout", "", { auth: "auth" });
         return json({ ok: true }, 200,
           { "Set-Cookie": "arkpile_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0" });
       }
@@ -1003,40 +1234,63 @@ export default {
         const name = String(u.searchParams.get("name") || (uploadMatch[1] + ".jpg"))
           .replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
         if (await validUploadToken(env, uploadMatch[1], name, u.searchParams.get("t")))
-          return proxyUpload(env, req, uploadMatch[1], u, "token");
+          return proxyUpload(env, req, uploadMatch[1], u, "token", trace);
         const su = await sessionUser(env, req);
-        if (su) return proxyUpload(env, req, uploadMatch[1], u, "session");
+        if (su) return proxyUpload(env, req, uploadMatch[1], u, "session", trace);
         await logUpload(env, req, uploadMatch[1], 401, "unauthorized",
-          req.headers.get("Cookie") ? "cookie-invalid" : "no-cookie");
+          req.headers.get("Cookie") ? "cookie-invalid" : "no-cookie", trace);
         return err("unauthorized", 401);
       }
-      if (path === "/api/admin/upload-log" && req.method === "GET" &&
+      if ((path === "/api/admin/upload-log" || path === "/api/admin/timeline" ||
+          path === "/api/admin/timeline/recent-test") &&
+          req.method === "GET" &&
           env.TEST_TOKEN && req.headers.get("x-arkpile-test") === env.TEST_TOKEN) {
-        const rows = await env.DB.prepare("SELECT * FROM upload_log ORDER BY id DESC LIMIT 50").all();
-        return json({ log: rows.results || [] });
+        return json(await adminTimeline(env, u), 200, traceHeaders(trace));
+      }
+      if (path === "/api/admin/diag/prune" && req.method === "POST" &&
+          env.TEST_TOKEN && req.headers.get("x-arkpile-test") === env.TEST_TOKEN) {
+        return json({ ok: true, pruned: await pruneDiag(env) }, 200, traceHeaders(trace));
       }
       if (path === "/api/boot-diag" && req.method === "POST") {
         const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
-        if (stage) await logUpload(env, req, "", 0,
-          "boot-" + stage + ": " + String(body.detail || "").slice(0, 220) +
-          " v=" + APP_VERSION + " build=" + APP_BUILD, "diag:boot");
-        return json({ ok: true });
+        if (!BOOT_STAGE_RE.test(stage))
+          return json({ ok: true, dropped: "stage" }, 200, traceHeaders(trace));
+        if (!(await diagRateOk(req, "boot", 120)))
+          return json({ ok: true, dropped: "rate" }, 429, traceHeaders(trace));
+        await logTrace(env, req, { trace, stage: "boot-" + stage, kind: "diag",
+          source: "client", auth: "diag:boot",
+          detail: "boot-" + stage + ": " + String(body.detail || "").slice(0, 200) +
+            " seq=" + (Number(body.seq) || 0) +
+            " elapsedMs=" + (Number(body.elapsed_ms) || 0) +
+            " v=" + APP_VERSION + " build=" + APP_BUILD });
+        return json({ ok: true, trace: { session_id: trace.session,
+          activity_id: trace.activity } }, 200, traceHeaders(trace));
       }
       /* ----- everything below needs a session ----- */
       const user = await sessionUser(env, req);
-      if (!user) return err("unauthorized", 401);
+      if (!user) {
+        await slog("auth-unauthorized", req.method + " " + path, { status: 401, auth: "auth" });
+        return err("unauthorized", 401);
+      }
 
       if (path === "/api/me") return json({ user });
       if (path === "/api/diag" && req.method === "POST") {
-        // Client diagnostic beacon: stage reached during upload, so a
-        // hang before any upload attempt is visible in upload_log.
-        const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
-        await logUpload(env, req, "", 0,
-          stage + ": " + String(body.detail || "").slice(0, 220) +
-          " hidden=" + !!body.hidden + " vis=" + String(body.vis || "").slice(0, 12) +
-          " v=" + APP_VERSION + " build=" + APP_BUILD,
-          "diag:" + user.name);
-        return json({ ok: true });
+        // Client diagnostic beacon under session+activity ids, so a
+        // hang is visible in the same timeline as server actions.
+        const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 48);
+        if (!stage) return json({ ok: true, dropped: "stage" }, 200, traceHeaders(trace));
+        if (!(await diagRateOk(req, "diag-" + user.id, 600)))
+          return json({ ok: true, dropped: "rate" }, 429, traceHeaders(trace));
+        await logTrace(env, req, { trace, stage, kind: "diag", source: "client",
+          hash: /^[a-f0-9]{64}$/.test(String(body.hash || "")) ? body.hash : "",
+          auth: "diag:u-" + String(user.id).slice(0, 8),
+          detail: stage + ": " + String(body.detail || "").slice(0, 200) +
+            " seq=" + (Number(body.seq) || 0) +
+            " elapsedMs=" + (Number(body.elapsed_ms) || 0) +
+            " hidden=" + !!body.hidden + " vis=" + String(body.vis || "").slice(0, 12) +
+            " v=" + APP_VERSION + " build=" + APP_BUILD });
+        return json({ ok: true, trace: { session_id: trace.session,
+          activity_id: trace.activity } }, 200, traceHeaders(trace));
       }
       if (path === "/api/upload-token" && req.method === "POST") {
         const hash = String(body.hash || "").toLowerCase(), name = String(body.name || "file")
@@ -1058,10 +1312,15 @@ export default {
         }));
         return json({ tokens, expires_at: exp });
       }
-      if (path === "/api/admin/upload-log" && req.method === "GET") {
+      if ((path === "/api/admin/upload-log" || path === "/api/admin/timeline" ||
+          path === "/api/admin/timeline/recent-test") &&
+          req.method === "GET") {
         if (!user.is_admin) return err("unauthorized", 401);
-        const rows = await env.DB.prepare("SELECT * FROM upload_log ORDER BY id DESC LIMIT 50").all();
-        return json({ log: rows.results || [] });
+        return json(await adminTimeline(env, u), 200, traceHeaders(trace));
+      }
+      if (path === "/api/admin/diag/prune" && req.method === "POST") {
+        if (!user.is_admin) return err("unauthorized", 401);
+        return json({ ok: true, pruned: await pruneDiag(env) }, 200, traceHeaders(trace));
       }
       /* ----- scale: paginated / delta / aggregates / search (200k+) ----- */
       if (path === "/api/items/page" && req.method === "GET") {
@@ -1164,6 +1423,9 @@ export default {
           env.DB.prepare("SELECT hash FROM deleted_items").all().catch(() => ({ results: [] })),
         ]);
         const totalRow = await env.DB.prepare("SELECT SUM(CASE WHEN ((staging_key IS NOT NULL AND staging_key<>'') OR (archive_key IS NOT NULL AND archive_key<>'')) AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%' THEN 1 ELSE 0 END) AS n FROM items").first();
+        await slog("sync-bootstrap", "lite=" + !!u.searchParams.get("lite") +
+          " total=" + (totalRow ? totalRow.n : 0) +
+          " refs=" + (refs.results || []).length, { auth: "server" });
         return json({
           user, total: totalRow ? totalRow.n : 0,
           people: (people.results || []).filter(p => !["too-close","unmatched","not-family","family","unknown"].includes(String(p.name).toLowerCase())).map(p => ({ name: p.name, birthdate: p.birthdate || "" })),
@@ -1191,7 +1453,10 @@ export default {
         const want = Math.min(604800, Math.max(900, Number(body.expires) || 900));
         const expires = method === "GET" ? 3600
           : (/^(staging|previews)\//.test(key) ? want : 900);
-        return json({ url: await presign(env, method, key, expires) });
+        await slog("upload-presign", method + " " + key.split("/")[0] + "/",
+          { auth: "server", hash: (key.match(/[a-f0-9]{64}/) || [""])[0] });
+        return json({ url: await presign(env, method, key, expires) },
+          200, traceHeaders(trace));
       }
       if (path === "/api/presign/batch" && req.method === "POST") {
         const reqs = (Array.isArray(body.requests) ? body.requests : []).slice(0, 300);
@@ -1207,14 +1472,19 @@ export default {
             method === "GET" ? 3600 : (/^(staging|previews)\//.test(key) ? want : 3600)));
           errors.push(null);
         }
-        return json({ urls, errors });
+        await slog("upload-presign-batch", "n=" + reqs.length +
+          " errors=" + errors.filter(Boolean).length, { auth: "server" });
+        return json({ urls, errors }, 200, traceHeaders(trace));
       }
       if (path === "/api/presign/multipart" && req.method === "POST") {
         const key = String(body.key || ""), action = String(body.action || "");
         if (!KEY_RE.test(key) || key.includes("..") || !key.startsWith("staging/"))
           return err("bad multipart request");
+        await slog("upload-multipart-" + action, "staging/",
+          { auth: "server", hash: (key.match(/[a-f0-9]{64}/) || [""])[0] });
         if (action === "create")
-          return json({ url: await presign(env, "POST", key, 3600, { uploads: "" }) });
+          return json({ url: await presign(env, "POST", key, 3600, { uploads: "" }) },
+            200, traceHeaders(trace));
         const uploadId = String(body.upload_id || "");
         if (!/^[A-Za-z0-9._\-+/=]{8,512}$/.test(uploadId)) return err("bad upload id");
         if (action === "part") {
@@ -1249,7 +1519,10 @@ export default {
             }
           }));
         }
-        return json({ existing, staging, missing_staging });
+        await slog("upload-check", "n=" + hashes.length + " existing=" +
+          existing.length + " staging=" + Object.keys(staging).length,
+          { auth: "server" });
+        return json({ existing, staging, missing_staging }, 200, traceHeaders(trace));
       }
       const previewMatch = path.match(/^\/api\/items\/([a-f0-9]{64})\/preview$/);
       if (previewMatch && req.method === "POST") {
@@ -1258,7 +1531,8 @@ export default {
         const r = await env.DB.prepare("UPDATE items SET preview_key=?,updated_by=?,updated_at=? WHERE hash=?")
           .bind(key, user.name, nowISO(), previewMatch[1]).run();
         if (!r.meta || !r.meta.changes) return err("item not found", 404);
-        return json({ ok: true });
+        await slog("preview-attached", "", { auth: "server", hash: previewMatch[1] });
+        return json({ ok: true }, 200, traceHeaders(trace));
       }
       /* Same-origin preview/original bytes for face detection: a
          presigned cross-origin preview can taint the detection canvas
@@ -1312,9 +1586,9 @@ export default {
         return json({ ok: true, url, filename,
           storage: row.archive_key ? "archive" : row.reject_key && key === row.reject_key ? "rejects" : "staging" });
       }
-      if (path === "/api/items" && req.method === "POST") return upsertItem(env, user, body, true);
+      if (path === "/api/items" && req.method === "POST") return upsertItem(env, user, body, true, trace);
       const itemMatch = path.match(/^\/api\/items\/([a-f0-9]{64})$/);
-      if (itemMatch && req.method === "PUT") return upsertItem(env, user, { ...body, hash: itemMatch[1] }, false);
+      if (itemMatch && req.method === "PUT") return upsertItem(env, user, { ...body, hash: itemMatch[1] }, false, trace);
 
       if (path === "/api/promote" && req.method === "POST") {
         await ensureIndexes(env);
@@ -1328,16 +1602,19 @@ export default {
           rows = (await env.DB.prepare(
             "SELECT * FROM items WHERE status IS NULL OR status IN ('staging','unpromoted') ORDER BY captured_at LIMIT 500").all()).results || [];
         }
+        await slog("promote-start", "candidates=" + rows.length, { auth: "server" });
         const results = [];
         for (const row of rows) {
-          try { results.push(await promoteOne(env, user, row)); }
+          try { results.push(await promoteOne(env, user, row, trace)); }
           catch (e) { results.push({ hash: row.hash, ok: false, reasons: [String(e.message || e).slice(0, 160)] }); }
         }
         const promoted = results.filter(r => r.ok && !r.already).length;
         const already = results.filter(r => r.ok && r.already).length;
         const skipped = results.filter(r => !r.ok);
         let manifest = null;
-        if (promoted) manifest = await buildManifest(env, user.name).catch(e => ({ error: String(e.message || e) }));
+        if (promoted) manifest = await buildManifest(env, user.name, trace).catch(e => ({ error: String(e.message || e) }));
+        await slog("promote-done", "promoted=" + promoted + " already=" + already +
+          " skipped=" + skipped.length, { auth: "server" });
         return json({ ok: true, promoted, already, skipped: skipped.length,
           unreviewed_auto: skipped.filter(r => (r.reasons || []).includes("auto-tags not reviewed")).length,
           unchecked_faces: skipped.filter(r => (r.reasons || []).includes("faces not checked yet")).length,
@@ -1361,14 +1638,14 @@ export default {
         await ensureIndexes(env);
         const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(unpromoteMatch[1]).first();
         if (!row) return err("item not found", 404);
-        const out = await unpromoteOne(env, user, row);
+        const out = await unpromoteOne(env, user, row, trace);
         if (!out.ok) return json(out, 409);
-        if (!out.already) out.manifest = await buildManifest(env, user.name)
+        if (!out.already) out.manifest = await buildManifest(env, user.name, trace)
           .catch(e => ({ error: String(e.message || e) }));
         return json(out);
       }
       if (path === "/api/manifest" && req.method === "POST") {
-        return json(await buildManifest(env, user.name));
+        return json(await buildManifest(env, user.name, trace), 200, traceHeaders(trace));
       }
       if (path === "/api/rejects" && req.method === "GET") {
         await ensureIndexes(env);
@@ -1394,7 +1671,7 @@ export default {
         }
         const results = [];
         for (const row of rows) {
-          try { results.push(await moveToRejects(env, user, row)); }
+          try { results.push(await moveToRejects(env, user, row, trace)); }
           catch (e) { results.push({ hash: row.hash, ok: false, reasons: [String(e.message || e).slice(0, 160)] }); }
         }
         return json({ ok: true, moved: results.filter(r => r.ok && !r.already).length, results });
@@ -1417,12 +1694,12 @@ export default {
         for (const h of hashes) {
           const row = byHash.get(h);
           if (!row) { results.push({ hash: h, ok: false, reasons: ["not found"] }); continue; }
-          try { results.push(await hardDeleteReject(env, user, row)); }
+          try { results.push(await hardDeleteReject(env, user, row, trace)); }
           catch (e) { results.push({ hash: h, ok: false, reasons: [String(e.message || e).slice(0, 160)] }); }
         }
         const deleted = results.filter(r => r.ok).length;
         let manifest = null;
-        if (deleted) manifest = await buildManifest(env, user.name)
+        if (deleted) manifest = await buildManifest(env, user.name, trace)
           .catch(e => ({ error: String(e.message || e) }));
         return json({ ok: true, deleted, skipped: results.length - deleted,
           deleted_hashes: results.filter(r => r.ok).map(r => r.hash), results, manifest });
@@ -1432,7 +1709,7 @@ export default {
         await ensureIndexes(env);
         const row = await env.DB.prepare("SELECT * FROM items WHERE hash=?").bind(rescueMatch[1]).first();
         if (!row) return err("item not found", 404);
-        return json(await rescueReject(env, user, row));
+        return json(await rescueReject(env, user, row, trace), 200, traceHeaders(trace));
       }
       if (path === "/api/people" && req.method === "PUT") {
         const people = (Array.isArray(body.people) ? body.people : []).slice(0, 8)
@@ -1441,7 +1718,7 @@ export default {
         for (let i = 0; i < people.length; i++)
           await env.DB.prepare("INSERT INTO people (id,name,birthdate,sort_order) VALUES (?,?,?,?)")
             .bind("p-" + i, people[i].name.trim(), people[i].birthdate || null, i).run();
-        await event(env, "", user.name, "people_updated", { people: people.map(p => p.name) });
+        await event(env, "", user.name, "people_updated", { people: people.map(p => p.name) }, trace);
         return json({ ok: true });
       }
       const memMatch = path.match(/^\/api\/memories\/([A-Za-z0-9\-]+)$/);
@@ -1459,7 +1736,7 @@ export default {
       }
       if (memMatch && req.method === "DELETE") {
         await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(memMatch[1]).run();
-        await event(env, "", user.name, "memory_deleted", { id: memMatch[1] });
+        await event(env, "", user.name, "memory_deleted", { id: memMatch[1] }, trace);
         return json({ ok: true });
       }
       if (path === "/api/refs" && req.method === "POST") {
@@ -1470,7 +1747,10 @@ export default {
           ON CONFLICT(id) DO UPDATE SET deleted_at=NULL`)
           .bind(String(id), String(person), String(key), src === "learned" ? "learned" : "enrolled",
             user.name, nowISO()).run();
-        return json({ ok: true });
+        await slog("face-ref-added", "src=" + (src === "learned" ? "learned" : "enrolled"),
+          { auth: "server" });
+        await event(env, "", user.name, "ref_added", { id: String(id) }, trace);
+        return json({ ok: true }, 200, traceHeaders(trace));
       }
       const refMatch = path.match(/^\/api\/refs\/([A-Za-z0-9\-]+)$/);
       if (refMatch && req.method === "DELETE") {
@@ -1478,12 +1758,18 @@ export default {
         if (ref && ref.s3_key) await s3Delete(env, ref.s3_key).catch(() => {});
         await env.DB.prepare("UPDATE face_refs SET deleted_at=? WHERE id=?")
           .bind(nowISO(), refMatch[1]).run();
-        await event(env, "", user.name, "ref_deleted", { id: refMatch[1] });
+        await event(env, "", user.name, "ref_deleted", { id: refMatch[1] }, trace);
+        await slog("face-ref-deleted", "", { auth: "server" });
         return json({ ok: true, deleted: refMatch[1] });
       }
       return err("not found", 404);
     } catch (e) {
-      return json({ error: String(e && e.message || e) }, 500);
+      await slog("server-error", req.method + " " + path + " " +
+        String(e && e.message || e).slice(0, 160), { status: 500, auth: "server" })
+        .catch(() => {});
+      return json({ error: String(e && e.message || e),
+        trace: { session_id: trace.session, activity_id: trace.activity } },
+        500, traceHeaders(trace));
     }
   },
 };
