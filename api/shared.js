@@ -5,6 +5,8 @@
 (function () {
   "use strict";
   window.__arkpileBooted = true; // watchdog checks __arkpileUiReady, not this
+  window.__arkpileSharedMode = true;
+  document.documentElement.classList.add("arkpile-shared-mode");
   const $s = sel => document.querySelector(sel);
   let me = null, applyingRemote = false, pollTimer = null;
   const pendingPush = new Map();       // hash -> {entry, timer}
@@ -1765,7 +1767,7 @@
     const promoted = preview ? preview.promoted : 0;
     host.innerHTML =
       '<div class="shared-promote-card" id="shared-promote-card">' +
-      '<h3>Promote to archive</h3>' +
+      '<h3>Promote to Glacier archive</h3>' +
       '<p class="small muted">' + eligible + ' reviewed &amp; settled ready · ' +
       unreviewed + ' auto-tagged not reviewed (excluded — may be incorrect) · ' +
       (unchecked ? unchecked + ' not face-checked yet (excluded' +
@@ -2127,6 +2129,8 @@
   async function startShared() {
     try { localStorage.setItem("arkpile_session_known", "1"); } catch (e) {}
     fixCopy();
+    try { if (typeof renderPiles === "function") renderPiles();
+      if (typeof renderExport === "function") renderExport(); } catch (e) {}
     window.__arkpileUiReady = true;
     showBar();
     installHooks();

@@ -1451,6 +1451,26 @@ async function main() {
       const exp = await chrome.evaluate(`document.querySelector('#panel-export')?.innerText||""`);
       assert(/Reviewed & settled/.test(exp) && /Excluded until reviewed/.test(exp),
         "promote counts missing: "+exp.slice(0,400));
+      /* Shared mode: local export/re-add hidden, Glacier primary */
+      await chrome.evaluate(`window.__arkpileSharedMode=true;
+        document.documentElement.classList.add("arkpile-shared-mode");
+        document.querySelector("#shared-promote").innerHTML=
+          '<div class="shared-promote-card"><h3>Promote to Glacier archive</h3>'+
+          '<button class="btn primary" id="btn-shared-promote">Promote 10 ready items</button></div>';
+        renderExport(); renderPiles();`);
+      await new Promise(r=>setTimeout(r,500)); await shot("shared-promote-glacier-primary.png");
+      const sharedExp = await chrome.evaluate(`({text:document.querySelector('#panel-export')?.innerText||"",
+        promoteBtn:!!document.querySelector('#btn-shared-promote'),
+        btnH:document.querySelector('#btn-shared-promote')?.getBoundingClientRect().height||0,
+        localVisible:[...document.querySelectorAll('#panel-export .local-export-only')]
+          .filter(el=>getComputedStyle(el).display!=="none").length})`);
+      assert(sharedExp.promoteBtn && sharedExp.btnH>=52 && sharedExp.localVisible===0 &&
+        /Promote to Glacier archive/.test(sharedExp.text) &&
+        !/Re-add originals|Copy to a folder|Download copies as ZIP|Download CSV|copies to export|Copies filed/.test(sharedExp.text),
+        "shared promote local-export leak: "+JSON.stringify(sharedExp).slice(0,400));
+      await chrome.evaluate(`window.__arkpileSharedMode=false;
+        document.documentElement.classList.remove("arkpile-shared-mode");
+        document.querySelector("#shared-promote").innerHTML=""; renderExport();`);
       const counts = await chrome.evaluate(`(() => { const c=pileCounts();
         return {ready:c.ready.length,auto:c.autoreview.length,promoted:c.promoted.length}; })()`);
       assert(counts.ready===10 && counts.auto===10 && counts.promoted===10,

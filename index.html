@@ -2686,6 +2686,11 @@ html.arkpile-shared-known #panel-tag .flow-head{padding-top:56px}
 .still-sorting-btn{display:block;width:calc(100% - 32px);margin:10px 16px 0;padding:12px 16px;border:1px solid var(--line,#e3d5b8);border-radius:16px;background:var(--card,#fffdf6);font:600 14px "Public Sans",sans-serif;color:var(--ink,#3d3627);text-align:left;cursor:pointer}
 .shared-promote-card{margin:14px 16px 0;padding:16px;border-radius:20px;background:var(--card,#fffdf6);border:1px solid var(--line,#e3d5b8)}
 .shared-promote-card h3{margin:0 0 6px}
+/* Shared mode: Promote-to-Glacier is the primary action; local
+   copy/export/re-add UI is local-only and never shows here. */
+html.arkpile-shared-mode .local-export-only{display:none!important}
+html.arkpile-shared-mode .shared-promote-card{border:1.5px solid var(--green,#3e7c59);box-shadow:0 10px 28px rgba(62,124,89,.16)}
+html.arkpile-shared-mode #btn-shared-promote{width:100%;min-height:56px;font-size:16px}
 .reject-row{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line,#eee2c8)}
 .reject-row img{width:44px;height:44px;object-fit:cover;border-radius:10px}
 
@@ -3139,28 +3144,28 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
         <div><h2>Promote</h2><small>Step 4 of 4</small></div>
         <span class="mock-pill">ON THIS DEVICE</span>
       </div>
-      <div class="note-card" style="margin-top:14px"><span class="ic" aria-hidden="true">✓</span><span>Copies filed <b>Year / Month</b> + CSV list. Rejects and duplicates left out. Originals stay put.</span></div>
+      <div class="note-card local-export-only" style="margin-top:14px"><span class="ic" aria-hidden="true">✓</span><span>Copies filed <b>Year / Month</b> + CSV list. Rejects and duplicates left out. Originals stay put.</span></div>
       <div id="shared-promote"></div>
       <div id="ready-pile"></div>
-      <div id="export-remembered"></div>
+      <div id="export-remembered" class="local-export-only"></div>
       <div class="summary-grid" id="export-summary"></div>
       <div id="export-stats" class="stats"></div>
-      <label class="export-option">
+      <label class="export-option local-export-only">
         <input type="checkbox" id="include-untagged" aria-label="Also copy untagged photos">
         <span id="include-untagged-label">Also copy photos needing people</span>
       </label>
-      <label class="export-option">
+      <label class="export-option local-export-only">
         <input type="checkbox" id="include-burst-rejects" aria-label="Also copy burst rejects">
         <span id="include-burst-label">Also copy burst rejects</span>
       </label>
-      <div class="export-actions">
+      <div class="export-actions local-export-only">
         <button class="btn primary" id="btn-export-folder">Copy to a folder…</button>
         <button class="btn" id="btn-export-zip">Download copies as ZIP</button>
         <button class="btn" id="btn-export-csv">Download CSV list</button>
       </div>
-      <p class="small muted" id="export-folder-note" style="margin:10px 16px 0"></p>
-      <div id="export-status" aria-live="polite"></div>
-      <div id="export-done"></div>
+      <p class="small muted local-export-only" id="export-folder-note" style="margin:10px 16px 0"></p>
+      <div id="export-status" class="local-export-only" aria-live="polite"></div>
+      <div id="export-done" class="local-export-only"></div>
     </section>
   </section>
   <footer class="app-foot"><svg class="ark-mark" aria-hidden="true"><use href="#arkpile-mark"/></svg><span><span class="brand-ark">Ark</span><span class="brand-pile">Pile</span> — preserving what matters through the flood of photos, one pile at a time.</span></footer>
@@ -3192,6 +3197,7 @@ body:has(#viewer:not(.hidden)) .bottom-nav{display:none!important}
 /* ============ helpers ============ */
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const isSharedMode=()=>!!window.__arkpileSharedMode||document.documentElement.classList.contains("arkpile-shared-mode");
 let toastTimer=null;
 function toast(msg,ms){const t=$("#toast");t.textContent=msg;t.classList.remove("hidden");clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.add("hidden"),ms||3400);}
 function fmtDate(d){if(!d)return"—";return d.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"})+" · "+d.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"});}
@@ -5503,7 +5509,7 @@ function updateSteps(){
     :actionable?actionable+" need"+(actionable===1?"s":"")+" you":"all sorted ✓";
   const tagged=pileUniverse().filter(peopleSettled).length;
   $("#step-tag-sub").textContent=c.total?tagged+" of "+c.total+" tagged":"who's in it?";
-  $("#step-export-sub").textContent=c.ready.length?c.ready.length+" ready":"copies + list";
+  $("#step-export-sub").textContent=c.ready.length?c.ready.length+" ready":isSharedMode()?"to Glacier archive":"copies + list";
 }
 function bindGoto(root){
   (root||document).querySelectorAll("[data-goto]").forEach(b=>{
@@ -12711,7 +12717,7 @@ function renderReadyPile(c){
   if(!ready.length){host.innerHTML='<div class="ready-pile-card"><h3>Ready pile · 0</h3><p class="small muted ready-sub">Nothing reviewed &amp; settled yet — finish checks in Sort, then Promote.</p></div>';return;}
   const shown=Math.min(state.readyShown||60,ready.length);
   host.innerHTML='<div class="ready-pile-card"><h3>Ready pile · '+ready.length+'</h3>'+
-    '<p class="small muted ready-sub">Reviewed &amp; settled — tap to view. Promote moves these to the archive.</p>'+
+    '<p class="small muted ready-sub">Reviewed &amp; settled — tap to view. Promote moves these to the '+(isSharedMode()?"Glacier archive":"archive")+'.</p>'+
     '<div class="ready-grid">'+ready.slice(0,shown).map(it=>{
       const src=it.keyframeThumb||it.url||previewFor(it.hash);
       const people=peopleOf(it).join(", ");
@@ -12737,7 +12743,7 @@ function renderReadyPile(c){
 function renderExport(){
   prepareFaceQueue();
   const c=pileCounts();const sel=exportSelection();renderReadyPile(c);
-  const stats=[[sel.length,"copies to export"],[c.ready.length,"ready to promote (reviewed)"],
+  const stats=[...(isSharedMode()?[]:[[sel.length,"copies to export"]]),[c.ready.length,"ready to promote (reviewed)"],
     [c.autoreview.length,"auto-tags NOT reviewed (excluded)"],
     [c.unchecked.length,"not face-checked yet (excluded"+(c.unchecked.length?" — "+faceQueueExplain(c.unchecked):"")+")"],
     [c.promoted.length,"promoted ✓"],
@@ -12752,7 +12758,7 @@ function renderExport(){
   const remembered=$("#export-remembered");
   const fileCount=state.items.filter(x=>x.file).length;
   if(remembered){
-    if(!fileCount&&state.catalog.size){
+    if(!isSharedMode()&&!fileCount&&state.catalog.size){
       const n=state.catalog.size;
       remembered.innerHTML='<div class="remembered-note"><p><b>'+n+' item'+(n===1?"":"s")+' remembered</b> — re-add originals to copy them. Tags match automatically.</p>'+
         '<button class="btn primary small-btn" data-goto="add">Re-add originals</button></div>';
@@ -12779,7 +12785,8 @@ function renderExport(){
   $("#btn-export-folder").disabled=state.exportBusy||!("showDirectoryPicker" in window)||!sel.length;
   $("#btn-export-zip").disabled=state.exportBusy||!sel.length;
   $("#btn-export-csv").disabled=state.exportBusy||!c.total;
-  if(!fileCount&&state.catalog.size&&!state.exportBusy)
+  if(isSharedMode())$("#export-status").innerHTML="";
+  else if(!fileCount&&state.catalog.size&&!state.exportBusy)
     $("#export-status").innerHTML='<p class="small muted">CSV works now. Copies need the originals re-added.</p>';
   else if(!c.total&&!state.exportBusy)
     $("#export-status").innerHTML='<p class="small muted"><b>Nothing to export yet.</b> <button class="btn small-btn" data-goto="add">Add photos</button></p>';
@@ -14343,7 +14350,10 @@ function afterPiles(){
     note.style.display="none";note.innerHTML="";
   }
   const sub=$("#promote-sub");
-  if(sub)sub.textContent=c.batchCount
+  if(sub)sub.textContent=isSharedMode()
+    ?(c.ready.length?plural(c.ready.length,"item")+" ready · to Glacier archive"
+      :"Reviewed items \u2192 Glacier archive")
+    :c.batchCount
     ?plural(c.ready.length,"item")+" ready"
     :c.ready.length
       ?plural(c.ready.length,"item")+" ready · re-add originals to copy"
@@ -15025,12 +15035,15 @@ function afterExport(){
   const box=$("#export-summary");if(!box)return;
   const c=pileCounts();
   const sel=typeof exportSelection==="function"?exportSelection():[];
-  const cards=[
+  const cards=isSharedMode()?[
+    {key:"ready",cls:"good",num:c.ready.length,title:"Ready to Promote",
+     sub:c.ready.length?"Reviewed & settled — to Glacier archive":"Finish checks in Sort first"},
+  ]:[
     {key:"copies",cls:"good",num:sel.length,title:"Copies to export",
      sub:sel.length?"Filed by year / month"
        :c.ready.length?"Re-add originals to copy":"Tag people first"},
   ];
-  if(c.ready.length!==sel.length)cards.push(
+  if(!isSharedMode()&&c.ready.length!==sel.length)cards.push(
     {key:"ready",cls:"",num:c.ready.length,title:"Ready",
      sub:"Reviewed & settled — safe to promote"});
   if(c.needs.length)cards.push(
@@ -15044,7 +15057,7 @@ function afterExport(){
      sub:"In Library / Glacier"});
   if(c.del.length+c.burstRejects.length)cards.push(
     {key:"setaside",cls:"",num:c.del.length+c.burstRejects.length,
-     title:"Set aside",sub:"In the CSV"});
+     title:"Set aside",sub:isSharedMode()?"Left out of Promote":"In the CSV"});
   renderSummaryCards(box,cards,!summaryState.has(box.id));
 }
 
