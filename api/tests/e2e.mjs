@@ -721,7 +721,8 @@ async function main() {
       /loadPersistedWave\(waveEntries\)/, /__arkpileWaitPreviewsFor\(/,
       /finalizePersistedWave\(items, waveEntries\)/,
       /releaseWaveItems\(items\)/, /beacon\("add-wave"/,
-      /fetchMp\(await mpUrl\("complete"\)/, /beacon\("mp-stall"/])
+      /fetchMp\(await mpUrl\("complete"\)/, /beacon\("mp-stall"/,
+      /updateBatchUploadState/, /__arkpileBatchUploadState/])
       assert(m.test(shared), "shared missing " + m);
     for (const m of [/waveOpts/, /__arkpileWaitPreviewsFor/,
       /uploadQueueGet/, /get:uploadQueueGet/])

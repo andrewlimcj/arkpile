@@ -845,11 +845,34 @@
         " localFirst=" + localFirst.slice(0, 3).join(",") +
         " known=" + summary.known + " total=" + summary.total, true);
     }
+    updateBatchUploadState();
     if (stranded.length) failTask("localonly",
       stranded.length + " on this phone \u2014 re-add to share when ready",
       openAdd, "Re-add", "localonly:" + stranded.length);
     return summary;
   }
+  /* Batch hero state: green tick only when shared. Uploading while
+     any batch hash is queued/unconfirmed; stranded when a hash is
+     neither known-remote nor queued (refused/unreadable). */
+  let lastBatchHashes = [];
+  function updateBatchUploadState() {
+    if (!lastBatchHashes.length) return null;
+    let shared = 0, queued = 0, stranded = 0;
+    for (const hash of lastBatchHashes) {
+      if (uploadQueueRecords.has(hash)) queued++;
+      else if (knownRemote.has(hash)) shared++;
+      else stranded++;
+    }
+    const state = stranded ? "stranded"
+      : queued ? "uploading" : "shared";
+    window.__arkpileBatchUploadState = { state, shared, queued,
+      stranded, total: lastBatchHashes.length };
+    if (typeof window.__arkpileRefreshAddSummary === "function") {
+      try { window.__arkpileRefreshAddSummary(); } catch (e) {}
+    }
+    return window.__arkpileBatchUploadState;
+  }
+  window.__arkpileUpdateBatchUploadState = updateBatchUploadState;
   window.__arkpileUploadQueueState = () => ({
     queued: uploadQueueRecords.size,
     due: [...uploadQueueRecords.values()].filter(r => (r.nextRetryAt || 0) <= Date.now()).length,
@@ -2382,6 +2405,7 @@
         ? " · " + (speedBps / 1048576).toFixed(1) + " MB/s" +
           (eta > 5 ? " · ~" + (eta >= 60 ? Math.ceil(eta / 60) + " min" : eta + "s") + " left" : "")
         : "";
+      updateBatchUploadState();
       setStatus("Uploading " + jobs.length + "…", true);
       setTask("upload", "Uploading " + done + "/" + jobs.length + " done · " +
         peakPct + "%" + speedTxt + " — keep ArkPile open", peakPct);
@@ -2464,6 +2488,7 @@
       ? failed + " item" + (failed === 1 ? "" : "s") + " couldn't upload (" +
         failedNames.slice(0, 3).join(", ") + ") \u2014 tap Retry these " + failed + " in the status bar"
       : "Shared pile updated ✓ (" + (done + recovered) + ")", failed ? 8000 : 4000);
+    updateBatchUploadState();
     decorateSyncUI();
     pull(false).catch(() => {});
   }
@@ -2924,6 +2949,7 @@
         let prior = { added: 0, failed: 0, alreadyKnown: 0,
           skipped: 0, failedNames: [] };
         let offset = 0, result = null;
+        const batchHashes = [];
         for (let wi = 0; wi < waves.length; wi++) {
           const waveEntries = waves[wi];
           const cancelled = typeof state !== "undefined" && state.addCancel;
@@ -2935,6 +2961,7 @@
           result = await origAddFiles(files, sourceLabel,
             { offset, total: all.length, final, prior });
           const items = (result && result.items) || [];
+          for (const x of items) if (x.hash && !batchHashes.includes(x.hash)) batchHashes.push(x.hash);
           if (result) {
             prior = { added: prior.added + (result.added || 0),
               failed: prior.failed + (result.failed || 0),
@@ -2961,6 +2988,8 @@
           offset += waveEntries.length;
           if (cancelled) break;
         }
+        lastBatchHashes = batchHashes;
+        updateBatchUploadState();
         setTask("upload", "Preparing upload…");
         uploadNewItems().catch(e => reportError("upload", e));
         return result;

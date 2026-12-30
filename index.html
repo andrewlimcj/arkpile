@@ -1298,6 +1298,8 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .done-hero .big-tick{width:54px;height:54px;margin:0 auto;border-radius:50%;background:rgba(255,255,255,.18);
   display:grid;place-items:center;font-size:24px;font-weight:800;animation:ui-pop var(--d-sheet) var(--ease-out) both}
 .done-hero h3{font-family:var(--serif);font-weight:500;font-size:24px;margin:12px 0 6px;color:#fff}
+.done-hero.uploading{background:linear-gradient(135deg,#b07a2a,#8a5a1d)}
+.done-hero.stranded{background:linear-gradient(135deg,#a34a28,#7e3519)}
 .done-hero p{margin:0;font-size:13px;line-height:1.6;opacity:.95}
 #add-status{margin:0}
 #add-status:empty{display:none}
@@ -3177,9 +3179,9 @@ html.boxes-hidden .face-box-remove.flip-x.flip-y{transform:translate(-130%,30%) 
         <button class="cancel-btn cancel-btn--wide" id="btn-cancel-add">Stop adding — keep what's read so far</button>
       </div>
       <div id="add-done" hidden>
-        <div class="done-hero">
-          <div class="big-tick" aria-hidden="true">✓</div>
-          <h3>Batch added</h3>
+        <div class="done-hero" id="done-hero">
+          <div class="big-tick" id="done-hero-tick" aria-hidden="true">✓</div>
+          <h3 id="done-hero-title">Batch added</h3>
           <p id="done-hero-sub">Most sorted themselves — the rest need a quick check.</p>
         </div>
         <div class="summary-grid" id="done-summary"></div>
@@ -5425,7 +5427,7 @@ async function addFiles(fileList,sourceLabel,waveOpts){
         ? '. A clip over '+fmtSize(MAX_STORED_VIDEO_BYTES)+' plays only this session' : '')+
       '.</p>';
     state.lastAddSummary={added:added,already:prior.alreadyKnown+alreadyKnown,skipped:prior.skipped+skipped+prior.failed+failed,skippedNames:prior.failedNames.concat(failedNames),total:waveTotal||files.length};renderBatchSummary();updateSteps();
-    toast(added+" added — check your piles");
+    toast(window.__arkpileSharedMode?added+" read — uploading to shared pile…":added+" added — check your piles");
     if(state.step==="add")gotoStep("piles"); /* don't yank them if they wandered off */
     maybeAutoAnalyseFaces();
     return{added:done-failed,failed,alreadyKnown,skipped,items:waveItems,
@@ -15381,7 +15383,12 @@ function refreshAddSummary(enter){
     (checks?plural(checks,"check")+" to go.":"All clear ✓"))
     :plural(c.batchCount,"item")+" in. "+(checks?plural(checks,"check")+" to go.":"All clear ✓");
   const noteReady=plural(c.ready.length,"item")+" ready.";
-  const sig=summarySig(cards)+"#"+heroSub+"#"+noteReady;
+  /* Shared mode: green tick only when actually shared. Uploading /
+     stranded states are explicit (Andrew: "Batch added" tick while
+     upload stuck was misleading). */
+  const up=window.__arkpileBatchUploadState||null;
+  const upSig=up?[up.state,up.shared,up.queued,up.stranded,up.total].join("/"):"local";
+  const sig=summarySig(cards)+"#"+heroSub+"#"+noteReady+"#"+upSig;
   const entering=addSummaryEnter;addSummaryEnter=false;
   if(sig===addSummarySig&&$("#done-summary").children.length===cards.length){
     if(entering&&!reducedMotion())enterSummaryCards($("#done-summary"));
@@ -15389,7 +15396,30 @@ function refreshAddSummary(enter){
   }
   addSummarySig=sig;
   renderSummaryCards($("#done-summary"),cards,entering);
-  setText($("#done-hero-sub"),heroSub);
+  const hero=$("#done-hero"),tick=$("#done-hero-tick"),title=$("#done-hero-title");
+  if(hero&&up){
+    hero.classList.toggle("uploading",up.state==="uploading");
+    hero.classList.toggle("stranded",up.state==="stranded");
+    if(tick)setText(tick,up.state==="shared"?"✓":up.state==="stranded"?"!":"↑");
+    if(title)setText(title,up.state==="shared"?"Batch shared ✓"
+      :up.state==="stranded"?"Some items need re-adding"
+      :"Uploading to shared pile…");
+    const upSub=up.state==="shared"
+      ?up.shared+" of "+up.total+" shared ✓. "
+      :up.state==="stranded"
+        ?up.shared+" shared · "+up.stranded+" on this phone only — re-add to share. "
+        :up.shared+" of "+up.total+" shared · "+up.queued+" uploading/queued — keep ArkPile open. ";
+    setText($("#done-hero-sub"),upSub+heroSub);
+    if(up.state==="shared"&&window.__arkpileLastBatchState!=="shared"&&!reducedMotion()){
+      hero.classList.remove("celebrate");void hero.offsetWidth;
+      hero.classList.add("celebrate");
+    }
+    window.__arkpileLastBatchState=up.state;
+  }else{
+    if(tick)setText(tick,"✓");
+    if(title)setText(title,"Batch added");
+    setText($("#done-hero-sub"),heroSub);
+  }
   const note=$("#done-note");
   if(note){
     const bold=note.querySelector("b");
@@ -15397,6 +15427,7 @@ function refreshAddSummary(enter){
     else note.innerHTML="<b>"+esc(noteReady)+"</b> Originals untouched.";
   }
 }
+window.__arkpileRefreshAddSummary=refreshAddSummary;
 let lastAddState=null;
 function showAddState(which){
   const st=$("#add-status");if(st)st.style.display=which==="done"?"none":"";
@@ -15410,7 +15441,8 @@ function showAddState(which){
        mutations during an upload re-call this while already here */
     refreshAddSummary(transition);
     const hero=document.querySelector("#add-done .done-hero");
-    if(transition&&hero&&!reducedMotion()){
+    const upState=window.__arkpileBatchUploadState&&window.__arkpileBatchUploadState.state;
+    if(transition&&hero&&!reducedMotion()&&upState!=="uploading"&&upState!=="stranded"){
       hero.classList.remove("celebrate");void hero.offsetWidth;
       hero.classList.add("celebrate");
     }

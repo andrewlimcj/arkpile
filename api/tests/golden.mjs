@@ -39,7 +39,9 @@
       IDB temp put -> release before any hash/preview; waves read
       IDB blobs, finalize temp->hash queue (known items included
       until server confirms — known-but-missing requeue), multipart
-      create/complete stall-guarded (upload2: stuck 47/48). */
+      create/complete stall-guarded (upload2: stuck 47/48).
+   G12 Batch hero state: uploading/stranded copy, green tick only
+      when shared ("Batch added" tick while stuck was misleading). */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -727,6 +729,51 @@ await test("G11 Persist-first stream + known requeue + mp stall guard", async ()
     "beacons " + JSON.stringify(out.beacons));
   return "100 persisted first, reads=1, maxAlive=" + out.maxAlive +
     ", temps 100->92 after wave finalize";
+});
+
+await test("G12 Batch hero: tick only when shared", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/updateBatchUploadState/, /__arkpileBatchUploadState/,
+      /lastBatchHashes = batchHashes/])
+    assert(m.test(shared), "shared batch-state path missing: " + m);
+  const out = await evaluate(`(() => {
+    state.lastAddSummary = {added: 100, already: 0, skipped: 0,
+      skippedNames: [], total: 100};
+    document.querySelector("#add-done").hidden = false;
+    const read = () => ({
+      title: document.querySelector("#done-hero-title").textContent,
+      tick: document.querySelector("#done-hero-tick").textContent,
+      cls: document.querySelector("#done-hero").className,
+      sub: document.querySelector("#done-hero-sub").textContent});
+    window.__arkpileBatchUploadState = {state: "uploading",
+      shared: 47, queued: 53, stranded: 0, total: 100};
+    window.__arkpileRefreshAddSummary(true);
+    const uploading = read();
+    window.__arkpileBatchUploadState = {state: "stranded",
+      shared: 47, queued: 0, stranded: 53, total: 100};
+    window.__arkpileRefreshAddSummary(true);
+    const stranded = read();
+    window.__arkpileBatchUploadState = {state: "shared",
+      shared: 100, queued: 0, stranded: 0, total: 100};
+    window.__arkpileRefreshAddSummary(true);
+    const sharedState = read();
+    window.__arkpileBatchUploadState = null;
+    return {uploading, stranded, sharedState};
+  })()`);
+  assert(out.uploading.title.includes("Uploading") &&
+    out.uploading.tick !== "✓" && out.uploading.cls.includes("uploading") &&
+    out.uploading.sub.includes("47 of 100 shared"),
+    "uploading hero " + JSON.stringify(out.uploading));
+  assert(out.stranded.title.includes("re-adding") &&
+    out.stranded.tick === "!" && out.stranded.cls.includes("stranded") &&
+    out.stranded.sub.includes("53 on this phone only"),
+    "stranded hero " + JSON.stringify(out.stranded));
+  assert(out.sharedState.title.includes("Batch shared") &&
+    out.sharedState.tick === "✓" &&
+    !out.sharedState.cls.includes("uploading") &&
+    out.sharedState.sub.includes("100 of 100 shared"),
+    "shared hero " + JSON.stringify(out.sharedState));
+  return "uploading/stranded/shared hero copy + tick verified";
 });
 
 const failed = results.filter(r => !r.ok);
