@@ -4520,17 +4520,25 @@ function setPreviewURL(hash,url){
 }
 window.__arkpileSetPreviewURL=setPreviewURL;
 async function hydratePreview(hash){
-  if(!hash||state.previews.has(hash)||!state.storedPreviews.has(hash))return false;
+  /* IDB is the truth, state.storedPreviews is only its index — and
+     that index fills in loadPreviews, deferred to idle after boot.
+     Tag can render before it lands (Andrew 15732 v1.44.2: preview
+     blob stored, index empty, hydrate gated off, stage-fetch failed
+     against S3 and the placeholder stuck). Never gate on the index. */
+  if(!hash)return false;
+  if(state.previews.get(hash))return true;
+  if(state.previews.has(hash))state.previews.delete(hash);
   try{const db=await openDB();const rec=await new Promise((res,rej)=>{
     const rq=db.transaction("previews","readonly").objectStore("previews").get(hash);
     rq.onsuccess=()=>res(rq.result);rq.onerror=()=>rej(rq.error);});
-    if(rec&&rec.blob){setPreviewURL(hash,URL.createObjectURL(rec.blob));return true;}
+    if(rec&&rec.blob){state.storedPreviews.add(hash);
+      setPreviewURL(hash,URL.createObjectURL(rec.blob));return true;}
   }catch(e){}
   return false;
 }
 window.__arkpileHydratePreview=hydratePreview;
 async function hydratePreviewsFor(hashes){
-  const need=(hashes||[]).filter(x=>x&&!state.previews.has(x)&&state.storedPreviews.has(x)).slice(0,MAX_PREVIEW_URLS);
+  const need=(hashes||[]).filter(x=>x&&!previewFor(x)).slice(0,MAX_PREVIEW_URLS);
   if(!need.length)return 0;let got=0;
   for(const x of need){if(await hydratePreview(x))got++;}
   if(got)swapTilePreviews();
@@ -4581,6 +4589,12 @@ async function loadPreviews(db){
     });
     window.__arkpileBootStage="previews-done";
     bootBeacon("previews-done","n="+n+" mb="+Math.round(bytes/1048576));
+    /* Tag/Viewer may have rendered placeholders before the stored
+       previews index landed; a stage-fetch failure from that window
+       must not stick. Clear failures and re-render what's showing. */
+    if(typeof stageFetchState!=="undefined")stageFetchState.clear();
+    try{if(state.step==="tag"&&typeof currentItem==="function"&&currentItem()&&!state.missedDraw)renderTag();}catch(e){}
+    try{if(state.viewerIdx>=0&&typeof renderViewer==="function")renderViewer();}catch(e){}
   }catch(e){state.previewStorageOk=false;bootBeacon("previews-fail",String(e&&e.message||e).slice(0,90));}
 }
 async function storePreview(hash,blob){
@@ -6022,20 +6036,22 @@ function ensureStagePhoto(item,rerender){
   if(st&&(st.busy||stageFetchFailed(item.hash)))return;
   stageFetchState.set(item.hash,{busy:true});
   (async()=>{
-    let url=null;
-    if(state.storedPreviews.has(item.hash)&&await hydratePreview(item.hash))url=previewFor(item.hash);
+    let url=null,hydrated=false,refreshed=false,original=false;
+    if(await hydratePreview(item.hash)){hydrated=true;url=previewFor(item.hash);}
     if(!url&&item.file){try{url=URL.createObjectURL(item.file);setPreviewURL(item.hash,url);}catch(e){}}
-    try{if(!url&&window.__arkpileRefreshPreview)url=await window.__arkpileRefreshPreview(item.hash);}catch(e){}
+    try{if(!url&&window.__arkpileRefreshPreview){url=await window.__arkpileRefreshPreview(item.hash);refreshed=!!url;}}catch(e){}
     if(!url&&!item.isHeic&&window.__arkpileOriginalUrl){
-      try{url=await window.__arkpileOriginalUrl(item.hash,true);}catch(e){}
+      try{url=await window.__arkpileOriginalUrl(item.hash,true);original=!!url;}catch(e){}
       if(url){
         if(!state._stageOriginals)state._stageOriginals=new Map();
         state._stageOriginals.set(item.hash,url);
       }
     }
-    stageFetchState.set(item.hash,url?{}:{failedAt:Date.now()});
+    stageFetchState.set(item.hash,url?{}:{failedAt:Date.now(),noServer:!refreshed&&!original});
     try{if(window.__arkpileBeacon)window.__arkpileBeacon("stage-fetch",
-      "name="+(item.name||"")+" ok="+!!url);}catch(e){}
+      "name="+(item.name||"")+" ok="+!!url+" stored="+state.storedPreviews.has(item.hash)+
+      " hydrate="+hydrated+" file="+!!item.file+" shared="+
+      !!(window.__arkpileIsShared&&window.__arkpileIsShared(item.hash)));}catch(e){}
     if(rerender)rerender();
   })();
 }
@@ -6048,7 +6064,8 @@ function stagePlaceholderHTML(item){
   return '<div class="no-preview"><div class="big" aria-hidden="true">🖼️</div>'+
     '<p style="margin-top:10px"><b>'+esc(item.name)+'</b></p>'+
     '<p class="small" style="opacity:.85;margin-top:6px">'+
-    (window.__arkpileIsShared&&!window.__arkpileIsShared(item.hash)
+    ((window.__arkpileIsShared&&!window.__arkpileIsShared(item.hash))||
+      (stageFetchState.get(item.hash)&&stageFetchState.get(item.hash).noServer)
       ?"On this device only — its upload didn't finish. Tagging below still works; re-add the original to upload it."
       :canFetch?"Couldn't load this photo — tagging below still works."
              :"No preview stored — tag below, or re-add to see it.")+'</p>'+
@@ -7111,9 +7128,11 @@ function renderTag(direction){
     return '<button class="thumb'+(i===state.idx?" current":"")+'" data-thumb="'+i+'" aria-label="'+esc(it.name)+", "+esc(peopleLabel(it))+'">'+
       thumbHTML(it)+'<span class="status-dot '+(it.del?'reject':hasPeople(it)||isNoPeople(it)?'done':'open')+'" aria-hidden="true"></span>'+(badge?'<span class="badge">'+badge+'</span>':"")+'</button>';
   }).join("");
+  if(!state._stripHydrateTried)state._stripHydrateTried=new Set();
   const stripMissing=state.queueIds.map(id=>state.items.find(x=>x.id===id))
-    .filter(it=>it&&!previewFor(it.hash)&&state.storedPreviews.has(it.hash)).map(it=>it.hash);
+    .filter(it=>it&&!it.isVideo&&!previewFor(it.hash)&&!state._stripHydrateTried.has(it.hash)).map(it=>it.hash);
   if(stripMissing.length&&!state._stripHydrating){
+    stripMissing.forEach(h=>state._stripHydrateTried.add(h));
     state._stripHydrating=true;
     hydratePreviewsFor(stripMissing).then(got=>{state._stripHydrating=false;
       if(got&&state.step==="tag")renderTag();}).catch(()=>{state._stripHydrating=false;});
@@ -9508,6 +9527,8 @@ async function analyseBatch(manual,opts){
                 budget.fetch,"preview-bytes").catch(e=>{
                   if(e&&(e.code==="cancelled"))throw e;return null;});
             }
+            if(!source&&await hydratePreview(item.hash).catch(()=>false))
+              source=previewFor(item.hash);
             if(!source)source=previewFor(item.hash)||item.url||originalSourceFor(item);
             if(!source&&window.__arkpileRefreshPreview){
               progress("Loading preview to check faces — "+item.name);
@@ -12748,7 +12769,9 @@ function renderViewer(direction){
     state._hydratingVideo=row.hash;
     hydrateVideo(row.hash).then(u=>{state._hydratingVideo="";if(u&&viewerRow()&&viewerRow().hash===row.hash)renderViewer();});
   }
-  if(!preview&&state.storedPreviews.has(row.hash)&&state._hydratingPreview!==row.hash){
+  if(!state._viewerHydrateTried)state._viewerHydrateTried=new Set();
+  if(!preview&&!state._viewerHydrateTried.has(row.hash)&&state._hydratingPreview!==row.hash){
+    state._viewerHydrateTried.add(row.hash);
     state._hydratingPreview=row.hash;
     hydratePreview(row.hash).then(ok=>{state._hydratingPreview="";if(ok&&viewerRow()&&viewerRow().hash===row.hash)renderViewer();});
   }

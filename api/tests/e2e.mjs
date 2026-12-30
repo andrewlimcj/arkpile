@@ -874,9 +874,9 @@ async function main() {
       /todo\.sort\(\(a, b\) => \(a\.file\.size/, /__arkpileUploading/,
       /__arkpileIsShared/, /avgMBps=/, /attempts >= 6/])
       assert(m.test(shared), "shared missing " + m);
-    for (const m of [/storedPreviews\.has\(item\.hash\)&&await hydratePreview/,
-      /stripMissing/, /face-queue-paused-upload/, /arkpile:upload-done/,
-      /On this device only/])
+    for (const m of [/await hydratePreview\(item\.hash\)/,
+      /IDB is the truth/, /stripMissing/, /face-queue-paused-upload/,
+      /arkpile:upload-done/, /On this device only/, /noServer/])
       assert(m.test(bundle), "bundle missing " + m);
     return "3 PUT cap, deferred previews/face, smallest-first, local hydrate";
   });
@@ -2411,6 +2411,54 @@ async function main() {
       return "no preview/no url -> Loading -> original shown (naturalWidth "+out.recovered.natural+"), fail -> Retry photo, screenshot tag-no-preview-fetch.png";
     });
 
+
+    await test("tag local preview hydrate before storedPreviews index loads (seeded)", async () => {
+      await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
+      await chrome.navigate(LOCAL + "/pages");
+      await chrome.waitFor("!!window.__arkpileUiReady", 30000);
+      chrome.consoleErrors.length = 0;
+      const shot = async name => { const r = await chrome.page("Page.captureScreenshot",{format:"png"});
+        try { writeFileSync(join(API_DIR,"tests/screenshots/"+name),Buffer.from(r.result.data,"base64")); } catch {} };
+      const out = await chrome.evaluate(`(async () => {
+        setPeople(["Kid","Tot"]); refreshChildren();
+        window.__arkpileSharedPreviews=new Map(); state.catalog.clear(); state.memories.clear();
+        state.previews.clear(); if(state._stageOriginals)state._stageOriginals.clear();
+        if(state._stripHydrateTried)state._stripHydrateTried.clear();
+        const h="7".padStart(64,"0");
+        const svg='<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500" fill="#7fb3d5"/><circle cx="200" cy="190" r="70" fill="#f2c9a0"/></svg>';
+        const blob=new Blob([svg],{type:"image/svg+xml"});
+        await idbTx("previews","readwrite",tx=>tx.objectStore("previews").put({hash:h,blob,size:blob.size,updated:new Date().toISOString()}));
+        /* boot race: blob is in IDB but the storedPreviews index has
+           not loaded yet, and the server has nothing (failed upload) */
+        state.storedPreviews.delete(h);
+        let refreshCalls=0, originalCalls=0;
+        window.__arkpileRefreshPreview=async()=>{refreshCalls++;return null;};
+        window.__arkpileOriginalUrl=async()=>{originalCalls++;return null;};
+        window.__arkpileIsShared=()=>true; /* stale knownRemote */
+        const item={id:"lp1",hash:h,name:"15732.jpg",size:1000,type:"image/jpeg",isVideo:false,isHeic:false,
+          date:new Date("2026-12-13T10:48:00Z"),people:[],autoPeople:[],peopleSource:"auto",
+          faceChecked:false,burstId:"",fav:false,del:false,keeper:0,notes:"",
+          faceResults:[],url:"",file:null,resumed:true};
+        state.items=[item]; state.queueIds=["lp1"]; state.idx=0; state.queueLabel="Faces";
+        state.selectedFaceIdx=-1; renderWhoGrid(); gotoStep("tag");
+        await new Promise(r=>setTimeout(r,1500));
+        const img=document.querySelector("#preview .photo-stage > img");
+        const stripImg=document.querySelector("#tag-strip .thumb img");
+        return {src:(img?.getAttribute("src")||"").slice(0,30),natural:img?.naturalWidth||0,
+          placeholder:/Couldn.t load|On this device only/.test(document.querySelector("#preview")?.innerText||""),
+          stripNatural:stripImg?.naturalWidth||0,refreshCalls,originalCalls,
+          storedNow:state.storedPreviews.has(h)};
+      })()`);
+      await shot("tag-local-preview-hydrate.png");
+      assert(out.src.startsWith("blob:")&&out.natural>0&&!out.placeholder,
+        "local preview not hydrated before index load: "+JSON.stringify(out));
+      assert(out.stripNatural>0,"filmstrip thumb not hydrated: "+JSON.stringify(out));
+      assert(out.refreshCalls===0&&out.originalCalls===0,
+        "server asked despite local preview: "+JSON.stringify(out));
+      const errs = chrome.consoleErrors.filter(e => !/favicon|404/.test(e));
+      assert(!errs.length, "console errors: " + errs.join(" | ").slice(0, 250));
+      return "IDB preview hydrated with empty storedPreviews index, naturalWidth "+out.natural+", strip "+out.stripNatural+", no server calls, screenshot tag-local-preview-hydrate.png";
+    });
 
     await test("draw missed face: visible box, survives re-render, tap/drag, assign+learn (seeded)", async () => {
       await chrome.page("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true});
