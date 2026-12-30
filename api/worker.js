@@ -13,7 +13,16 @@ const BUCKET = "arkpile-family-archive";
 const REGION = "ap-southeast-1";
 const S3_HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
-const APP_VERSION = "2026-12-30-storage41";
+/* Semantic versioning: APP_VERSION is MAJOR.MINOR.PATCH.
+   Bump PATCH for fixes/polish, MINOR for user-visible features or
+   behaviour changes (reset PATCH), MAJOR for breaking changes to
+   data format, auth, storage layout, or sync protocol.
+   APP_BUILD is semver build metadata for traceability/cache-busting;
+   v1.41.0 maps the former 2026-12-30-storage41 build. */
+const APP_VERSION = "1.41.0";
+const APP_VERSION_LABEL = "v" + APP_VERSION;
+const APP_BUILD = "20261230.storage41";
+const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
 const SW_JS = __SW_JS__;
@@ -698,12 +707,12 @@ async function hardDeleteReject(env, user, row) {
 async function serveApp(req, env, ctx) {
   const _t0 = Date.now();
   const cache = caches.default;
-  const cacheKey = new Request("https://arkpile-app-cache/index-" + APP_VERSION);
+  const cacheKey = new Request("https://arkpile-app-cache/index-" + APP_FULL_VERSION);
   let html = null;
   const hit = await cache.match(cacheKey);
   if (hit) html = await hit.text();
   if (!html) {
-    const r = await fetch(APP_SOURCE + "?v=" + APP_VERSION, { cf: { cacheTtl: 60, cacheEverything: true }, signal: AbortSignal.timeout(8000) }).catch(() => null);
+    const r = await fetch(APP_SOURCE + "?v=" + APP_FULL_VERSION, { cf: { cacheTtl: 60, cacheEverything: true }, signal: AbortSignal.timeout(8000) }).catch(() => null);
     if (!r) return new Response("ArkPile is taking a while to load — check connection and reopen.", { status: 502, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     if (!r.ok) return new Response("ArkPile app source unavailable", { status: 502 });
     html = await r.text();
@@ -790,9 +799,9 @@ async function serveApp(req, env, ctx) {
     .replace('const FACE_MODEL_URL="assets/face-model";', `const FACE_MODEL_URL="${MODEL_BASE}";`)
     .replace(/<link rel="manifest" href="[^"]*">/, '<link rel="manifest" href="/manifest.webmanifest">')
     .replace(/<link rel="apple-touch-icon" href="[^"]*">/, '<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
-    .replace("<head>", `<head><meta name="arkpile-version" content="${APP_VERSION}"><script>window.__arkpileVersion="${APP_VERSION}";</` + "script>" + BOOT_WATCHDOG)
-    .replace("</body>", '<script src="/shared.js?v=' + APP_VERSION + '"></script></body>');
-  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Server-Timing": "app;dur=" + (Date.now() - _t0), "X-ArkPile-Version": APP_VERSION } });
+    .replace("<head>", `<head><meta name="arkpile-version" content="${APP_VERSION}"><meta name="arkpile-build" content="${APP_BUILD}"><script>window.__arkpileVersion="${APP_VERSION}";window.__arkpileVersionLabel="${APP_VERSION_LABEL}";window.__arkpileBuild="${APP_BUILD}";</` + "script>" + BOOT_WATCHDOG)
+    .replace("</body>", '<script src="/shared.js?v=' + APP_FULL_VERSION + '"></script></body>');
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Server-Timing": "app;dur=" + (Date.now() - _t0), "X-ArkPile-Version": APP_VERSION, "X-ArkPile-Build": APP_BUILD } });
 }
 
 /* ---------- router ---------- */
@@ -828,7 +837,8 @@ export default {
         const users = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
         const promoted = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE status='archived' AND filename NOT LIKE 'e2e-%' AND filename NOT LIKE 'e2e_%'").first().catch(() => ({ n: 0 }));
         return json({ ok: true, service: "arkpile-api", phase: 2, items: r.n, promoted: promoted.n, users: users.n,
-          aws_secrets_set: !!(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY), version: APP_VERSION });
+          aws_secrets_set: !!(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY), version: APP_VERSION,
+          version_label: APP_VERSION_LABEL, build: APP_BUILD, full_version: APP_FULL_VERSION });
       }
       if (!path.startsWith("/api/")) return err("not found", 404);
 
@@ -995,7 +1005,8 @@ export default {
       if (path === "/api/boot-diag" && req.method === "POST") {
         const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
         if (stage) await logUpload(env, req, "", 0,
-          "boot-" + stage + ": " + String(body.detail || "").slice(0, 260), "diag:boot");
+          "boot-" + stage + ": " + String(body.detail || "").slice(0, 220) +
+          " v=" + APP_VERSION + " build=" + APP_BUILD, "diag:boot");
         return json({ ok: true });
       }
       /* ----- everything below needs a session ----- */
@@ -1008,8 +1019,9 @@ export default {
         // hang before any upload attempt is visible in upload_log.
         const stage = String(body.stage || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
         await logUpload(env, req, "", 0,
-          stage + ": " + String(body.detail || "").slice(0, 260) +
-          " hidden=" + !!body.hidden + " vis=" + String(body.vis || "").slice(0, 12),
+          stage + ": " + String(body.detail || "").slice(0, 220) +
+          " hidden=" + !!body.hidden + " vis=" + String(body.vis || "").slice(0, 12) +
+          " v=" + APP_VERSION + " build=" + APP_BUILD,
           "diag:" + user.name);
         return json({ ok: true });
       }

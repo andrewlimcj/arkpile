@@ -428,7 +428,7 @@
       beaconSeen.set(stage, now);
       fetch("/api/diag", { method: "POST", credentials: "same-origin", keepalive: true,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stage, detail: String(detail || "").slice(0, 260),
+        body: JSON.stringify({ stage, version: window.__arkpileVersion || "", build: window.__arkpileBuild || "", detail: String(detail || "").slice(0, 260),
           hidden: !!document.hidden, vis: document.visibilityState || "" }) }).catch(() => {});
     } catch (e) {}
   }
@@ -557,10 +557,10 @@
       if (c) c.onclick = () => { panel.style.display = "none"; };
     };
     const vEl = bar.querySelector("#sh-version");
-    if (vEl) vEl.textContent = window.__arkpileVersion || "";
+    if (vEl) vEl.textContent = window.__arkpileVersionLabel || (window.__arkpileVersion ? "v" + window.__arkpileVersion : "");
     fetch("/health", { cache: "no-store" }).then(r => r.json()).then(h => {
       if (h.version && window.__arkpileVersion && h.version !== window.__arkpileVersion)
-        banner("ArkPile updated (" + h.version + ") — swipe the app away and reopen to load it.", 8000);
+        banner("ArkPile updated (" + (h.version_label || ("v" + h.version)) + ") — swipe the app away and reopen to load it.", 8000);
     }).catch(() => {});
     bar.querySelector("#sh-out").onclick = async () => {
       await api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});

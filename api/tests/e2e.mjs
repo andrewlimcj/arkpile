@@ -214,8 +214,12 @@ async function main() {
   await test("health baseline", async () => {
     const r = await api("/health");
     assert(r.body.ok, JSON.stringify(r.body));
+    assert(/^\d+\.\d+\.\d+$/.test(r.body.version || ""), "semver version " + r.body.version);
+    assert(r.body.version_label === "v" + r.body.version, "version_label " + r.body.version_label);
+    assert(r.body.build && r.body.full_version === r.body.version + "+" + r.body.build,
+      "build/full_version " + r.body.build + " " + r.body.full_version);
     baseline = r.body;
-    return `items=${r.body.items} users=${r.body.users}`;
+    return `items=${r.body.items} users=${r.body.users} version=${r.body.version_label}+${r.body.build}`;
   });
 
   await test("invite mint (test token)", async () => {
@@ -2314,7 +2318,7 @@ async function main() {
         keeper:0,notes:"",url:"",status:"staging"},extra||{});
       state.catalog.clear(); localStorage.removeItem(FACE_QUEUE_KEY);
       /* detection owed: video frames extracted locally, nobody found, no
-         boxes saved — storage39 never queued this shape */
+         boxes saved — v1.39.0 never queued this shape */
       const det=base("a1",9101,"nocheck.mp4",{videoFrames:[{time:0,thumb:"",faces:[]}],duration:9});
       /* backoff: empty check already retried once, next try in ~10 min */
       const back=base("a2",9102,"backoff.jpg",{people:["Kid"],peopleSource:"manual",autoReviewed:true});

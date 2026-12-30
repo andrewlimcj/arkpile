@@ -8869,7 +8869,7 @@ function boundedFaceWork(work,ms,stage){
     .finally(()=>{if(timer)clearTimeout(timer);});
 }
 
-/* ===== Persistent face-detection queue (storage39, queue accounting storage40, silent/no-banner storage41) =====
+/* ===== Persistent face-detection queue (v1.39.0, queue accounting v1.40.0, silent/no-banner v1.41.0) =====
    Root cause of the missed pool photos: detection ran oldest-first
    during upload, the app was backgrounded before the tail of the
    queue, and nothing remembered the unfinished items. This queue is
@@ -8910,7 +8910,7 @@ function faceNeedsDetection(x){
   return faceBoxCount(x)===0;
 }
 /* Why an unchecked item is unchecked — the banner must account for
-   every one, not just the queued subset (Andrew, storage39: "7 not
+   every one, not just the queued subset (Andrew, v1.39.0: "7 not
    face-checked yet — 1 queued" left 6 unexplained). */
 function faceUncheckedKind(x){
   if(!faceUnchecked(x))return "";
