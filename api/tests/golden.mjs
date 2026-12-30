@@ -29,7 +29,12 @@
    G9 Trace poll noise suppressed: routine sync/backfill/heartbeat
       repeats under a labelled test emit once + one summary;
       meaningful changes and errors always pass (enrollment4:
-      168-row timeline, mostly 30s-poll repeats). */
+      168-row timeline, mostly 30s-poll repeats).
+   G10 Add waves, large batch, dying handles: 100 files processed
+      wave by wave (materialize -> hash -> preview -> queue-persist
+      -> release), never more than one wave of in-memory copies
+      alive, each picker handle read exactly once (upload1:
+      100 added, upload stuck, later handles/memory at risk). */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -522,6 +527,112 @@ await test("G9 routine poll beacons suppressed under labelled test, errors pass"
     JSON.stringify(out.outsideTest));
   return "13 poll cycles -> 3 routine rows + 1 summary; " +
     "meaningful/errors/enrol all passed";
+});
+
+
+await test("G10 Add waves: 100 dying handles, persist+release per wave", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  /* Code-path: wrapper must wave, wait previews, queue-persist and
+     release per wave; app core must support wave mode. */
+  for (const m of [/__arkpilePlanAddWaves\(all, 8, 64 \* 1024 \* 1024\)/,
+      /__arkpileWaitPreviewsFor\(/, /enqueueUploadItems\(\s*items\.filter\(x => x\.file\), "add-wave"\)/,
+      /releaseWaveItems\(items\)/, /beacon\("add-wave"/])
+    assert(m.test(shared), "shared Add-wave path missing: " + m);
+  assert(/waveOpts/.test(index) && /__arkpileWaitPreviewsFor/.test(index) &&
+    /uploadQueueGet/.test(index), "index wave mode / preview drain / queue get missing");
+  const planner = shared.match(
+    /window\.__arkpilePlanAddWaves = \(files, maxFiles, maxBytes\) => \{[\s\S]*?\n  \};/)[0];
+  const out = await evaluate(`(async () => {
+    ${planner}
+    maybeAutoAnalyseFaces = () => {};
+    gotoStep("add");
+    /* One real PNG, 100 distinct hashes via trailing bytes. */
+    const c = document.createElement("canvas"); c.width = 8; c.height = 8;
+    const ctx = c.getContext("2d"); ctx.fillStyle = "#a34a28";
+    ctx.fillRect(0, 0, 8, 8);
+    const png = new Uint8Array(await (await new Promise(r =>
+      c.toBlob(r, "image/png"))).arrayBuffer());
+    const reads = new Array(100).fill(0);
+    const files = Array.from({length: 100}, (_, i) => {
+      const bytes = new Uint8Array(png.length + 4);
+      bytes.set(png); bytes.set([i, i >> 8, 0xaa, 0xbb], png.length);
+      const f = new File([bytes], "golden-wave-" + i + ".png",
+        {type: "image/png"});
+      Object.defineProperty(f, "arrayBuffer", {value: async () => {
+        reads[i]++;
+        if (reads[i] > 1)
+          throw new DOMException("backing file gone", "NotReadableError");
+        return bytes.buffer.slice(0);
+      }});
+      return f;
+    });
+    const waves = window.__arkpilePlanAddWaves(files, 8, 64 * 1024 * 1024);
+    let alive = 0, maxAlive = 0, offset = 0, added = 0;
+    let prior = {added:0, failed:0, alreadyKnown:0, skipped:0, failedNames:[]};
+    const order = [], hashes = [];
+    for (let wi = 0; wi < waves.length; wi++) {
+      /* materialize wave (only read of each dying handle) */
+      const copies = [];
+      for (const f of waves[wi]) {
+        const buf = await f.arrayBuffer();
+        copies.push(new File([buf], f.name, {type: f.type}));
+        alive++; maxAlive = Math.max(maxAlive, alive);
+      }
+      order.push("materialize:" + wi);
+      const result = await addFiles(copies, "golden waves",
+        {offset, total: 100, final: wi === waves.length - 1, prior});
+      order.push("hash-preview:" + wi);
+      added += result.added;
+      prior = {added: prior.added + result.added,
+        failed: prior.failed + result.failed,
+        alreadyKnown: prior.alreadyKnown + result.alreadyKnown,
+        skipped: prior.skipped + result.skipped,
+        failedNames: prior.failedNames.concat(result.failedNames)};
+      const items = result.items || [];
+      hashes.push(...items.map(x => x.hash));
+      const drained = await window.__arkpileWaitPreviewsFor(
+        items.map(x => x.hash), 60000);
+      if (!drained) throw new Error("previews never drained wave " + wi);
+      /* queue-persist wave, then release in-memory copies */
+      for (const item of items)
+        await window.__arkpileUploadQueue.put({hash: item.hash,
+          blob: item.file, name: item.name, size: item.size,
+          type: item.type, queuedAt: Date.now()});
+      order.push("persist:" + wi);
+      for (const item of items) {
+        const rec = await window.__arkpileUploadQueue.get(item.hash);
+        if (!rec || !rec.blob) throw new Error("queue record missing " + item.hash);
+        item.file = rec.blob instanceof File ? rec.blob
+          : new File([rec.blob], item.name, {type: item.type});
+      }
+      alive -= copies.length;
+      order.push("release:" + wi);
+      offset += waves[wi].length;
+    }
+    const queued = (await window.__arkpileUploadQueue.getAll())
+      .filter(r => hashes.includes(r.hash)).length;
+    for (const h of hashes) await window.__arkpileUploadQueue.delete(h);
+    return {waves: waves.length, maxWave: Math.max(...waves.map(w => w.length)),
+      added, maxAlive, alive, queued,
+      readsMax: Math.max(...reads), readsMin: Math.min(...reads),
+      summaryAdded: state.lastAddSummary && state.lastAddSummary.added,
+      orderHead: order.slice(0, 4), orderTail: order.slice(-4)};
+  })()`);
+  assert(out.waves === 13 && out.maxWave === 8,
+    "waves=" + out.waves + " maxWave=" + out.maxWave + ", want 13x<=8");
+  assert(out.added === 100 && out.summaryAdded === 100,
+    "added=" + out.added + " summary=" + out.summaryAdded + ", want 100/100");
+  assert(out.readsMin === 1 && out.readsMax === 1,
+    "picker reads min=" + out.readsMin + " max=" + out.readsMax + ", want exactly 1");
+  assert(out.maxAlive <= 8 && out.alive === 0,
+    "materialized alive max=" + out.maxAlive + " end=" + out.alive + ", want <=8/0");
+  assert(out.queued === 100, "queue-persisted=" + out.queued + ", want 100");
+  assert(JSON.stringify(out.orderHead) === JSON.stringify(
+    ["materialize:0", "hash-preview:0", "persist:0", "release:0"]),
+    "wave order " + JSON.stringify(out.orderHead));
+  return "100 files, 13 waves, maxAlive=" + out.maxAlive +
+    ", reads=1 each, queued=100, summary=100";
 });
 
 const failed = results.filter(r => !r.ok);

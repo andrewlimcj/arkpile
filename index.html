@@ -4615,6 +4615,18 @@ async function storePreview(hash,blob){
 function previewBytesTotal(){
   let total=0;state.previewSizes.forEach(v=>total+=v||0);return total;
 }
+/* Resolves when previews for these hashes are no longer queued or
+   in flight — the Add-wave caller waits for this before releasing
+   the wave's in-memory originals (preview reads item.file). */
+async function waitPreviewsFor(hashes,timeoutMs){
+  const want=new Set(hashes||[]);const t0=Date.now();
+  const pending=()=>state.previewQueue.some(q=>want.has(q.hash))||
+    (state.previewCurrentHash&&want.has(state.previewCurrentHash));
+  while(pending()&&Date.now()-t0<(timeoutMs||120000))
+    await new Promise(r=>setTimeout(r,120));
+  return!pending();
+}
+window.__arkpileWaitPreviewsFor=waitPreviewsFor;
 function queuePreview(item){
   if(!item||!item.hash||state.previews.has(item.hash))return;
   state.previewCancelled.delete(item.hash); /* adding a photo again wants its preview again */
@@ -4918,10 +4930,16 @@ async function uploadQueueGetAll(){
     .objectStore("uploads").getAll();rq.onsuccess=()=>res(rq.result||[]);
     rq.onerror=()=>rej(rq.error);});
 }
+async function uploadQueueGet(hash){
+  const db=await openDB();
+  return new Promise((res,rej)=>{
+    const rq=db.transaction("uploads","readonly").objectStore("uploads").get(hash);
+    rq.onsuccess=()=>res(rq.result||null);rq.onerror=()=>rej(rq.error);});
+}
 async function uploadQueueDelete(hash){
   await idbTx("uploads","readwrite",tx=>tx.objectStore("uploads").delete(hash));
 }
-window.__arkpileUploadQueue={put:uploadQueuePut,getAll:uploadQueueGetAll,delete:uploadQueueDelete};
+window.__arkpileUploadQueue={put:uploadQueuePut,get:uploadQueueGet,getAll:uploadQueueGetAll,delete:uploadQueueDelete};
 /* Local-first invariants, auditable at runtime + in tests: a local
    blob preview/clip must always win over any shared URL, and hydrate
    must never be gated on a boot index. Violations beacon as
@@ -5296,12 +5314,24 @@ function setAddBusy(busy,label){
     const b=$(sel);if(b)setBusy(b,busy,label||txt);
   });
 }
-async function addFiles(fileList,sourceLabel){
+async function addFiles(fileList,sourceLabel,waveOpts){
+  /* Wave mode (shared Add, large batches): caller processes the batch
+     in waves — materialize -> hash -> preview -> queue-persist ->
+     release — so picker handles for later waves are still alive and
+     in-memory copies never pile up for the whole batch. Intermediate
+     waves suppress summary/toast/navigation/auto-analyse; the final
+     wave (or a plain call) behaves exactly as before. Returns the
+     wave summary + items so the caller can persist + release them. */
+  const wave=waveOpts||null;
+  const waveFinal=!wave||wave.final!==false;
+  const waveOffset=wave?wave.offset||0:0;
+  const waveTotal=wave?wave.total||0:0;
   const all=Array.from(fileList||[]); /* snapshot before anything async */
   const files=all.filter(isMedia);
   const skipped=all.length-files.length;
   const status=$("#add-status");
-  if(state.addBusy){status.innerHTML='<p class="small muted">Still reading a batch — one moment.</p>';return;}
+  if(state.addBusy&&!wave){status.innerHTML='<p class="small muted">Still reading a batch — one moment.</p>';return;}
+  const waveItems=[];
   if(!files.length){
     status.innerHTML='<p class="small"><b>No photos or videos found there.</b> <span class="muted">'+
       (all.length?all.length+' file'+(all.length===1?" was":"s were")+' chosen, but none looked like photos or videos. ':'')+
@@ -5309,15 +5339,15 @@ async function addFiles(fileList,sourceLabel){
     return;
   }
   state.libraryNotice="";
-  state.addCancel=false;
+  if(!wave||wave.offset===0)state.addCancel=false;
   setAddBusy(true);
   let done=0,failed=0,alreadyKnown=0,failedNames=[];const seenHashes=new Set();
   try{
-    status.innerHTML=statusLine(files.length+" chosen — reading photo 1 of "+files.length+"…",0);
+    status.innerHTML=statusLine((waveTotal||files.length)+" chosen — reading photo "+(waveOffset+1)+" of "+(waveTotal||files.length)+"…",(waveTotal?waveOffset/waveTotal*100:0));
     await nextFrame(); /* let the spinner paint before heavy hashing */
     for(const file of files){
       if(state.addCancel)break;
-      status.innerHTML=statusLine("Reading "+(done+1)+" of "+files.length+" — "+file.name+" (fingerprinting for duplicates)",done/files.length*100);
+      status.innerHTML=statusLine("Reading "+(waveOffset+done+1)+" of "+(waveTotal||files.length)+" — "+file.name+" (fingerprinting for duplicates)",(waveOffset+done)/(waveTotal||files.length)*100);
       try{
         const [hash,cap]=await Promise.all([hashFile(file),captureDate(file)]);
         const isVideo=(file.type||"").startsWith("video/")||/\.(mov|mp4|m4v|webm|3gp)$/i.test(file.name);
@@ -5361,35 +5391,45 @@ async function addFiles(fileList,sourceLabel){
           state.queueIds=state.queueIds.map(id=>id===oldId?item.id:id);
           if(state.burstFocusId===oldId)state.burstFocusId=item.id;
         }
-        state.items.push(item);
+        state.items.push(item);waveItems.push(item);
         if(!known)saveItem(item); /* remembered in the Library straight away; duplicates don't rename it */
         queuePreview(item); /* hash match attaches a preview to older entries too */
         if(item.isVideo){
-          status.innerHTML=statusLine("Keeping a playable copy of "+item.name+" on this device ("+fmtSize(item.size)+")…",done/files.length*100);
+          status.innerHTML=statusLine("Keeping a playable copy of "+item.name+" on this device ("+fmtSize(item.size)+")…",(waveOffset+done)/(waveTotal||files.length)*100);
           await storeVideoCopy(item);
         }
       }catch(e){failed++;failedNames.push(file.name);}
       done++;
-      status.innerHTML=statusLine("Read "+done+" of "+files.length+"…",done/files.length*100);
+      status.innerHTML=statusLine("Read "+(waveOffset+done)+" of "+(waveTotal||files.length)+"…",(waveOffset+done)/(waveTotal||files.length)*100);
+    }
+    if(!waveFinal){
+      /* Intermediate wave: caller queue-persists + releases these
+         items, then feeds the next wave. No summary/navigation yet. */
+      computePiles();
+      return{added:done-failed,failed,alreadyKnown,skipped,items:waveItems,
+        failedNames:failedNames.slice(),total:files.length};
     }
     status.innerHTML=statusLine("Checking duplicates and bursts…",100);
     await nextFrame();
     state.items.sort((a,b)=>a.date-b.date);
     computePiles();
     const c=pileCounts();
-    const added=done-failed; /* done counts files actually read (cancel stops early) */
+    const prior=wave&&wave.prior?wave.prior:{added:0,failed:0,alreadyKnown:0,skipped:0,failedNames:[]};
+    const added=prior.added+done-failed; /* done counts files actually read (cancel stops early) */
     status.innerHTML='<p class="small"><b>✓ '+added+' added</b>'+(state.addCancel?" (stopped early — the rest were not read)":"")+(sourceLabel?" from "+esc(sourceLabel):"")+
       (c.duplicateGroups.length?' · '+c.duplicateGroupsUnresolved.length+' duplicate set'+(c.duplicateGroupsUnresolved.length===1?"":"s")+' to sort':"")+
       (c.burstGroups.length?(c.burstGroupsLeft.length?' · '+c.burstGroupsLeft.length+' burst group'+(c.burstGroupsLeft.length===1?"":"s")+' to review ('+c.bursts.length+' photos)':' · bursts done ✓'):"")+
-      (skipped?' · '+skipped+' non-photo file'+(skipped===1?"":"s")+' skipped':"")+
-      (failed?' · '+failed+' couldn\'t be read and '+(failed===1?"was":"were")+' skipped':"")+
+      ((prior.skipped+skipped)?' · '+(prior.skipped+skipped)+' non-photo file'+((prior.skipped+skipped)===1?"":"s")+' skipped':"")+
+      ((prior.failed+failed)?' · '+(prior.failed+failed)+' couldn\'t be read and '+((prior.failed+failed)===1?"was":"were")+' skipped':"")+
       (state.items.some(it=>it.isVideo&&it.videoStoreNote==="too-large")
         ? '. A clip over '+fmtSize(MAX_STORED_VIDEO_BYTES)+' plays only this session' : '')+
       '.</p>';
-    state.lastAddSummary={added:added,already:alreadyKnown,skipped:skipped+failed,skippedNames:failedNames.slice(),total:files.length};renderBatchSummary();updateSteps();
+    state.lastAddSummary={added:added,already:prior.alreadyKnown+alreadyKnown,skipped:prior.skipped+skipped+prior.failed+failed,skippedNames:prior.failedNames.concat(failedNames),total:waveTotal||files.length};renderBatchSummary();updateSteps();
     toast(added+" added — check your piles");
     if(state.step==="add")gotoStep("piles"); /* don't yank them if they wandered off */
     maybeAutoAnalyseFaces();
+    return{added:done-failed,failed,alreadyKnown,skipped,items:waveItems,
+      failedNames:failedNames.slice(),total:files.length};
   }finally{
     setAddBusy(false);
   }

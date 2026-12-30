@@ -713,6 +713,15 @@ async function main() {
 
   await test("stall watchdog + stale BG cleanup + boot watchdog (code paths)", async () => {
     const shared = readFileSync(join(API_DIR, "shared.js"), "utf8");
+    /* Add waves: materialize -> hash -> preview -> queue-persist
+       -> release per wave, never whole-batch in memory. */
+    for (const m of [/__arkpilePlanAddWaves\(all, 8, 64 \* 1024 \* 1024\)/,
+      /__arkpileWaitPreviewsFor\(/, /"add-wave"\)/,
+      /releaseWaveItems\(items\)/, /beacon\("add-wave"/])
+      assert(m.test(shared), "shared missing " + m);
+    for (const m of [/waveOpts/, /__arkpileWaitPreviewsFor/,
+      /uploadQueueGet/, /get:uploadQueueGet/])
+      assert(m.test(bundle), "bundle missing " + m);
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
     assert(/Stall watchdog/.test(shared), "stall watchdog missing");
     assert(/cleanupBackgroundUploadOnce/.test(shared), "BG revert cleanup missing");
@@ -979,7 +988,7 @@ async function main() {
     const worker = readFileSync(join(API_DIR, "worker.js"), "utf8");
     assert(/stage='sync-bootstrap' AND reason=\?/.test(worker),
       "worker sync-bootstrap dedupe missing");
-    return "enrol bytes materialized with immediate preparing feedback, geometry-safe boxes, test activity + bounded-lane ref sync, poll trace noise suppressed";
+    return "enrol bytes materialized with immediate preparing feedback, geometry-safe boxes, test activity + bounded-lane ref sync, poll trace noise suppressed, Add waves persist+release";
   });
 
   /* ----- browser ----- */

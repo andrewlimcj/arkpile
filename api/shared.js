@@ -459,6 +459,69 @@
       "n=" + n + " mb=" + Math.round(mb / 1048576) + " fail=" + fail, true);
     return files;
   }
+  /* Add in waves (Andrew upload1, 100 files): materializing the
+     whole batch first (256MB budget) meant later picker handles
+     died while early files hashed/previewed, and in-memory copies
+     piled up. Waves of <=8 files / <=64MB: materialize -> hash ->
+     preview -> queue-persist (IDB) -> release the in-memory copy
+     (swap in the IDB-backed blob) before touching the next wave. */
+  window.__arkpilePlanAddWaves = (files, maxFiles, maxBytes) => {
+    const waves = []; let wave = [], bytes = 0;
+    for (const f of files || []) {
+      const size = (f && f.size) || 0;
+      if (wave.length && (wave.length >= (maxFiles || 8) ||
+          bytes + size > (maxBytes || 64 * 1024 * 1024))) {
+        waves.push(wave); wave = []; bytes = 0;
+      }
+      wave.push(f); bytes += size;
+    }
+    if (wave.length) waves.push(wave);
+    return waves;
+  };
+  async function releaseWaveItems(items) {
+    const apiQ = uploadQueueApi();
+    let released = 0;
+    for (const item of items || []) {
+      if (!item || !item.file) continue;
+      const queued = uploadQueueRecords.has(item.hash);
+      if (!queued && !knownRemote.has(item.hash)) continue; /* refused: keep bytes, visibly stranded */
+      const wasMaterialized = materializedFiles.has(item.file);
+      let replacement = null;
+      if (queued && apiQ && apiQ.get) {
+        try {
+          const rec = await apiQ.get(item.hash);
+          if (rec && rec.blob) {
+            replacement = rec.blob instanceof File ? rec.blob
+              : new File([rec.blob], item.name || rec.name || item.hash,
+                  { type: item.type || rec.type || rec.blob.type || "" });
+            materializedFiles.add(replacement); /* IDB bytes cannot die; upload must not re-materialize */
+            const held = uploadQueueRecords.get(item.hash);
+            if (held) held.blob = replacement; /* IDB-backed handle, not RAM */
+          }
+        } catch (e) {}
+      }
+      if (queued && !replacement) continue; /* persist unverified: keep copy */
+      const oldUrl = item.url || "";
+      item.file = replacement; /* null for already-shared duplicates */
+      if (item.isVideo) {
+        const stored = (typeof state !== "undefined" && state.videos)
+          ? state.videos.get(item.hash) : "";
+        if (stored) item.url = stored;
+        else if (replacement) { try { item.url = URL.createObjectURL(replacement); } catch (e) {} }
+      } else {
+        const preview = (typeof previewFor === "function")
+          ? previewFor(item.hash) : "";
+        if (preview) item.url = preview;
+        else if (replacement) { try { item.url = URL.createObjectURL(replacement); } catch (e) {} }
+        else item.url = "";
+      }
+      if (oldUrl && oldUrl.startsWith("blob:") && oldUrl !== item.url) {
+        try { URL.revokeObjectURL(oldUrl); } catch (e) {}
+      }
+      if (wasMaterialized) released++;
+    }
+    return released;
+  }
   const uploadBackoffMs = attempts =>
     [30000, 120000, 600000, 1800000][Math.min(3, Math.max(0, attempts - 1))];
   async function enqueueUploadItems(items, reason) {
@@ -578,6 +641,7 @@
               people: [], autoPeople: [], fav: false, del: false, keeper: 0, notes: "" };
         state.items.push(item);
       }
+      materializedFiles.add(file); /* IDB-backed: safe, no re-materialize at upload */
       if (!item.file) { item.file = file; item.resumed = false; restored++; }
       if (!item.url) { try { item.url = URL.createObjectURL(file); } catch (e) {} }
     }
@@ -2667,16 +2731,60 @@
     };
     const origAddFiles = addFiles;
     addFiles = async function (fileList, sourceLabel) {
+      if (addBatchProcessing) {
+        banner("Still reading a batch — one moment.", 4000);
+        return;
+      }
       addBatchProcessing = true; renderStatusBar();
       try {
-        /* Snapshot photo bytes NOW, while picker handles are alive;
-           hashing a 100MB+ batch first is how handles died (30 Dec). */
-        const files = await materializePickerFiles(fileList);
-        const r = await origAddFiles(files, sourceLabel);
+        /* Waves, not whole-batch: per wave materialize (picker
+           handles alive) -> hash -> preview -> queue-persist ->
+           release in-memory copy. A 100-file batch never holds more
+           than one wave of materialized bytes, and every wave is
+           persisted before the next wave's handles are touched. */
+        const all = Array.from(fileList || []);
+        const waves = window.__arkpilePlanAddWaves(all, 8, 64 * 1024 * 1024);
+        let prior = { added: 0, failed: 0, alreadyKnown: 0,
+          skipped: 0, failedNames: [] };
+        let offset = 0, result = null;
+        for (let wi = 0; wi < waves.length; wi++) {
+          const waveFiles = waves[wi];
+          const cancelled = typeof state !== "undefined" && state.addCancel;
+          const final = wi === waves.length - 1 || cancelled;
+          const t0 = Date.now();
+          const files = cancelled ? waveFiles
+            : await materializePickerFiles(waveFiles);
+          result = await origAddFiles(files, sourceLabel,
+            { offset, total: all.length, final, prior });
+          const items = (result && result.items) || [];
+          if (result) {
+            prior = { added: prior.added + (result.added || 0),
+              failed: prior.failed + (result.failed || 0),
+              alreadyKnown: prior.alreadyKnown + (result.alreadyKnown || 0),
+              skipped: prior.skipped + (result.skipped || 0),
+              failedNames: prior.failedNames.concat(result.failedNames || []) };
+          }
+          let previewOk = true;
+          if (window.__arkpileWaitPreviewsFor && items.length)
+            previewOk = await window.__arkpileWaitPreviewsFor(
+              items.map(x => x.hash), 120000);
+          if (!previewOk) beacon("add-wave-preview-timeout",
+            "wave=" + (wi + 1) + "/" + waves.length, true);
+          const queued = await enqueueUploadItems(
+            items.filter(x => x.file), "add-wave");
+          const released = await releaseWaveItems(items);
+          beacon("add-wave", "wave=" + (wi + 1) + "/" + waves.length +
+            " files=" + waveFiles.length + " mb=" + Math.round(
+              waveFiles.reduce((a, f) => a + (f.size || 0), 0) / 1048576) +
+            " added=" + ((result && result.added) || 0) +
+            " queued=" + queued.queued + " refused=" + queued.refused +
+            " released=" + released + " ms=" + (Date.now() - t0), true);
+          offset += waveFiles.length;
+          if (cancelled) break;
+        }
         setTask("upload", "Preparing upload…");
-        await enqueueUploadItems(state.items.filter(x => x.file), "add");
         uploadNewItems().catch(e => reportError("upload", e));
-        return r;
+        return result;
       } finally { addBatchProcessing = false; renderStatusBar(); }
     };
     const origSetPeople = setPeople;

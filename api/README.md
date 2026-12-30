@@ -77,7 +77,8 @@ events are kept as pile history.
 HEIC enrolment with a dying picker handle, enrolment-picker and
 Tag face-box geometry — rect identical through selection
 animation, enrolment beacons, test activity through ref sync,
-bounded-lane ref upload, immediate enrolment preparing feedback)
+bounded-lane ref upload, immediate enrolment preparing feedback,
+Add waves with 100 dying picker handles)
 plus `scrub_gate.py`, and refuses to deploy on failure.
 `--skip-gate` bypasses in an emergency only.
 Full suite: `node tests/e2e.mjs`.
@@ -88,3 +89,11 @@ POST overlapped; global PUT semaphore still caps S3), with
 Enrolment shows spinner + "Preparing N photos … done of N (MB)"
 immediately on selection, counts advancing while picker bytes
 materialize (`enrol-preparing` beacon).
+
+Add runs in waves (≤8 files / ≤64MB): per wave materialize picker
+bytes → hash → preview → queue-persist originals to IDB → release
+the in-memory copies (swap in IDB-backed blobs) before the next
+wave, with `add-wave wave=i/n … queued= released=` beacons. A
+100-file batch never holds more than one wave of materialized
+bytes, and every wave is persisted before later picker handles
+are touched.
