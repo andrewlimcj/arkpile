@@ -117,6 +117,12 @@
       beaconed honestly (was silent). Persist code itself was
       byte-identical v1.46.20->v1.46.30; only v31 added the
       final-round materialize.
+   G34 upload11 picker cliff + guided re-selection: reverse
+      order saved only tail 31/100, retries/materialize recovered
+      0; forward order restored (v1.46.13/20 exact), refused
+      metadata remembered so re-selecting the same photos keeps
+      only missing ones and merges batch totals; beacon flush
+      chunks at 25 (server slices 50, tail rows were lost).
    G33 upload10 live stranded surface: 98/100 shared, 2 refused,
       face-checking still running — surface must pulse/animate,
       upload stage ticks (98/98 added), stage bars visible,
@@ -2167,11 +2173,11 @@ await test("G31 upload8 TDZ + partial persist: batch state with hashes, InvalidB
 });
 
 
-await test("G32 upload9 partial batch: live checked, stranded phase, reverse persist", async () => {
+await test("G32 upload9 partial batch: live checked, stranded phase, forward persist", async () => {
   const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
   for (const m of [/tryMaterializePersist\(entry, "final"\)/,
-      /add-persist-materialize-fail/, /re-add them in batches of 25/,
-      /batchStateUpdating/, /order=reverse/, /nextIndex--/])
+      /add-persist-materialize-fail/, /select the same photos again/,
+      /batchStateUpdating/, /order=forward/, /nextIndex\+\+/])
     assert(m.test(shared), "upload9 shared fix missing: " + m);
   const persistBlock = shared.match(
     /\/\/ __arkpilePersistFirstStart([\s\S]*?)\/\/ __arkpilePersistFirstEnd/)[1];
@@ -2211,13 +2217,13 @@ await test("G32 upload9 partial batch: live checked, stranded phase, reverse per
     out.m.stages[1].count === "46 of 46 checked" &&
     out.m.stages[1].state === "done" &&
     out.m.stages[2].count === "39 tagged · 7 need check" &&
-    /batches of 25/.test(out.m.sentence),
+    /select the same photos again/.test(out.m.sentence),
     "partial-batch model: " + JSON.stringify(out.m));
   assert(out.refreshed >= 1 && out.live.checked === 46 &&
     out.live.stages[1].count === "46 of 46 checked",
     "checked not refreshed live: " + JSON.stringify(out));
   return "46/100 stranded phase, Finding faces 46/46 live, " +
-    "reverse-order persist + honest materialize beacons";
+    "forward-order persist + honest materialize beacons";
 });
 
 await test("G33 upload10 stranded-but-checking: live animation, truthful stages", async () => {
@@ -2263,6 +2269,39 @@ await test("G33 upload10 stranded-but-checking: live animation, truthful stages"
   assert(/bsDot/.test(out.dotAnim),
     "active dots must animate, got " + out.dotAnim);
   return "98/100 stranded+checking: live pulse, animated dots/bars, upload ticked";
+});
+
+await test("G34 upload11 cliff: forward persist, guided re-selection merge", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/order=forward/, /nextIndex\+\+/,
+      /__arkpileRepickPlan/, /add-repick-round/, /add-repick-pending/,
+      /select the same photos again/, /allRows\.slice\(i, i \+ 25\)/,
+      /if \(!addBatchProcessing\) pull\(false\)/])
+    assert(m.test(shared), "upload11 fix missing: " + m);
+  assert(!/order=reverse|nextIndex--/.test(shared),
+    "reverse persist must stay reverted");
+  const out = await evaluate(`(() => {
+    const meta = i => ({name:"IMG_"+i+".jpg", size:3000000+i,
+      type:"image/jpeg", lastModified:1700000000000+i});
+    const refused = Array.from({length:69},(_,i)=>meta(i));
+    const same100 = Array.from({length:100},(_,i)=>meta(i));
+    const plan = window.__arkpileRepickPlan(refused, same100);
+    const unrelated = window.__arkpileRepickPlan(refused,
+      Array.from({length:10},(_,i)=>({name:"X"+i+".jpg",size:1,
+        type:"image/jpeg",lastModified:1})));
+    const dupMeta = [meta(1), meta(1)];
+    const dupPlan = window.__arkpileRepickPlan(dupMeta,
+      [meta(1), meta(1), meta(1)]);
+    return {plan, unrelated, dupPlan};
+  })()`);
+  assert(out.plan.isRepick && out.plan.matched.length === 69 &&
+    out.plan.unmatched.length === 31,
+    "re-pick keeps only missing 69: " + JSON.stringify(out.plan));
+  assert(!out.unrelated.isRepick && out.unrelated.matched.length === 0,
+    "unrelated selection must not hijack batch");
+  assert(out.dupPlan.matched.length === 2,
+    "duplicate metadata counts respected");
+  return "forward persist restored; re-select same 100 keeps 69 missing, unrelated untouched";
 });
 
 const failed = results.filter(r => !r.ok);

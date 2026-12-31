@@ -554,6 +554,22 @@
       return "retry-delay";
     return "backfill";
   };
+  window.__arkpileRepickPlan = (refusedMeta, files) => {
+    const key = f => [f.name || "", f.size || 0,
+      f.lastModified || 0, f.type || ""].join("|");
+    const counts = new Map();
+    for (const m of refusedMeta || [])
+      counts.set(key(m), (counts.get(key(m)) || 0) + 1);
+    const matched = [], unmatched = [];
+    (files || []).forEach((f, i) => {
+      const k = key(f), n = counts.get(k) || 0;
+      if (n > 0) { counts.set(k, n - 1); matched.push(i); }
+      else unmatched.push(i);
+    });
+    return { matched, unmatched, overlap: matched.length,
+      isRepick: matched.length > 0 &&
+        matched.length >= Math.ceil((files || []).length / 2) };
+  };
   // __arkpileUploadGuardEnd
   let restoreInFlight = null, restoreDeferredReason = "";
   /* Picker File handles can die under us (Andrew 30 Dec 17:04 SGT:
@@ -684,7 +700,7 @@
         : phase === "done"
           ? "Saved " + saved + " of " + total + " on this device" +
             (refused ? " — " + refused + " couldn't be saved; " +
-              "re-add them in batches of 25." : ".")
+              "select the same photos again to retry the missing ones." : ".")
           : "Preparing " + total + " photos — saved " + saved +
             " of " + total + " on this device · checked " + checked +
             (waiting ? " · " + waiting + " waiting to retry" : "") +
@@ -712,16 +728,14 @@
       file: null, refused: false, cancelled: false,
       attempts: 0, recovered: false }));
     const retryQueue = [];
-    /* Attempt order is reverse selection order (upload9 audit):
-       failures were idx 0-54 except 27 — the files attempted
-       FIRST, seconds after the picker returned — while the tail
-       attempted later all saved. That is provider backing not
-       yet readable / already evicted, not in-Add expiry (expiry
-       would kill the tail). Reverse order gives the head of the
-       selection the most provider warm-up time before its first
-       attempt, then the same sequential retries. Entry order,
-       waves and catalog order are unchanged. */
-    let nextIndex = all.length - 1, inFlight = 0, maxConcurrent = 0;
+    /* Attempt order is selection order, exactly as v1.46.13
+       (upload5) and v1.46.20 (upload7), both 100/100. Reverse
+       order (v1.46.32) saved 98 in upload10 but only the tail
+       31 in upload11 (idx 99-69, then idx 68-0 all unreadable),
+       so it is not a reliable fix and is reverted. The readable
+       subset varies by picker grant; guided re-selection rounds
+       below are the recovery, not order tricks. */
+    let nextIndex = 0, inFlight = 0, maxConcurrent = 0;
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const tryPersist = async (entry, attempt) => {
       entry.attempts = attempt;
@@ -774,8 +788,8 @@
     const t0 = Date.now();
     const lane = async () => {
       for (;;) {
-        const i = nextIndex--;
-        if (i < 0) return;
+        const i = nextIndex++;
+        if (i >= all.length) return;
         const entry = entries[i];
         if (typeof state !== "undefined" && state.addCancel) {
           entry.cancelled = true; cancelled++; checked++;
@@ -874,7 +888,7 @@
     beacon("add-persist-first", "n=" + saved +
       " refused=" + refused + " cancelled=" + cancelled +
       " total=" + all.length + " lanes=" + lanes +
-      " maxConcurrent=" + maxConcurrent + " direct=1 order=reverse" +
+      " maxConcurrent=" + maxConcurrent + " direct=1 order=forward" +
       " retryAttempts=" + retryAttempts + " recovered=" +
       entries.filter(e => e.recovered).length +
       " mb=" + Math.round(bytes / 1048576) +
@@ -1233,6 +1247,22 @@
      any batch hash is queued/unconfirmed; stranded when a hash is
      neither known-remote nor queued (refused/unreadable). */
   let lastBatchHashes = [], lastBatchRefused = 0;
+  /* Guided re-selection rounds (upload11): the Android picker
+     sometimes grants readable backing for only a subset of a
+     100 selection (31/100; retries + materialize recovered 0).
+     No web API can re-acquire those handles — only a fresh
+     user picker selection can. Remember the refused files'
+     metadata; when Andrew selects the same photos again, keep
+     only the still-missing ones, merge into the same batch
+     totals, and repeat until none are missing. */
+  let pendingRepick = null;
+  try { pendingRepick = JSON.parse(
+    localStorage.getItem("arkpile_pending_repick") || "null"); }
+  catch (e) { pendingRepick = null; }
+  if (!pendingRepick || !Array.isArray(pendingRepick.refusedMeta) ||
+      !pendingRepick.refusedMeta.length) pendingRepick = null;
+  const repickKey = f => [f.name || "", f.size || 0,
+    f.lastModified || 0, f.type || ""].join("|");
   let batchStateUpdating = false;
   function updateBatchUploadState(extra) {
     /* Reentrancy guard: the progress model refreshes batch state
@@ -1444,15 +1474,18 @@
   function flushBeacons() {
     clearTimeout(beaconTimer); beaconTimer = null;
     if (!beaconQueue.length) return;
-    const batch = beaconQueue.splice(0, beaconQueue.length);
-    fetch("/api/diag", { method: "POST", credentials: "same-origin",
-      keepalive: true,
-      headers: { "Content-Type": "application/json",
-        "X-ArkPile-Session": window.__arkpileSessionId,
-        "X-ArkPile-Activity": batch[0].activity_id },
-      body: JSON.stringify({ batch, version: window.__arkpileVersion || "",
-        build: window.__arkpileBuild || "",
-        session_id: window.__arkpileSessionId }) }).catch(() => {});
+    const allRows = beaconQueue.splice(0, beaconQueue.length);
+    for (let i = 0; i < allRows.length; i += 25) {
+      const batch = allRows.slice(i, i + 25);
+      fetch("/api/diag", { method: "POST", credentials: "same-origin",
+        keepalive: true,
+        headers: { "Content-Type": "application/json",
+          "X-ArkPile-Session": window.__arkpileSessionId,
+          "X-ArkPile-Activity": batch[0].activity_id },
+        body: JSON.stringify({ batch, version: window.__arkpileVersion || "",
+          build: window.__arkpileBuild || "",
+          session_id: window.__arkpileSessionId }) }).catch(() => {});
+    }
   }
   window.__arkpileFlushBeacons = flushBeacons;
   document.addEventListener("visibilitychange", () => {
@@ -3904,14 +3937,43 @@
         banner("Still reading a batch — one moment.", 4000);
         return;
       }
-      addBatchProcessing = true; renderStatusBar();
+      addBatchProcessing = true; window.__arkpileAddBusy = true;
+      renderStatusBar();
       try {
         /* Persist-first stream, then waves: stream ALL picker files
            directly to IDB (3 lanes + sequential retry) before any
            hash/preview work, so no picker handle has to survive
            preview waits. Hash/preview waves then read IDB-backed
            blobs; per wave finalize temp->hash queue + release. */
-        const all = Array.from(fileList || []);
+        const selectedAll = Array.from(fileList || []);
+        const repickPlan = pendingRepick
+          ? window.__arkpileRepickPlan(pendingRepick.refusedMeta, selectedAll)
+          : null;
+        const isRepick = !!(repickPlan && repickPlan.isRepick);
+        const all = isRepick
+          ? repickPlan.matched.map(i => selectedAll[i]) : selectedAll;
+        const batchTotal = isRepick ? pendingRepick.total : selectedAll.length;
+        const priorHashes = isRepick ? pendingRepick.hashes.slice() : [];
+        const priorRefusedMeta = isRepick
+          ? pendingRepick.refusedMeta.slice() : [];
+        if (isRepick) beacon("add-repick-round",
+          "round=" + (pendingRepick.round + 1) + " selected=" +
+          selectedAll.length + " matched=" + all.length +
+          " missingBefore=" + priorRefusedMeta.length +
+          " total=" + batchTotal, true);
+        beacon("add-selection", "source=" +
+          String(sourceLabel || "?").replace(/[^a-z0-9 _-]/gi, "").slice(0, 40) +
+          " n=" + selectedAll.length + " persistN=" + all.length +
+          " mb=" + Math.round(all.reduce((a, f) => a + (f.size || 0), 0) / 1048576) +
+          " repick=" + (isRepick ? 1 : 0) +
+          ((performance && performance.memory)
+            ? " heapMB=" + Math.round(performance.memory.usedJSHeapSize / 1048576)
+            : ""), true);
+        if (navigator.storage && navigator.storage.estimate)
+          navigator.storage.estimate().then(est => beacon("add-storage",
+            "usageMB=" + Math.round((est.usage || 0) / 1048576) +
+            " quotaMB=" + Math.round((est.quota || 0) / 1048576), true))
+            .catch(() => {});
         const persisted = await persistPickerFilesFirst(all);
         const entries = persisted || all.map((file, i) => ({ index: i,
           tempKey: "", name: file.name || "", size: file.size || 0,
@@ -3925,28 +3987,55 @@
         const refusedEntries = entries.filter(e => e.refused);
         const cancelledEntries = entries.filter(e => e.cancelled);
         const liveEntries = entries.filter(e => !e.refused && !e.cancelled);
-        lastBatchRefused = refusedEntries.length;
+        /* Remaining missing after this round: prior refused minus
+           the ones just saved (initial round: this round's refused). */
+        const remainingMeta = priorRefusedMeta.slice();
+        for (const e of liveEntries) {
+          const k = repickKey(e);
+          const ix = remainingMeta.findIndex(m => repickKey(m) === k);
+          if (ix >= 0) remainingMeta.splice(ix, 1);
+        }
+        if (!isRepick) remainingMeta.push(...refusedEntries.map(e => ({
+          name: e.name, size: e.size, type: e.type,
+          lastModified: e.lastModified })));
+        lastBatchRefused = remainingMeta.length;
+        const savePendingRepick = hashes => {
+          pendingRepick = remainingMeta.length ? {
+            refusedMeta: remainingMeta, total: batchTotal,
+            hashes: hashes.slice(),
+            round: (isRepick ? pendingRepick.round + 1 : 1) } : null;
+          try {
+            if (pendingRepick) localStorage.setItem(
+              "arkpile_pending_repick", JSON.stringify(pendingRepick));
+            else localStorage.removeItem("arkpile_pending_repick");
+          } catch (e) {}
+          if (remainingMeta.length) beacon("add-repick-pending",
+            "missing=" + remainingMeta.length + " total=" + batchTotal +
+            " round=" + pendingRepick.round, true);
+        };
         if (persisted) {
           /* Provisional state before hash/preview waves render the
              summary: never a green "Batch added" while the batch
              is still preparing or some files couldn't be saved. */
-          lastBatchHashes = [];
+          lastBatchHashes = priorHashes.slice();
           window.__arkpileBatchUploadState = {
-            state: refusedEntries.length ? "stranded" : "preparing",
-            shared: 0, queued: liveEntries.length, added: 0, checked: 0,
-            saved: liveEntries.length,
-            stranded: refusedEntries.length,
-            refused: refusedEntries.length,
-            total: liveEntries.length + refusedEntries.length };
+            state: remainingMeta.length ? "stranded" : "preparing",
+            shared: 0, queued: liveEntries.length,
+            added: priorHashes.length, checked: 0,
+            saved: priorHashes.length + liveEntries.length,
+            stranded: remainingMeta.length,
+            refused: remainingMeta.length,
+            total: batchTotal };
           if (typeof window.__arkpileRefreshAddSummary === "function") {
             try { window.__arkpileRefreshAddSummary(); } catch (e) {}
           }
         }
         if (persisted && !liveEntries.length) {
-          lastBatchHashes = [];
+          lastBatchHashes = priorHashes.slice();
+          savePendingRepick(priorHashes);
           const batchState = updateBatchUploadState();
-          beaconCountInvariant("waves", { selected: all.length,
-            persisted: 0, refused: refusedEntries.length,
+          beaconCountInvariant("waves", { selected: batchTotal,
+            persisted: priorHashes.length, refused: remainingMeta.length,
             cancelled: cancelledEntries.length, unique: 0,
             shared: batchState.shared, queued: batchState.queued,
             stranded: batchState.stranded,
@@ -3954,30 +4043,31 @@
           try {
             state.lastAddSummary = { added: 0, already: 0,
               skipped: cancelledEntries.length,
-              failed: refusedEntries.length,
-              failedNames: refusedEntries.map(e => e.name),
-              skippedNames: refusedEntries.map(e => e.name),
-              total: all.length };
+              failed: remainingMeta.length,
+              failedNames: remainingMeta.map(e => e.name),
+              skippedNames: remainingMeta.map(e => e.name),
+              total: batchTotal };
             if (typeof renderBatchSummary === "function") renderBatchSummary();
             if (typeof updateSteps === "function") updateSteps();
           } catch (e) {}
-          if (refusedEntries.length) failTask("localonly",
-            refusedEntries.length + " item" +
-              (refusedEntries.length === 1 ? "" : "s") +
-              " couldn't be saved on this phone — re-add in batches of 25",
-            openAdd, "Re-add", "persist-refused:" + refusedEntries.length);
-          return { added: 0, failed: refusedEntries.length,
+          if (remainingMeta.length) failTask("localonly",
+            remainingMeta.length + " item" +
+              (remainingMeta.length === 1 ? "" : "s") +
+              " couldn't be saved — select the same photos again and ArkPile keeps only the missing ones",
+            openAdd, "Select again", "persist-refused:" + remainingMeta.length);
+          return { added: 0, failed: remainingMeta.length,
             alreadyKnown: 0, skipped: cancelledEntries.length,
-            failedNames: refusedEntries.map(e => e.name), items: [],
-            total: all.length };
+            failedNames: remainingMeta.map(e => e.name), items: [],
+            total: batchTotal };
         }
         const waves = window.__arkpilePlanAddWaves(liveEntries, 8, 64 * 1024 * 1024);
-        let prior = { added: 0, failed: refusedEntries.length,
+        let prior = { added: priorHashes.length,
+          failed: remainingMeta.length,
           alreadyKnown: 0, skipped: cancelledEntries.length,
-          failedNames: refusedEntries.map(e => e.name) };
-        let offset = refusedEntries.length + cancelledEntries.length;
+          failedNames: remainingMeta.map(e => e.name) };
+        let offset = Math.max(0, batchTotal - liveEntries.length);
         let result = null;
-        const batchHashes = [];
+        const batchHashes = priorHashes.slice();
         for (let wi = 0; wi < waves.length; wi++) {
           const waveEntries = waves[wi];
           const cancelled = typeof state !== "undefined" && state.addCancel;
@@ -3987,7 +4077,7 @@
             ? await loadPersistedWave(waveEntries)
             : await materializePickerFiles(waveEntries.map(e => e.file));
           result = await origAddFiles(files, sourceLabel,
-            { offset, total: all.length, final, prior });
+            { offset, total: batchTotal, final, prior });
           const items = (result && result.items) || [];
           for (const x of items) if (x.hash && !batchHashes.includes(x.hash)) batchHashes.push(x.hash);
           if (result) {
@@ -4017,7 +4107,7 @@
           lastBatchHashes = batchHashes.slice();
           /* Summary state must never abort Add (upload8 TDZ did). */
           try { updateBatchUploadState({ added: batchHashes.length,
-            selected: liveEntries.length + refusedEntries.length }); }
+            selected: batchTotal }); }
           catch (e) { beacon("invariant-alert",
             "batch-state " + friendly(e), true); }
           if (cancelled) break;
@@ -4027,23 +4117,26 @@
         try { batchState = updateBatchUploadState(); }
         catch (e) { beacon("invariant-alert",
           "batch-state " + friendly(e), true); }
+        savePendingRepick(batchHashes);
         if (batchState) beaconCountInvariant("waves", {
-          selected: all.length, persisted: liveEntries.length,
-          refused: refusedEntries.length,
+          selected: batchTotal,
+          persisted: priorHashes.length + liveEntries.length,
+          refused: remainingMeta.length,
           cancelled: cancelledEntries.length,
           unique: batchHashes.length, shared: batchState.shared,
           queued: batchState.queued, stranded: batchState.stranded,
           batchTotal: batchState.total });
-        if (refusedEntries.length) failTask("localonly",
-          refusedEntries.length + " item" +
-            (refusedEntries.length === 1 ? "" : "s") +
-            " couldn't be saved on this phone — re-add in batches of 25",
-          openAdd, "Re-add", "persist-refused:" + refusedEntries.length);
+        if (remainingMeta.length) failTask("localonly",
+          remainingMeta.length + " item" +
+            (remainingMeta.length === 1 ? "" : "s") +
+            " couldn't be saved — select the same photos again and ArkPile keeps only the missing ones",
+          openAdd, "Select again", "persist-refused:" + remainingMeta.length);
         setTask("upload", "Preparing upload…");
         uploadNewItems().catch(e => reportError("upload", e));
         return result;
       } finally {
-        addBatchProcessing = false; renderStatusBar();
+        addBatchProcessing = false; window.__arkpileAddBusy = false;
+        renderStatusBar();
         if (restoreDeferredReason) {
           const deferred = restoreDeferredReason;
           restoreDeferredReason = "";
@@ -4116,7 +4209,7 @@
     clearInterval(pollTimer);
     pollTimer = setInterval(() => { if (!document.hidden) {
       try { updateBatchUploadState(); } catch (e) {}
-      pull(false).catch(() => {}); } }, 30000);
+      if (!addBatchProcessing) pull(false).catch(() => {}); } }, 30000);
     if (!window.__arkpileHeartbeat) {
       window.__arkpileHeartbeat = setInterval(() => {
         const m = performance && performance.memory;

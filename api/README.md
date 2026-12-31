@@ -340,3 +340,22 @@ stranded+checking is live (pulse, Working heartbeat, keep-open
 guidance), active stages show animated dots + shimmer bars,
 upload ticks at shared=added, scroll-margin clears sticky header.
 Golden G33.
+
+Upload11 picker cliff + guided re-selection (v1.46.34): reverse-order
+persist saved only idx 99-69 (31/100, 174MB); idx 68-0 all
+InvalidBlob through 3 sequential retry rounds (207 attempts, 0
+recovered) and final materialize (permission read error). Same
+100: upload5-7 forward 100/100, upload8 forward 58, upload9
+forward 46, upload10 reverse 98, upload11 reverse 31 — readable
+subset is picker-grant state, not order/lanes (persist byte-
+identical v1.46.20->v1.46.30; only reverse + materialize added
+since, sync poll was idle-token only, heap 54MB, catalog 0).
+Forward order restored exactly as v1.46.13/20 (3 lanes, direct
+put, 400/1200/3000 sequential retries). Recovery is guided
+re-selection rounds: refused metadata remembered, selecting the
+same photos again keeps only still-missing files, merges batch
+hashes/totals, repeats until complete (fresh picker grant is
+the only proven recovery; no web API re-acquires dead handles).
+Sync poll and face-model warm-up defer during Add. Beacon flush
+chunks at 25 (server slices 50; upload11 tail rows incl.
+add-persist-first were lost). Golden G34.

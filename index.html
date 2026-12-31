@@ -6066,7 +6066,7 @@ function batchProgressModel(c,now,opts){
   if(phase==="waves"){
     title="Adding your photos…";
     sentence=added+" of "+selected+" added so far. Photos arrive in waves from your library — uploading and face-checking start on each wave as it lands."+
-      (stranded?" "+stranded+" couldn't be saved — re-add them after in batches of 25.":"");
+      (stranded?" "+stranded+" couldn't be saved — select the same photos again after; only the missing ones are kept.":"");
     mainLabel="Added to this batch";mainCount=added+" of "+selected;
     mainPct=pct(added,selected);
     heartbeat="Working · updated "+fmtAgo(now-lastChangeAt);
@@ -6076,7 +6076,7 @@ function batchProgressModel(c,now,opts){
   }else if(phase==="uploading"){
     title="Uploading to shared pile…";
     sentence=shared+" of "+selected+" shared. Face-checking runs alongside on this phone — "+checked+" checked so far."+
-      (stranded?" "+stranded+" couldn't be saved — re-add them after in batches of 25.":"");
+      (stranded?" "+stranded+" couldn't be saved — select the same photos again after; only the missing ones are kept.":"");
     mainLabel="Shared to the pile";mainCount=shared+" of "+selected;
     mainPct=pct(shared,selected);
     heartbeat="Working"+(speedBps>0?" · "+(speedBps/1048576).toFixed(1)+" MB/s":"")+
@@ -6116,7 +6116,7 @@ function batchProgressModel(c,now,opts){
     footerNote="These are settled and ready whenever you are.";
   }else if(phase==="stranded"){
     icon="!";title="Some items need re-adding";
-    sentence=shared+" of "+selected+" shared · "+stranded+" couldn't be saved — re-add them in batches of 25. "+checked+" of "+added+" added checked.";
+    sentence=shared+" of "+selected+" shared · "+stranded+" couldn't be saved — select the same photos again; only the missing ones are kept. "+checked+" of "+added+" added checked.";
     mainLabel="Shared to the pile";mainCount=shared+" of "+selected;
     mainPct=pct(shared,selected);
     heartbeat=checked<added
@@ -6125,7 +6125,7 @@ function batchProgressModel(c,now,opts){
     guidanceTitle=checked<added?"Keep ArkPile open — still checking":"Re-add the missing items";
     guidanceText=checked<added
       ?"Face-checking is still running on the "+added+" shared items; it is not stuck. Re-add the "+stranded+" missing after, or now — everything shared dedupes."
-      :"Everything already shared is safe and dedupes on re-add. Smaller batches of 25 save reliably where 100 at once did not.";
+      :"Everything already shared is safe. Select the same photos again — ArkPile keeps only the missing ones and repeats until the batch is complete.";
     footerNote="Settled items only, so far.";
   }else{
     icon="⚑";title="Your turn";
@@ -8294,6 +8294,11 @@ let faceAutoEnabledReason="";
 let faceModelWarmScheduled=false;
 function warmFaceModelIdle(){
   if(faceModelWarmScheduled||faceModelsLoaded||state.faceBusy)return;
+  /* Never compete with Add persist for provider/IDB/main thread
+     (upload11 audit): defer warm-up until the batch settles. */
+  if(state.addBusy||window.__arkpileAddBusy){
+    setTimeout(warmFaceModelIdle,3000);return;
+  }
   faceModelWarmScheduled=true;
   const warm=()=>{loadFaceLib().catch(()=>{});};
   if(window.requestIdleCallback)requestIdleCallback(warm,{timeout:4000});
