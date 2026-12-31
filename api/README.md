@@ -280,3 +280,15 @@ Memories) instead of leaving a stale star behind the viewer.
 Keeper remains a separate flag, untouched by favourite toggles.
 Golden G29 covers unfavourite/re-favourite tile state in Library,
 Search and Memory detail without reload.
+
+Learned-reference sync (v1.46.30): human-tag learning now
+auto-syncs once its crop exists (previously learned refs sat
+local-only until a manual Faces sync — 10 uploaded at once on
+31 Dec after the pile wipe). Sync first repairs missing crops via
+the exact catalog learnedId + preview, and the filename fallback
+strips "(tagged by you)"-style suffixes it could never match.
+Face cards split enrolled vs learned counts; a crop-less learned
+reference is honestly labelled phone-only and non-blocking
+(ignore it or add another photo for a shareable replacement —
+re-enrolling does not share that descriptor). Sync is
+reentrancy-guarded with one queued rerun. Golden G30.

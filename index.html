@@ -6872,8 +6872,14 @@ function applyFaceLearning(face,choice,wantLearn,meta,undoEntry){
   if(res.learned){
     face.learnedId=res.id;face.learnedPerson=choice;
     if(undoEntry){undoEntry.learnedPerson=choice;undoEntry.learnedId=res.id;}
-    /* crop now (async, retried, marked if it fails) or mark device-only */
-    updateRefThumb(choice,res.id,meta.source,face.box);
+    /* crop now (async, retried, marked if it fails) or mark device-only;
+       once the crop exists, share it like an enrolment — learned refs
+       used to sit local-only until a manual Faces sync (31 Dec: 10
+       learned refs uploaded only when Andrew tapped sync after wipe) */
+    updateRefThumb(choice,res.id,meta.source,face.box).then(ok=>{
+      if(ok)try{window.dispatchEvent(new CustomEvent("arkpile:enrolled",
+        {detail:{person:choice,added:1,learned:true}}));}catch(e){}
+    }).catch(()=>{});
   }
   return summary;
 }
@@ -8327,17 +8333,24 @@ function renderFaceSetup(){
     const grew=prevRefCounts[boy]>=0&&n>prevRefCounts[boy];
     prevRefCounts[boy]=n;
     const learnedN=r[boy].filter(ref=>ref.src==="learned").length;
+    const enrolledN=n-learnedN;
     const noThumbN=r[boy].filter(ref=>!ref.thumb).length;
+    const noThumbLearnedN=r[boy].filter(ref=>!ref.thumb&&ref.src==="learned").length;
+    const noThumbEnrolledN=noThumbN-noThumbLearnedN;
     const unsavedN=r[boy].filter(ref=>ref.thumb&&ref.thumbUnsaved).length;
     const countEl=$("#ref-"+key+"-count");
     if(!countEl)return;
     countEl.innerHTML=(n?'<span class="enrol-check">'+(n>=8?'✓ Enough to recognise':'○ '+(8-n)+' more to be sure ('+n+'/8)')+' · auto-syncs after enrolment</span><br>':'<span class="enrol-check">1 Add clear photos · 2 Pick their face if asked · 3 Done at 8</span><br>')+(n
-      ? '<span class="'+(grew?"count-tick":"")+'"><b>'+n+'</b> reference'+(n===1?"":"s")+' enrolled ✓'+
+      ? '<span class="'+(grew?"count-tick":"")+'"><b>'+n+'</b> reference'+(n===1?"":"s")+
+        ' · '+enrolledN+' enrolled'+
         (learnedN?' <span class="muted">· '+learnedN+' learned from your tags</span>':"")+'</span>'+
-        (noThumbN?'<br><span class="ref-device-only">'+
-          (noThumbN===n?n+" reference"+(n===1?"":"s")+" on this device only"
-            :noThumbN+" of "+n+" references on this device only")+
-          " — re-enrol to share "+(noThumbN===1?"it":"them")+"</span>":"")+
+        (noThumbLearnedN?'<br><span class="ref-device-only">'+noThumbLearnedN+
+          " learned reference"+(noThumbLearnedN===1?"":"s")+
+          " works only on this phone — its crop is gone, so it can't be shared. "+
+          "Ignore it, or add another photo for a shareable replacement.</span>":"")+
+        (noThumbEnrolledN?'<br><span class="ref-device-only">'+noThumbEnrolledN+
+          " enrolled reference"+(noThumbEnrolledN===1?"":"s")+
+          " works only on this phone — add another photo for a shareable replacement.</span>":"")+
         (unsavedN?'<br><span class="ref-device-only">Saving '+unsavedN+
           " reference photo"+(unsavedN===1?"":"s")+" on this device…</span>":"")
       : "No references yet — add 5–15 clear photos.");

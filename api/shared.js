@@ -3540,7 +3540,20 @@
   };
 
   /* ---------- face reference sync (D2) ---------- */
+  let syncRefsInFlight = false, syncRefsQueued = false;
   async function syncRefs() {
+    /* Learned refs now auto-sync after tagging; never overlap two
+       syncs (duplicate uploads / racing banners) — queue one rerun. */
+    if (syncRefsInFlight) { syncRefsQueued = true; return; }
+    syncRefsInFlight = true;
+    try { await syncRefsOnce(); }
+    finally {
+      syncRefsInFlight = false;
+      if (syncRefsQueued) { syncRefsQueued = false;
+        setTimeout(() => { syncRefs().catch(() => {}); }, 400); }
+    }
+  }
+  async function syncRefsOnce() {
     /* Keep a labelled test activity through ref sync: enrolment ->
        sync is one end-to-end trace. Only mint a face- activity when
        no test is active, and restore the previous activity after. */
@@ -3554,7 +3567,7 @@
       setTask("faces", "Syncing face references…");
       const data = await api("/api/bootstrap", { activityId: aid });
       const serverIds = new Set(data.refs.map(r => r.id));
-      const refs = loadRefs();
+      let refs = loadRefs();
       const deletedIds = new Set(data.deleted_ref_ids || []);
       if (deletedIds.size) {
         let dropped = 0;
@@ -3567,6 +3580,15 @@
           banner(dropped + " deleted face reference" + (dropped === 1 ? "" : "s") + " removed ✓", 3500); }
       }
       let uploaded = 0, downloaded = 0, failed = 0, repaired = 0;
+      /* Exact crop recovery first: catalog learnedId + preview (the
+         app exposes this; sync used to skip it and fall back to a
+         filename match that learned refs could never pass). */
+      try {
+        if (window.ArkPileFaceRefs?.regenerateMissingRefThumbs) {
+          const regen = await window.ArkPileFaceRefs.regenerateMissingRefThumbs();
+          if (regen?.fixed) { repaired += regen.fixed; refs = loadRefs(); }
+        }
+      } catch (e) { /* repair is best-effort; upload still proceeds */ }
       let uploadMs = 0, uploadLanes = 0;
       const skippedNoThumb = {};   // person -> count, reported, never silent
       // A thumb-less reference (e.g. thumbs stripped by an old storage-quota
@@ -3576,9 +3598,14 @@
       async function repairThumb(person, ref) {
         try {
           if (!ref.name || !ref.d || !ref.d.length) return false;
+          /* Learned refs are named "file.jpg (tagged by you)" etc;
+             the catalog entry is just "file.jpg" — strip the suffix
+             or this fallback can never match (31 Dec device-only ref). */
+          const baseName = String(ref.name).replace(
+            / \((tagged by you|missed face tagged by you|auto-tag confirmed by you)\)$/, "");
           let previewUrl = "";
           for (const [hash, entry] of state.catalog) {
-            if (entry && entry.name === ref.name && state.previews.get(hash)) {
+            if (entry && entry.name === baseName && state.previews.get(hash)) {
               previewUrl = state.previews.get(hash); break;
             }
           }
@@ -3617,10 +3644,14 @@
           if (serverIds.has(ref.id)) continue;
           if (!ref.thumb) {
             if (await repairThumb(person, ref)) repaired++;
-            else { skippedNoThumb[person] = (skippedNoThumb[person] || 0) + 1; continue; }
+            else { const k = skippedNoThumb[person] ||
+              (skippedNoThumb[person] = { learned: 0, enrolled: 0 });
+              k[ref.src === "learned" ? "learned" : "enrolled"]++; continue; }
           }
           const blob = dataURLToBlob(ref.thumb);
-          if (!blob) { skippedNoThumb[person] = (skippedNoThumb[person] || 0) + 1; continue; }
+          if (!blob) { const k = skippedNoThumb[person] ||
+              (skippedNoThumb[person] = { learned: 0, enrolled: 0 });
+              k[ref.src === "learned" ? "learned" : "enrolled"]++; continue; }
           uploadJobs.push({ person, ref, blob,
             key: "face-references/" + person + "/" + ref.id + ".jpg" });
         }
@@ -3749,9 +3780,14 @@
         failTask("faces", "Face sync: " + failed + " references had no detectable face — skipped next time", () => syncRefs());
       else if (failed) banner("Face sync: " + downloaded + " learned, " + failed + " skipped (no face found)", 6000), clearTask("faces");
       else clearTask("faces");
-      const skipNote = Object.entries(skippedNoThumb)
-        .map(([p, n]) => n + " of " + p + "'s couldn't sync (no crop on this device — re-enrol to share)")
-        .join("; ");
+      const skipNote = Object.entries(skippedNoThumb).flatMap(([p, k]) => [
+        k.learned ? k.learned + " learned " + p + " reference" +
+          (k.learned === 1 ? "" : "s") + " works only on this phone " +
+          "(crop gone — ignore it or add another photo)" : "",
+        k.enrolled ? k.enrolled + " enrolled " + p + " reference" +
+          (k.enrolled === 1 ? "" : "s") + " works only on this phone " +
+          "(add another photo for a shareable replacement)" : "",
+      ]).filter(Boolean).join("; ");
       try { localStorage.setItem("arkpile_faces_synced_at", new Date().toISOString()); } catch (e) {}
       if (window.__arkpileEnsureFaceEnabledAuto)
         window.__arkpileEnsureFaceEnabledAuto("ref-sync");

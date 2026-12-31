@@ -97,6 +97,12 @@
       (31 Dec: star stayed until refresh; Library signature ignored
       favourite state and viewer never re-rendered Search). Keeper
       flag untouched by favourite toggles.
+   G30 Learned-ref sync: human-tag learning auto-syncs once its
+      crop exists, sync repairs crops via exact catalog learnedId
+      (filename-suffix fallback fixed), counts split enrolled vs
+      learned, device-only copy is honest/non-blocking (31 Dec:
+      27 local = 22 enrolled + 5 learned, 10 learned refs
+      uploaded only on manual sync, 1 crop-less learned ref).
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -1995,6 +2001,65 @@ await test("G29 favourite toggle refreshes Library/Search/Memory tiles", async (
     "re-favourite did not restore star: " + JSON.stringify(out.afterOn));
   return "unfavourite clears Library/Search/Memory star same-tick, " +
     "re-favourite restores it, keeper untouched";
+});
+
+
+
+await test("G30 learned refs auto-sync + honest device-only copy", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  const shared = readFileSync(join(BUNDLE_DIR, "api/shared.js"), "utf8");
+  for (const m of [/updateRefThumb\(choice,res\.id,meta\.source,face\.box\)\.then/,
+      /detail:\{person:choice,added:1,learned:true\}/,
+      /enrolledN=n-learnedN/,
+      /works only on this phone — its crop is gone/])
+    assert(m.test(index), "learned-ref index fix missing: " + m);
+  for (const m of [/regenerateMissingRefThumbs/,
+      /auto-tag confirmed by you/,
+      /syncRefsInFlight/,
+      /works only on this phone/])
+    assert(m.test(shared), "learned-ref shared fix missing: " + m);
+  assert(!/couldn't sync \(no crop on this device — re-enrol to share\)/.test(shared),
+    "old misleading skip copy still present");
+  const out = await evaluate(`(async () => {
+    setPeople(["Kid","Tot"]);
+    const desc = v => Array.from({length:128}, () => v);
+    const refs = loadRefs();
+    refs.Kid = [
+      {d:desc(0), name:"a.jpg", thumb:"data:image/jpeg;base64,x", src:"enrolled", id:"g30-e1", ts:1},
+      {d:desc(0.5), name:"b.jpg", thumb:"data:image/jpeg;base64,x", src:"enrolled", id:"g30-e2", ts:2},
+      {d:desc(-0.5), name:"c.jpg (tagged by you)", thumb:"", src:"learned", id:"g30-l1", ts:3},
+    ];
+    refs.Tot = [];
+    saveRefs(refs); renderFaceRefs(); renderFaceSetup();
+    const card = document.querySelector("#ref-0-count")?.innerText || "";
+    /* Learning a new face must dispatch the sync event once its
+       crop is made — no manual Faces tap needed. */
+    const c = document.createElement("canvas"); c.width = 200; c.height = 200;
+    const g = c.getContext("2d"); g.fillStyle = "#c96"; g.fillRect(0,0,200,200);
+    const eventPromise = new Promise(res => {
+      const h = e => { window.removeEventListener("arkpile:enrolled", h); res(e.detail); };
+      window.addEventListener("arkpile:enrolled", h);
+      setTimeout(() => res(null), 8000);
+    });
+    const face = {desc:desc(1), box:{x:0.3,y:0.3,w:0.3,h:0.3}, score:0.9, quality:0.9};
+    const summary = applyFaceLearning(face, "Kid", true,
+      {name:"d.jpg (tagged by you)", source:c.toDataURL("image/jpeg",0.8)}, null);
+    const detail = await eventPromise;
+    const after = loadRefs().Kid;
+    return {card, summary, detail,
+      learned: after.filter(r => r.src === "learned").length,
+      newThumb: !!(after.find(r => r.id === face.learnedId) || {}).thumb};
+  })()`);
+  assert(/3 references · 2 enrolled · 1 learned/.test(out.card),
+    "count split wrong: " + JSON.stringify(out));
+  assert(/1 learned reference works only on this phone/.test(out.card) &&
+    /Ignore it, or add another photo/.test(out.card),
+    "device-only copy wrong: " + JSON.stringify(out));
+  assert(out.summary.learned && out.newThumb,
+    "learned ref/crop missing: " + JSON.stringify(out));
+  assert(out.detail && out.detail.learned === true && out.detail.person === "Kid",
+    "learned ref did not dispatch auto-sync: " + JSON.stringify(out));
+  return "counts split, honest copy, learned crop auto-syncs";
 });
 
 
