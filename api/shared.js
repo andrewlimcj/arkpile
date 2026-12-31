@@ -793,10 +793,32 @@
             " attempts=" + entry.attempts, true);
         } catch (e) {
           if (round === retryDelays.length - 1) {
-            entry.refused = true; refused++; waiting--;
-            reserved -= entry.size;
-            beacon("add-persist-fail", "idx=" + entry.index +
-              " attempts=" + entry.attempts + " " + friendly(e), true);
+            /* Last resort (upload8: 42 InvalidBlob on direct IDB
+               put, all retries identical): one sequential JS read
+               into memory, then put the copy. Sequential + capped
+               so provider contention/memory stay bounded. */
+            let savedCopy = false;
+            if (entry.size <= 64 * 1024 * 1024) {
+              try {
+                const copy = await materializeFile(all[entry.index]);
+                const tempKey = "pending:" + batchId + ":" + entry.index;
+                await apiQ.put({ hash: tempKey, pendingAdd: true,
+                  blob: copy, name: entry.name, type: entry.type,
+                  size: entry.size, lastModified: entry.lastModified,
+                  queuedAt: Date.now() });
+                entry.tempKey = tempKey; saved++; bytes += entry.size;
+                entry.recovered = true; recovered++; waiting--;
+                savedCopy = true;
+                beacon("add-persist-materialized", "idx=" + entry.index +
+                  " attempts=" + entry.attempts, true);
+              } catch (e2) {}
+            }
+            if (!savedCopy) {
+              entry.refused = true; refused++; waiting--;
+              reserved -= entry.size;
+              beacon("add-persist-fail", "idx=" + entry.index +
+                " attempts=" + entry.attempts + " " + friendly(e), true);
+            }
           } else {
             retryQueue.push(entry);
             beacon("add-persist-retry-fail", "idx=" + entry.index +
@@ -1190,7 +1212,10 @@
       if (item && window.__arkpilePileGate && window.__arkpilePileGate(item))
         checked++;
     }
-    const state = stranded ? "stranded"
+    /* NOT named `state`: that shadowed the app-global state and
+       the loop above reading state.items hit the TDZ, aborting
+       Add after wave 1 (upload8, 31 Dec). */
+    const batchState = stranded ? "stranded"
       : queued ? "uploading" : "shared";
     const prevShared = prev.shared;
     const total = (extra && extra.selected) || prev.total ||
@@ -1198,7 +1223,7 @@
     const added = extra && extra.added != null ? extra.added
       : prev.added != null ? Math.max(prev.added, lastBatchHashes.length)
       : lastBatchHashes.length;
-    window.__arkpileBatchUploadState = { state, shared, queued,
+    window.__arkpileBatchUploadState = { state: batchState, shared, queued,
       stranded, refused: lastBatchRefused, added, checked, total };
     if (prevShared !== shared) {
       try { if (typeof renderPiles === "function") renderPiles(); } catch (e) {}
@@ -3942,12 +3967,18 @@
             " released=" + released + " ms=" + (Date.now() - t0), true);
           offset += waveEntries.length;
           lastBatchHashes = batchHashes.slice();
-          updateBatchUploadState({ added: batchHashes.length,
-            selected: liveEntries.length + refusedEntries.length });
+          /* Summary state must never abort Add (upload8 TDZ did). */
+          try { updateBatchUploadState({ added: batchHashes.length,
+            selected: liveEntries.length + refusedEntries.length }); }
+          catch (e) { beacon("invariant-alert",
+            "batch-state " + friendly(e), true); }
           if (cancelled) break;
         }
         lastBatchHashes = batchHashes;
-        const batchState = updateBatchUploadState();
+        let batchState = null;
+        try { batchState = updateBatchUploadState(); }
+        catch (e) { beacon("invariant-alert",
+          "batch-state " + friendly(e), true); }
         if (batchState) beaconCountInvariant("waves", {
           selected: all.length, persisted: liveEntries.length,
           refused: refusedEntries.length,

@@ -292,3 +292,13 @@ reference is honestly labelled phone-only and non-blocking
 (ignore it or add another photo for a shareable replacement —
 re-enrolling does not share that descriptor). Sync is
 reentrancy-guarded with one queued rerun. Golden G30.
+
+Upload8 TDZ fix (v1.46.31): updateBatchUploadState named its
+local result `state`, shadowing the app-global state; the loop
+reading state.items for the checked count hit the temporal dead
+zone and aborted Add after wave 1 (100 selected, 58 persisted,
+42 InvalidBlob-refused, wave 1 added 3, summary stuck 0/100).
+Renamed to batchState; wave/final summary calls are guarded so
+summary state can never abort Add. Persist-first direct-put
+InvalidBlob now falls back to one sequential capped materialize
+read before refusing. Golden G31.

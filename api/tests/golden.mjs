@@ -97,6 +97,10 @@
       (31 Dec: star stayed until refresh; Library signature ignored
       favourite state and viewer never re-rendered Search). Keeper
       flag untouched by favourite toggles.
+   G31 upload8 TDZ + partial persist: batch-state variable must
+      not shadow app-global state (Add aborted after wave 1,
+      0/100 shown, 42 refused); direct-put InvalidBlob falls back
+      to one sequential materialize read before refusing.
    G30 Learned-ref sync: human-tag learning auto-syncs once its
       crop exists, sync repairs crops via exact catalog learnedId
       (filename-suffix fallback fixed), counts split enrolled vs
@@ -2062,6 +2066,89 @@ await test("G30 learned refs auto-sync + honest device-only copy", async () => {
   return "counts split, honest copy, learned crop auto-syncs";
 });
 
+
+await test("G31 upload8 TDZ + partial persist: batch state with hashes, InvalidBlob materialize fallback", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  assert(/const batchState = stranded/.test(shared) &&
+    !/const state = stranded/.test(shared),
+    "batch-state variable still shadows app-global state (TDZ)");
+  assert(/add-persist-materialized/.test(shared),
+    "persist InvalidBlob materialize fallback missing");
+  const fn = shared.match(
+    /function updateBatchUploadState\(extra\) \{[\s\S]*?\n  \}\n  window\.__arkpileUpdateBatchUploadState/)[0]
+    .replace(/\n  window\.__arkpileUpdateBatchUploadState$/, "");
+  const block = shared.match(
+    /\/\/ __arkpilePersistFirstStart([\s\S]*?)\/\/ __arkpilePersistFirstEnd/)[1];
+  const mat = shared.match(
+    /async function materializeFile\(file\) \{[\s\S]*?\n  \}/)[0];
+  const out = await evaluate(`(async () => {
+    /* Fresh empty pile, wave 1 landed 3, 42 refused (upload8):
+       updateBatchUploadState must read app-global state.items
+       without TDZ and report stranded honestly. */
+    let lastBatchHashes = ["g31a", "g31b", "g31c"];
+    let lastBatchRefused = 42;
+    const uploadQueueRecords = new Map([["g31a", {}], ["g31b", {}]]);
+    const knownRemote = new Set(["g31c"]);
+    const savedItems = state.items, savedCatalog = state.catalog;
+    state.items = [{hash: "g31a"}, {hash: "g31b"}, {hash: "g31c"}];
+    state.catalog = new Map(state.items.map(x => [x.hash, x]));
+    ${fn}
+    let bs = null, err = "";
+    try { bs = updateBatchUploadState({added: 3, selected: 100}); }
+    catch (e) { err = String(e && e.message || e); }
+    state.items = savedItems; state.catalog = savedCatalog;
+    /* Partial persist: direct IDB put InvalidBlob for two files;
+       one is JS-readable (materialize fallback saves it), one is
+       dead both ways (refused, excluded). Others save direct. */
+    const beacons = [];
+    const beacon = (stage, detail) => beacons.push(stage + " " + (detail || ""));
+    const setTask = () => {};
+    const friendly = e => String(e && e.message || e);
+    const materializedFiles = new WeakSet();
+    ${mat}
+    const enqueueUploadItems = async items =>
+      ({queued: items.length, refused: 0});
+    const realQ = window.__arkpileUploadQueue;
+    const uploadQueueApi = () => ({
+      put: async rec => {
+        if (rec.blob && rec.blob.__g31orig)
+          throw new DOMException("Failed to write blobs", "InvalidBlob");
+        return realQ.put(rec);
+      },
+      get: k => realQ.get(k), delete: k => realQ.delete(k),
+      getAll: () => realQ.getAll()});
+    ${block}
+    const mk = (name, dead) => {
+      const f = new File([new Uint8Array([1, 2, 3, 4])], name,
+        {type: "image/jpeg"});
+      if (name.startsWith("invalid-")) f.__g31orig = true;
+      if (dead) Object.defineProperty(f, "arrayBuffer", {value: async () => {
+        throw new DOMException("provider read failed", "NotReadableError"); }});
+      return f;
+    };
+    const files = [mk("good-0.jpg"), mk("invalid-readable.jpg"),
+      mk("invalid-dead.jpg", true), mk("good-1.jpg")];
+    const entries = await persistPickerFilesFirst(files);
+    for (const e of entries)
+      if (e.tempKey) await realQ.delete(e.tempKey);
+    return {bs, err,
+      persisted: entries.filter(e => e.tempKey).length,
+      refused: entries.filter(e => e.refused).length,
+      refusedIdx: entries.filter(e => e.refused).map(e => e.index),
+      beacons};
+  })()`);
+  assert(!out.err && out.bs && out.bs.state === "stranded" &&
+    out.bs.shared === 1 && out.bs.queued === 2 &&
+    out.bs.stranded === 42 && out.bs.added === 3 && out.bs.total === 100,
+    "batch state TDZ/counts: " + JSON.stringify(out));
+  assert(out.persisted === 3 && out.refused === 1 &&
+    JSON.stringify(out.refusedIdx) === JSON.stringify([2]) &&
+    out.beacons.some(b => b.startsWith("add-persist-materialized idx=1")) &&
+    out.beacons.some(b => b.startsWith("add-persist-fail idx=2")),
+    "partial persist fallback: " + JSON.stringify(out));
+  return "wave-1 batch state no TDZ (3 added, 42 stranded), " +
+    "InvalidBlob readable saved via materialize, dead refused";
+});
 
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +
