@@ -5957,6 +5957,14 @@ function fmtAgo(ms){
 }
 function batchProgressModel(c,now,opts){
   c=c||pileCounts();now=now||Date.now();opts=opts||{};
+  /* Refresh batch checked/shared before reading them: upload9
+     showed Finding faces stuck at 16/46 while auto-tagging rose
+     to 39 tagged + 7 need check, because checked was only
+     recomputed during upload/waves, never during face checking.
+     The shared updater is reentrancy-guarded. */
+  if(opts.up===undefined&&window.__arkpileUpdateBatchUploadState){
+    try{window.__arkpileUpdateBatchUploadState();}catch(e){}
+  }
   const up=opts.up!==undefined?opts.up:(window.__arkpileBatchUploadState||null);
   const universe=c.total+c.preparing;
   const selected=Math.max(0,opts.selected||(up&&up.total)||universe||c.batchCount||0);
@@ -5982,7 +5990,11 @@ function batchProgressModel(c,now,opts){
     checked>=selected&&!stranded;
   if(complete&&!batchCompletedAt)batchCompletedAt=now;
   if(!complete)batchCompletedAt=0;
-  const preparingBatch=Math.max(0,selected-checked);
+  /* Face work only exists for added items: refused files were
+     never added, so checked denominators are added, not selected
+     (upload9: 46 added of 100 selected, 54 refused). */
+  const faceDenom=Math.max(added,1);
+  const preparingBatch=Math.max(0,added-checked);
   const sig=[added,shared,checked,tagged,waiting,groups].join("/");
   if(sig!==progressTrack.sig){
     progressTrack.sig=sig;progressTrack.lastChangeAt=now;
@@ -6003,11 +6015,11 @@ function batchProgressModel(c,now,opts){
     :(upProg&&now-upProg.updatedAt<5000?upProg.etaSec:0);
   let phase;
   if(complete)phase="complete";
-  else if(stranded&&added>=selected&&shared+stranded>=selected)phase="stranded";
+  else if(stranded&&shared+stranded>=selected)phase="stranded";
   else if(paused&&selected)phase="paused";
   else if(added<selected)phase="waves";
   else if(shared<selected)phase="uploading";
-  else if(preparingBatch<=10||(selected&&checked/selected>=0.9))phase="tail";
+  else if(preparingBatch<=10||(added&&checked/added>=0.9))phase="tail";
   else phase="face";
   const pct=(n,d)=>d?Math.max(0,Math.min(100,Math.round(n/d*100))):0;
   const denom=phase==="waves"?Math.max(added,1):selected;
@@ -6018,25 +6030,25 @@ function batchProgressModel(c,now,opts){
   };
   const stages=[
     {name:STAGE_LABELS[0],
-     count:phase==="waves"?shared+" of "+added+" added"
+     count:(phase==="waves"||phase==="stranded")?shared+" of "+added+" added"
        :shared+" of "+selected+" shared",
      pct:pct(shared,denom),
      state:stageState(shared>=selected&&selected>0,
        addBusy||uploading||shared<selected)},
     {name:STAGE_LABELS[1],
      count:phase==="waves"?checked+" of "+added+" added"
-       :checked+" of "+selected+" checked",
-     pct:pct(checked,denom),
-     state:stageState(checked>=selected&&selected>0,
+       :checked+" of "+faceDenom+" checked",
+     pct:pct(checked,phase==="waves"?denom:faceDenom),
+     state:stageState(checked>=added&&added>0,
        faceBusy||checked>0||shared>=selected)},
     {name:STAGE_LABELS[2],
      count:tagged+" tagged · "+needs+" need check",
-     pct:pct(checked,selected),
-     state:stageState(checked>=selected&&selected>0,
+     pct:pct(checked,faceDenom),
+     state:stageState(checked>=added&&added>0,
        faceBusy||checked>0)},
     {name:STAGE_LABELS[3],
      count:complete?groups+" groups":groups+" groups so far",
-     pct:complete?100:pct(checked,selected),
+     pct:complete?100:pct(checked,faceDenom),
      state:complete?"done":checked>0&&phase!=="paused"?"active":"pending"},
   ];
   const checksWord=waiting===1?"check":"checks";
@@ -6045,7 +6057,7 @@ function batchProgressModel(c,now,opts){
   if(phase==="waves"){
     title="Adding your photos…";
     sentence=added+" of "+selected+" added so far. Photos arrive in waves from your library — uploading and face-checking start on each wave as it lands."+
-      (stranded?" "+stranded+" couldn't be saved — re-add them after.":"");
+      (stranded?" "+stranded+" couldn't be saved — re-add them after in batches of 25.":"");
     mainLabel="Added to this batch";mainCount=added+" of "+selected;
     mainPct=pct(added,selected);
     heartbeat="Working · updated "+fmtAgo(now-lastChangeAt);
@@ -6055,7 +6067,7 @@ function batchProgressModel(c,now,opts){
   }else if(phase==="uploading"){
     title="Uploading to shared pile…";
     sentence=shared+" of "+selected+" shared. Face-checking runs alongside on this phone — "+checked+" checked so far."+
-      (stranded?" "+stranded+" couldn't be saved — re-add them after.":"");
+      (stranded?" "+stranded+" couldn't be saved — re-add them after in batches of 25.":"");
     mainLabel="Shared to the pile";mainCount=shared+" of "+selected;
     mainPct=pct(shared,selected);
     heartbeat="Working"+(speedBps>0?" · "+(speedBps/1048576).toFixed(1)+" MB/s":"")+
@@ -6095,12 +6107,12 @@ function batchProgressModel(c,now,opts){
     footerNote="These are settled and ready whenever you are.";
   }else if(phase==="stranded"){
     icon="!";title="Some items need re-adding";
-    sentence=shared+" of "+selected+" shared · "+stranded+" couldn't be saved — re-add them. "+checked+" of "+selected+" checked.";
+    sentence=shared+" of "+selected+" shared · "+stranded+" couldn't be saved — re-add them in batches of 25. "+checked+" of "+added+" added checked.";
     mainLabel="Shared to the pile";mainCount=shared+" of "+selected;
     mainPct=pct(shared,selected);
     heartbeat="Waiting for the missing items · nothing already shared is lost";
     guidanceTitle="Re-add the missing items";
-    guidanceText="Everything already shared is safe. Re-adding the rest resumes from "+shared+".";
+    guidanceText="Everything already shared is safe and dedupes on re-add. Smaller batches of 25 save reliably where 100 at once did not.";
     footerNote="Settled items only, so far.";
   }else{
     icon="⚑";title="Your turn";

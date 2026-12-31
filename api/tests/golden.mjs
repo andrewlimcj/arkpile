@@ -107,6 +107,16 @@
       learned, device-only copy is honest/non-blocking (31 Dec:
       27 local = 22 enrolled + 5 learned, 10 learned refs
       uploaded only on manual sync, 1 crop-less learned ref).
+   G32 upload9 partial batch: 46/100 persisted, 54 refused;
+      Finding faces must not stick at the upload-time checked
+      count while auto-tagging rises, phase leaves "Adding" for
+      stranded once shared+refused=selected, face denominators
+      are added (46) not selected (100); persist attempts run
+      reverse-order (head-of-selection failures were attempted
+      first in upload9) and final-round materialize failures are
+      beaconed honestly (was silent). Persist code itself was
+      byte-identical v1.46.20->v1.46.30; only v31 added the
+      final-round materialize.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -1130,7 +1140,7 @@ await test("G16 Google Photos provider: 3-lane direct put, sequential retry back
       /add-persist-retry-needed.*idx=/, /add-persist-retry/, /lanes=1 delayMs=/,
       /add-persist-retry-ok.*idx=/, /add-persist-fail.*idx=/,
       /waiting to retry/, /retrying " \+ waiting \+\n?\s*" one by one/,
-      /couldn't be saved and/])
+      /couldn't be saved; /])
     assert(m.test(shared), "shared provider-retry path missing: " + m);
   assert(!/materializeFile\(file\) : file/.test(shared),
     "persist must put the picker File directly, not materialize it");
@@ -2087,6 +2097,7 @@ await test("G31 upload8 TDZ + partial persist: batch state with hashes, InvalidB
        without TDZ and report stranded honestly. */
     let lastBatchHashes = ["g31a", "g31b", "g31c"];
     let lastBatchRefused = 42;
+    let batchStateUpdating = false;
     const uploadQueueRecords = new Map([["g31a", {}], ["g31b", {}]]);
     const knownRemote = new Set(["g31c"]);
     const savedItems = state.items, savedCatalog = state.catalog;
@@ -2148,6 +2159,60 @@ await test("G31 upload8 TDZ + partial persist: batch state with hashes, InvalidB
     "partial persist fallback: " + JSON.stringify(out));
   return "wave-1 batch state no TDZ (3 added, 42 stranded), " +
     "InvalidBlob readable saved via materialize, dead refused";
+});
+
+
+await test("G32 upload9 partial batch: live checked, stranded phase, reverse persist", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/tryMaterializePersist\(entry, "final"\)/,
+      /add-persist-materialize-fail/, /re-add them in batches of 25/,
+      /batchStateUpdating/, /order=reverse/, /nextIndex--/])
+    assert(m.test(shared), "upload9 shared fix missing: " + m);
+  const persistBlock = shared.match(
+    /\/\/ __arkpilePersistFirstStart([\s\S]*?)\/\/ __arkpilePersistFirstEnd/)[1];
+  assert(!/catch \(e2\) \{\}/.test(persistBlock) &&
+    /add-persist-materialize-fail/.test(persistBlock),
+    "materialize failure must not be silent");
+  const out = await evaluate(`(() => {
+    const items = n => Array.from({length:n},(_,i)=>({hash:"g32-"+i}));
+    const c = {total:46, preparing:0, needs:items(7), autoreview:items(39),
+      autoTagged:items(39), burstGroups:items(10),
+      burstGroupsLeft:items(10), duplicateGroupsUnresolved:[],
+      uncheckedFull:items(10), gatedItems:[], preparingItems:[]};
+    const up = {state:"stranded", added:46, shared:46, checked:46,
+      queued:0, stranded:54, refused:54, total:100};
+    const m = window.__arkpileBatchProgressModel(c, 4000000,
+      {up, addBusy:false, uploading:false, faceBusy:false});
+    /* Live refresh: no opts.up -> model must call the shared
+       updater before reading checked (stuck-16 regression). */
+    let refreshed = 0;
+    const savedUp = window.__arkpileBatchUploadState;
+    const savedFn = window.__arkpileUpdateBatchUploadState;
+    window.__arkpileBatchUploadState = {...up, checked:16};
+    window.__arkpileUpdateBatchUploadState = () => {
+      refreshed++;
+      window.__arkpileBatchUploadState = {...up, checked:46};
+      return window.__arkpileBatchUploadState;
+    };
+    const live = window.__arkpileBatchProgressModel(c, 4001000,
+      {addBusy:false, uploading:false, faceBusy:false});
+    window.__arkpileBatchUploadState = savedUp;
+    window.__arkpileUpdateBatchUploadState = savedFn;
+    return {m, live, refreshed};
+  })()`);
+  assert(out.m.phase === "stranded" &&
+    out.m.title === "Some items need re-adding" &&
+    out.m.stages[0].count === "46 of 46 added" &&
+    out.m.stages[1].count === "46 of 46 checked" &&
+    out.m.stages[1].state === "done" &&
+    out.m.stages[2].count === "39 tagged · 7 need check" &&
+    /batches of 25/.test(out.m.sentence),
+    "partial-batch model: " + JSON.stringify(out.m));
+  assert(out.refreshed >= 1 && out.live.checked === 46 &&
+    out.live.stages[1].count === "46 of 46 checked",
+    "checked not refreshed live: " + JSON.stringify(out));
+  return "46/100 stranded phase, Finding faces 46/46 live, " +
+    "reverse-order persist + honest materialize beacons";
 });
 
 const failed = results.filter(r => !r.ok);

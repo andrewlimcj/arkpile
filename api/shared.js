@@ -683,8 +683,8 @@
           " on this device" + mb + "…"
         : phase === "done"
           ? "Saved " + saved + " of " + total + " on this device" +
-            (refused ? " — " + refused + " couldn't be saved and " +
-              (refused === 1 ? "needs" : "need") + " re-adding." : ".")
+            (refused ? " — " + refused + " couldn't be saved; " +
+              "re-add them in batches of 25." : ".")
           : "Preparing " + total + " photos — saved " + saved +
             " of " + total + " on this device · checked " + checked +
             (waiting ? " · " + waiting + " waiting to retry" : "") +
@@ -712,7 +712,16 @@
       file: null, refused: false, cancelled: false,
       attempts: 0, recovered: false }));
     const retryQueue = [];
-    let nextIndex = 0, inFlight = 0, maxConcurrent = 0;
+    /* Attempt order is reverse selection order (upload9 audit):
+       failures were idx 0-54 except 27 — the files attempted
+       FIRST, seconds after the picker returned — while the tail
+       attempted later all saved. That is provider backing not
+       yet readable / already evicted, not in-Add expiry (expiry
+       would kill the tail). Reverse order gives the head of the
+       selection the most provider warm-up time before its first
+       attempt, then the same sequential retries. Entry order,
+       waves and catalog order are unchanged. */
+    let nextIndex = all.length - 1, inFlight = 0, maxConcurrent = 0;
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const tryPersist = async (entry, attempt) => {
       entry.attempts = attempt;
@@ -725,11 +734,48 @@
         queuedAt: Date.now() });
       entry.tempKey = tempKey; saved++; bytes += entry.size;
     };
+    /* Materialize fallback, final round only, sequentialized:
+       JS arrayBuffer reads are what broke the Google Photos
+       provider in upload4 (78/100), so they must never run while
+       direct-put retries can still recover (golden G16: JS reads
+       = 0). Upload9's materialize failure was silent; now every
+       outcome is beaconed with idx/sizeMB/type. */
+    let materializeChain = Promise.resolve();
+    const tryMaterializePersist = (entry, when) => {
+      const run = async () => {
+        const meta = "idx=" + entry.index + " when=" + when +
+          " sizeMB=" + Math.round(entry.size / 1048576 * 10) / 10 +
+          " type=" + (entry.type || "?");
+        if (entry.size > 64 * 1024 * 1024) {
+          beacon("add-persist-materialize-fail", meta + " capped", true);
+          return false;
+        }
+        try {
+          const copy = await materializeFile(all[entry.index]);
+          const tempKey = "pending:" + batchId + ":" + entry.index;
+          await apiQ.put({ hash: tempKey, pendingAdd: true,
+            blob: copy, name: entry.name, type: entry.type,
+            size: entry.size, lastModified: entry.lastModified,
+            queuedAt: Date.now() });
+          entry.tempKey = tempKey; saved++; bytes += entry.size;
+          beacon("add-persist-materialized", meta +
+            " attempts=" + entry.attempts, true);
+          return true;
+        } catch (e2) {
+          beacon("add-persist-materialize-fail", meta + " " +
+            friendly(e2), true);
+          return false;
+        }
+      };
+      const p = materializeChain.then(run, run);
+      materializeChain = p.catch(() => {});
+      return p;
+    };
     const t0 = Date.now();
     const lane = async () => {
       for (;;) {
-        const i = nextIndex++;
-        if (i >= all.length) return;
+        const i = nextIndex--;
+        if (i < 0) return;
         const entry = entries[i];
         if (typeof state !== "undefined" && state.addCancel) {
           entry.cancelled = true; cancelled++; checked++;
@@ -750,9 +796,11 @@
         try {
           await tryPersist(entry, 1);
         } catch (e) {
-          waiting++; retryQueue.push(entry);
           beacon("add-persist-retry-needed", "idx=" + entry.index +
-            " attempt=1 " + friendly(e), true);
+            " attempt=1 sizeMB=" +
+            Math.round(entry.size / 1048576 * 10) / 10 +
+            " type=" + (entry.type || "?") + " " + friendly(e), true);
+          waiting++; retryQueue.push(entry);
         } finally { inFlight--; }
         checked++; showPreparing();
         if (checked % 8 === 0 && typeof nextFrame === "function") {
@@ -793,31 +841,16 @@
             " attempts=" + entry.attempts, true);
         } catch (e) {
           if (round === retryDelays.length - 1) {
-            /* Last resort (upload8: 42 InvalidBlob on direct IDB
-               put, all retries identical): one sequential JS read
-               into memory, then put the copy. Sequential + capped
-               so provider contention/memory stay bounded. */
-            let savedCopy = false;
-            if (entry.size <= 64 * 1024 * 1024) {
-              try {
-                const copy = await materializeFile(all[entry.index]);
-                const tempKey = "pending:" + batchId + ":" + entry.index;
-                await apiQ.put({ hash: tempKey, pendingAdd: true,
-                  blob: copy, name: entry.name, type: entry.type,
-                  size: entry.size, lastModified: entry.lastModified,
-                  queuedAt: Date.now() });
-                entry.tempKey = tempKey; saved++; bytes += entry.size;
-                entry.recovered = true; recovered++; waiting--;
-                savedCopy = true;
-                beacon("add-persist-materialized", "idx=" + entry.index +
-                  " attempts=" + entry.attempts, true);
-              } catch (e2) {}
-            }
+            const savedCopy =
+              await tryMaterializePersist(entry, "final");
+            if (savedCopy) { entry.recovered = true; recovered++; waiting--; }
             if (!savedCopy) {
               entry.refused = true; refused++; waiting--;
               reserved -= entry.size;
               beacon("add-persist-fail", "idx=" + entry.index +
-                " attempts=" + entry.attempts + " " + friendly(e), true);
+                " attempts=" + entry.attempts + " sizeMB=" +
+                Math.round(entry.size / 1048576 * 10) / 10 +
+                " type=" + (entry.type || "?") + " " + friendly(e), true);
             }
           } else {
             retryQueue.push(entry);
@@ -841,8 +874,9 @@
     beacon("add-persist-first", "n=" + saved +
       " refused=" + refused + " cancelled=" + cancelled +
       " total=" + all.length + " lanes=" + lanes +
-      " maxConcurrent=" + maxConcurrent + " direct=1" +
-      " retryAttempts=" + retryAttempts + " recovered=" + recovered +
+      " maxConcurrent=" + maxConcurrent + " direct=1 order=reverse" +
+      " retryAttempts=" + retryAttempts + " recovered=" +
+      entries.filter(e => e.recovered).length +
       " mb=" + Math.round(bytes / 1048576) +
       " ms=" + (Date.now() - t0), true);
     beaconCountInvariant("persist", { selected: all.length,
@@ -1199,7 +1233,19 @@
      any batch hash is queued/unconfirmed; stranded when a hash is
      neither known-remote nor queued (refused/unreadable). */
   let lastBatchHashes = [], lastBatchRefused = 0;
+  let batchStateUpdating = false;
   function updateBatchUploadState(extra) {
+    /* Reentrancy guard: the progress model refreshes batch state
+       before reading it (upload9: checked stuck at 16 while
+       auto-tagging rose to 39 — nothing refreshed checked after
+       upload finished), and refreshAddSummary re-enters the model. */
+    if (batchStateUpdating)
+      return window.__arkpileBatchUploadState || null;
+    batchStateUpdating = true;
+    try { return updateBatchUploadStateInner(extra); }
+    finally { batchStateUpdating = false; }
+  }
+  function updateBatchUploadStateInner(extra) {
     const prev = window.__arkpileBatchUploadState || {};
     if (!lastBatchHashes.length && !lastBatchRefused && !prev.total) return null;
     let shared = 0, queued = 0, stranded = lastBatchRefused, checked = 0;
@@ -1217,7 +1263,8 @@
        Add after wave 1 (upload8, 31 Dec). */
     const batchState = stranded ? "stranded"
       : queued ? "uploading" : "shared";
-    const prevShared = prev.shared;
+    const prevShared = prev.shared, prevChecked = prev.checked,
+      prevQueued = prev.queued, prevStranded = prev.stranded;
     const total = (extra && extra.selected) || prev.total ||
       lastBatchHashes.length + lastBatchRefused;
     const added = extra && extra.added != null ? extra.added
@@ -1225,12 +1272,13 @@
       : lastBatchHashes.length;
     window.__arkpileBatchUploadState = { state: batchState, shared, queued,
       stranded, refused: lastBatchRefused, added, checked, total };
-    if (prevShared !== shared) {
+    if (prevShared !== shared || prevChecked !== checked ||
+        prevQueued !== queued || prevStranded !== stranded) {
       try { if (typeof renderPiles === "function") renderPiles(); } catch (e) {}
       try { if (typeof updateSteps === "function") updateSteps(); } catch (e) {}
-    }
-    if (typeof window.__arkpileRefreshAddSummary === "function") {
-      try { window.__arkpileRefreshAddSummary(); } catch (e) {}
+      if (typeof window.__arkpileRefreshAddSummary === "function") {
+        try { window.__arkpileRefreshAddSummary(); } catch (e) {}
+      }
     }
     return window.__arkpileBatchUploadState;
   }
@@ -3916,7 +3964,7 @@
           if (refusedEntries.length) failTask("localonly",
             refusedEntries.length + " item" +
               (refusedEntries.length === 1 ? "" : "s") +
-              " couldn't be saved on this phone — re-add to share",
+              " couldn't be saved on this phone — re-add in batches of 25",
             openAdd, "Re-add", "persist-refused:" + refusedEntries.length);
           return { added: 0, failed: refusedEntries.length,
             alreadyKnown: 0, skipped: cancelledEntries.length,
@@ -3989,7 +4037,7 @@
         if (refusedEntries.length) failTask("localonly",
           refusedEntries.length + " item" +
             (refusedEntries.length === 1 ? "" : "s") +
-            " couldn't be saved on this phone — re-add to share",
+            " couldn't be saved on this phone — re-add in batches of 25",
           openAdd, "Re-add", "persist-refused:" + refusedEntries.length);
         setTask("upload", "Preparing upload…");
         uploadNewItems().catch(e => reportError("upload", e));
@@ -4066,7 +4114,9 @@
     }
     catch (e) { beacon("boot-sync-fail", friendly(e), true); banner("Couldn't load shared pile — " + friendly(e), 5000); }
     clearInterval(pollTimer);
-    pollTimer = setInterval(() => { if (!document.hidden) pull(false).catch(() => {}); }, 30000);
+    pollTimer = setInterval(() => { if (!document.hidden) {
+      try { updateBatchUploadState(); } catch (e) {}
+      pull(false).catch(() => {}); } }, 30000);
     if (!window.__arkpileHeartbeat) {
       window.__arkpileHeartbeat = setInterval(() => {
         const m = performance && performance.memory;

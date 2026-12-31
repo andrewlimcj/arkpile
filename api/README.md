@@ -302,3 +302,27 @@ Renamed to batchState; wave/final summary calls are guarded so
 summary state can never abort Add. Persist-first direct-put
 InvalidBlob now falls back to one sequential capped materialize
 read before refusing. Golden G31.
+
+Upload9 partial persist + face count (v1.46.32): 100 Camera files,
+46 persisted (273MB, 41 JPG + 5 MP4), 54 InvalidBlob-refused
+(idx 0-54 except 27; tail 55-99 all saved), waves/upload/previews
+46/46, auto-tagged 39 + 7 need check, faceChecked 36/46 server-side
+(10 unchecked: uncertain/backoff, queued 3). Two bugs: (1) persist
+materialize fallback failed silently — now sequentialized, every
+outcome beaconed with idx/sizeMB/type (capped >64MB named);
+refused copy guides re-adding in batches of 25 (46 shared dedupe).
+(persist audit v1.46.20->v1.46.31: persistPickerFilesFirst was
+byte-identical until v31 added final-round materialize — same
+3 lanes, direct put, retry delays; head-of-selection files failed
+on first attempt seconds after the picker returned while the tail
+saved, the opposite of in-Add expiry, so provider backing state,
+not a code regression, explains 100/100 -> 58 -> 46 across
+upload7/8/9. Attempt order is now reverse so the head gets the
+most provider warm-up; JS reads stay final-round only, G16.)
+(2) Finding faces stuck at 16/46 while auto-tagging rose to 39+7:
+batch checked was only recomputed during upload/waves, and the
+model stayed in waves phase because added(46)<selected(100).
+Model now refreshes batch state before reading it (reentrancy-
+guarded updater, poll also refreshes), stranded phase triggers on
+shared+refused=selected, face denominators are added not selected.
+Golden G32.
