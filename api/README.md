@@ -326,3 +326,17 @@ Model now refreshes batch state before reading it (reentrancy-
 guarded updater, poll also refreshes), stranded phase triggers on
 shared+refused=selected, face denominators are added not selected.
 Golden G32.
+
+Upload10 live surface (v1.46.33): reverse-order persist of one
+100 selection saved 98 (588MB, 11.9s); only idx 0-1 refused,
+both MP4 (14.3MB + 21.6MB, InvalidBlob + materialize read
+permission error) — head-of-selection videos still unreadable.
+98/98 uploaded+previews, face auto 87 tagged + 11 need check at
+screenshot, 93/98 checked shown. Screenshot bug: stranded phase
+suppressed the live pulse while face-checking ran, every stage
+showed static ellipsis, stage bars were inline spans (invisible),
+upload stage never ticked (shared 98 < selected 100). Now:
+stranded+checking is live (pulse, Working heartbeat, keep-open
+guidance), active stages show animated dots + shimmer bars,
+upload ticks at shared=added, scroll-margin clears sticky header.
+Golden G33.

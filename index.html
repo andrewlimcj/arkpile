@@ -1333,12 +1333,21 @@ h1,h2,h3{font-family:var(--serif);font-weight:500;letter-spacing:0}
 .bs-stage-icon{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:800;background:#efe3cb;color:var(--muted)}
 .bs-stages li.done .bs-stage-icon{background:#e2efe0;color:#1f6b4a}
 .bs-stages li.active .bs-stage-icon{background:#f6e3c8;color:#8f5c12}
+.bs-dots{display:inline-flex;gap:3px;align-items:center}
+.bs-dots i{width:5px;height:5px;border-radius:50%;background:currentColor;animation:bsDot 1.2s ease-in-out infinite}
+.bs-dots i:nth-child(2){animation-delay:.18s}.bs-dots i:nth-child(3){animation-delay:.36s}
+@keyframes bsDot{0%,100%{transform:translateY(0);opacity:.45}50%{transform:translateY(-3px);opacity:1}}
+.bs-stages li.active .bs-stage-bar i{background:repeating-linear-gradient(45deg,#a96f1d 0 10px,#c58a35 10px 20px);background-size:28px 100%;animation:bsShimmer 1s linear infinite}
+@keyframes bsShimmer{to{background-position:28px 0}}
+.batch-surface.is-live .bs-icon{animation:bsIconPulse 1.6s ease-in-out infinite}
+@keyframes bsIconPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,248,236,.35)}50%{box-shadow:0 0 0 9px rgba(255,248,236,0)}}
+.sort-hero,.batch-surface{scroll-margin-top:88px}
 .bs-stages li.paused .bs-stage-icon{background:#ece2d2;color:#6f6049}
 .bs-stage-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
 .bs-stage-name{font-size:14.5px;font-weight:700;color:var(--ink)}
 .bs-stage-count{font-size:13px;font-weight:700;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .bs-stages li.done .bs-stage-count{color:#1f6b4a}
-.bs-stage-bar{height:6px;border-radius:99px;background:#eee2ca;margin-top:8px;overflow:hidden}
+.bs-stage-bar{display:block;height:6px;border-radius:99px;background:#eee2ca;margin-top:8px;overflow:hidden}
 .bs-stage-bar i{display:block;height:100%;border-radius:99px;background:#b5502a;transition:width .5s ease}
 .bs-stages li.active .bs-stage-bar i{background:#a96f1d}
 .bs-stages li.done .bs-stage-bar i{background:#1f6b4a}
@@ -6033,23 +6042,23 @@ function batchProgressModel(c,now,opts){
      count:(phase==="waves"||phase==="stranded")?shared+" of "+added+" added"
        :shared+" of "+selected+" shared",
      pct:pct(shared,denom),
-     state:stageState(shared>=selected&&selected>0,
-       addBusy||uploading||shared<selected)},
+     state:stageState(shared>=added&&added>0&&!addBusy&&!uploading,
+       addBusy||uploading||shared<added)},
     {name:STAGE_LABELS[1],
      count:phase==="waves"?checked+" of "+added+" added"
        :checked+" of "+faceDenom+" checked",
      pct:pct(checked,phase==="waves"?denom:faceDenom),
      state:stageState(checked>=added&&added>0,
-       faceBusy||checked>0||shared>=selected)},
+       faceBusy||checked<added)},
     {name:STAGE_LABELS[2],
      count:tagged+" tagged · "+needs+" need check",
      pct:pct(checked,faceDenom),
      state:stageState(checked>=added&&added>0,
-       faceBusy||checked>0)},
+       faceBusy||checked<added)},
     {name:STAGE_LABELS[3],
      count:complete?groups+" groups":groups+" groups so far",
      pct:complete?100:pct(checked,faceDenom),
-     state:complete?"done":checked>0&&phase!=="paused"?"active":"pending"},
+     state:checked>=added&&added>0?"done":checked>0&&phase!=="paused"?"active":"pending"},
   ];
   const checksWord=waiting===1?"check":"checks";
   let title,sentence,mainLabel,mainCount,mainPct,heartbeat,guidanceTitle,
@@ -6110,9 +6119,13 @@ function batchProgressModel(c,now,opts){
     sentence=shared+" of "+selected+" shared · "+stranded+" couldn't be saved — re-add them in batches of 25. "+checked+" of "+added+" added checked.";
     mainLabel="Shared to the pile";mainCount=shared+" of "+selected;
     mainPct=pct(shared,selected);
-    heartbeat="Waiting for the missing items · nothing already shared is lost";
-    guidanceTitle="Re-add the missing items";
-    guidanceText="Everything already shared is safe and dedupes on re-add. Smaller batches of 25 save reliably where 100 at once did not.";
+    heartbeat=checked<added
+      ?"Working · finding faces on the "+added+" added · updated "+fmtAgo(now-lastChangeAt)
+      :"Waiting for the missing items · nothing already shared is lost";
+    guidanceTitle=checked<added?"Keep ArkPile open — still checking":"Re-add the missing items";
+    guidanceText=checked<added
+      ?"Face-checking is still running on the "+added+" shared items; it is not stuck. Re-add the "+stranded+" missing after, or now — everything shared dedupes."
+      :"Everything already shared is safe and dedupes on re-add. Smaller batches of 25 save reliably where 100 at once did not.";
     footerNote="Settled items only, so far.";
   }else{
     icon="⚑";title="Your turn";
@@ -6130,7 +6143,9 @@ function batchProgressModel(c,now,opts){
   return{phase,selected,added,shared,checked,tagged,needs,waiting,groups,
     stranded,preparing:preparingBatch,complete,title,sentence,mainLabel,
     mainCount,mainPct,heartbeat,guidanceTitle,guidanceText,footerNote,
-    icon,stages,checksWord,lastChangeAt};
+    icon,stages,checksWord,lastChangeAt,
+    live:["waves","uploading","face","tail"].includes(phase)||
+      (phase==="stranded"&&checked<added)};
 }
 window.__arkpileBatchProgressModel=batchProgressModel;
 function stageStates(c){
@@ -6148,7 +6163,7 @@ function stageListHTML(c,m){
   return '<ul class="bs-stages" aria-label="Processing stages">'+
     m.stages.map((st,i)=>'<li class="'+st.state+'">'+
       '<span class="bs-stage-icon" aria-hidden="true">'+
-      (st.state==="done"?"✓":st.state==="active"?"•••"
+      (st.state==="done"?"✓":st.state==="active"?'<span class="bs-dots"><i></i><i></i><i></i></span>' 
         :st.state==="paused"?"❚❚":String(i+1))+"</span>"+
       '<span><span class="bs-stage-top"><span class="bs-stage-name">'+
       esc(st.name)+'</span><span class="bs-stage-count">'+esc(st.count)+
@@ -6158,7 +6173,7 @@ function stageListHTML(c,m){
 function batchSurfaceHTML(c,opts){
   const m=batchProgressModel(c,Date.now(),opts);
   if(!m.selected)return "";
-  const live=["waves","uploading","face","tail"].includes(m.phase);
+  const live=!!m.live;
   const guidanceIcon=(m.phase==="paused"||m.phase==="complete")?"→":"☎";
   const footer=m.phase==="complete"
     ?'<div class="bs-footer"><button type="button" class="bs-cta" data-batch-start>'+
@@ -6168,7 +6183,7 @@ function batchSurfaceHTML(c,opts){
       m.waiting+" "+m.checksWord+' waiting</b><small>'+esc(m.footerNote)+
       '</small></span><button type="button" class="bs-start" data-batch-start'+
       (m.waiting?"":" disabled")+'>Start now</button></div></div>';
-  return '<section class="batch-surface phase-'+m.phase+'" aria-label="Batch progress: '+
+  return '<section class="batch-surface phase-'+m.phase+(live?' is-live':'')+'" aria-label="Batch progress: '+
     esc(m.title)+'"><div class="bs-head"><div class="bs-icon" aria-hidden="true">'+
     esc(m.icon)+'</div><h2>'+esc(m.title)+'</h2><p class="bs-sentence">'+
     esc(m.sentence)+'</p><div class="bs-main"><div class="bs-main-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+

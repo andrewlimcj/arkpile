@@ -117,6 +117,11 @@
       beaconed honestly (was silent). Persist code itself was
       byte-identical v1.46.20->v1.46.30; only v31 added the
       final-round materialize.
+   G33 upload10 live stranded surface: 98/100 shared, 2 refused,
+      face-checking still running — surface must pulse/animate,
+      upload stage ticks (98/98 added), stage bars visible,
+      heartbeat says Working not Waiting (31 Dec screenshot:
+      static ellipsis everywhere, "confused if it's stuck").
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -2213,6 +2218,51 @@ await test("G32 upload9 partial batch: live checked, stranded phase, reverse per
     "checked not refreshed live: " + JSON.stringify(out));
   return "46/100 stranded phase, Finding faces 46/46 live, " +
     "reverse-order persist + honest materialize beacons";
+});
+
+await test("G33 upload10 stranded-but-checking: live animation, truthful stages", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/\.bs-stage-bar\{display:block/, /@keyframes bsDot/,
+      /@keyframes bsShimmer/, /\.batch-surface\.is-live \.bs-icon/,
+      /scroll-margin-top:88px/, /bs-dots/])
+    assert(m.test(index), "upload10 animation CSS missing: " + m);
+  const out = await evaluate(`(() => {
+    const items = n => Array.from({length:n},(_,i)=>({hash:"g33-"+i}));
+    const c = {total:93, preparing:5, needs:items(11),
+      autoreview:items(87), autoTagged:items(87),
+      burstGroups:items(20), burstGroupsLeft:items(20),
+      duplicateGroupsUnresolved:[], uncheckedFull:items(5),
+      gatedItems:[], preparingItems:[]};
+    const up = {state:"stranded", added:98, shared:98, checked:93,
+      queued:0, stranded:2, refused:2, total:100};
+    const m = window.__arkpileBatchProgressModel(c, 5000000,
+      {up, addBusy:false, uploading:false, faceBusy:true});
+    const html = window.__arkpileBatchSurfaceHTML(c,
+      {up, addBusy:false, uploading:false, faceBusy:true});
+    const host = document.createElement("div");
+    host.innerHTML = html; document.body.appendChild(host);
+    const bar = host.querySelector(".bs-stages li.active .bs-stage-bar");
+    const barH = bar ? bar.getBoundingClientRect().height : 0;
+    const dotAnim = (() => { const d = host.querySelector(".bs-dots i");
+      return d ? getComputedStyle(d).animationName : ""; })();
+    host.remove();
+    return {m, html, barH, dotAnim};
+  })()`);
+  assert(out.m.phase === "stranded" && out.m.live === true &&
+    /^Working/.test(out.m.heartbeat) &&
+    /not stuck/.test(out.m.guidanceText),
+    "stranded+checking must read live: " + JSON.stringify(out.m));
+  assert(out.m.stages[0].state === "done" &&
+    out.m.stages[1].state === "active" &&
+    out.m.stages[1].count === "93 of 98 checked",
+    "upload ticks, finding active: " + JSON.stringify(out.m.stages));
+  assert(/is-live/.test(out.html) && /bs-pulse/.test(out.html) &&
+    /bs-dots/.test(out.html) && !/•••/.test(out.html),
+    "surface must animate, no static ellipsis");
+  assert(out.barH >= 5, "stage bar must be visible, height " + out.barH);
+  assert(/bsDot/.test(out.dotAnim),
+    "active dots must animate, got " + out.dotAnim);
+  return "98/100 stranded+checking: live pulse, animated dots/bars, upload ticked";
 });
 
 const failed = results.filter(r => !r.ok);
