@@ -5722,6 +5722,12 @@ function setBurstReviewed(mates,reviewed){
 }
 /* Toggle Favourite only — never touches burst keeper state, so
    favouriting a burst photo does not finish its burst. */
+function refreshFavouriteSurfaces(){
+  renderLibrary();
+  if(window.__arkpileRenderSearchResults)window.__arkpileRenderSearchResults();
+  if(window.__arkpileCurrentScreen&&window.__arkpileCurrentScreen()==="memories"&&
+     window.__arkpileRenderSmart)window.__arkpileRenderSmart();
+}
 function applyFavToggle(item){
   item.fav=!item.fav;
   if(item.fav){state._favPopHash=item.hash;state._favPopAt=Date.now();}
@@ -6349,7 +6355,7 @@ function renderCollection(kind,keepScroll){
     pushUndo(it);
     if(kind==="favourites")toast(applyFavToggle(it));
     else{it.del=false;saveItem(it);toast("Delete mark removed — original untouched");}
-    updateSteps();renderLibrary();renderPiles();
+    updateSteps();refreshFavouriteSurfaces();renderPiles();
   }));
   if(!keepScroll)box.scrollIntoView({behavior:reducedMotion()?"auto":"smooth",block:"start"});
 }
@@ -11260,8 +11266,27 @@ async function confirmClearLibrary(){
   }
 }
 let __libSig="";
+/* Favourite state is tile-visible (star + aria-label + favourites
+   count/filter + Memory/age cover choice), so every cached render
+   signature that can show it must change when it does. Count alone
+   would miss a same-count swap (unfavourite A, favourite B), hence
+   the checksum over favourited hashes. Keeper is a separate flag
+   and deliberately not part of this signature. */
+function favouriteStateSignature(){
+  let count=0,check=2166136261;
+  state.catalog.forEach(row=>{
+    if(!row.fav)return;
+    count++;
+    const h=String(row.hash||"");
+    for(let i=0;i<h.length;i++){
+      check^=h.charCodeAt(i);check=Math.imul(check,16777619);
+    }
+    check^=0xff;check=Math.imul(check,16777619);
+  });
+  return count+":"+(check>>>0).toString(36);
+}
 function renderLibrary(force){
-  const sig=JSON.stringify(state.libView||{})+"|"+state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+state.storedVideos.size+"|"+state.items.length+"|"+localClearCounts().queued+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("");
+  const sig=JSON.stringify(state.libView||{})+"|"+state.catalog.size+"|"+[...state.libFilters].join(",")+"|"+($("#lib-search")?.value||"")+"|"+($("#lib-month")?.value||"")+"|"+(state.libShown||60)+"|"+state.previews.size+"|"+state.storedPreviews.size+"|"+state.storedVideos.size+"|"+state.items.length+"|"+localClearCounts().queued+"|"+(window.__arkpileSharedPreviews?window.__arkpileSharedPreviews.size:0)+"|"+[...state.catalog.keys()].slice(0,3).join("")+[...state.catalog.keys()].slice(-3).join("")+"|fav="+favouriteStateSignature()+"|sort="+($("#lib-sort")?.value||"new")+"|sel="+(state.selectMode?state.selectHashes.size+1:0);
   if(!force&&sig===__libSig&&document.querySelector(".lib-grid .tile"))return;
   __libSig=sig;
   const sort=$("#lib-sort")?$("#lib-sort").value:"new";
@@ -12093,7 +12118,7 @@ function renderMemoriesShelf(){
   const shown=matching.length?matching:mems;
   /* rebuild only when what the shelf shows changed — count-change
      re-renders during a bulk upload must not churn the cards */
-  const sig=query+"#"+CHILDREN.map(c=>c+state.birthdates[c]).join(",")+"#"+
+  const sig=favouriteStateSignature()+"#"+query+"#"+CHILDREN.map(c=>c+state.birthdates[c]).join(",")+"#"+
     shown.map(mem=>{const cover=memoryCoverRow(mem);
       return [mem.id,mem.name,memoryCountText(mem),memoryRangeText(mem),
         cover?cover.hash+(state.previews.has(cover.hash)?"p":previewPending(cover.hash)?"w":""):"",
@@ -12166,7 +12191,7 @@ function renderAgeCards(rows){
     }
     return;
   }
-  const sig=CHILDREN.map(child=>{
+  const sig=favouriteStateSignature()+"#"+CHILDREN.map(child=>{
     const buckets=ageBucketsFor(child,rows);
     const total=buckets.reduce((sum,b)=>sum+b.rows.length,0);
     const latest=buckets[buckets.length-1];
@@ -14067,7 +14092,8 @@ function renderViewer(direction){
     /* Favourite only — burst keeper is separate (Andrew 31 Dec). */
     row.fav=!row.fav;row.updated=new Date().toISOString();
     if(row.fav){state._favPopHash=row.hash;state._favPopAt=Date.now();}
-    saveViewerRow(row);renderViewer();renderLibrary();updateSteps();renderBatchSummary();
+    saveViewerRow(row);renderViewer();refreshFavouriteSurfaces();
+    updateSteps();renderBatchSummary();
     if(state.step==="piles")renderPiles();
     toast(row.fav?"★ Favourited":"Favourite removed");
   });
@@ -14808,7 +14834,7 @@ function init(){
     const it=currentItem();if(!it||state.tagLock||state.burstReviewActive)return;
     captureTagNotes(it);pushUndo(it);
     const msg=applyFavToggle(it);
-    updateSteps();renderLibrary();renderBatchSummary();renderTag();
+    updateSteps();refreshFavouriteSurfaces();renderBatchSummary();renderTag();
     const b=$("#btn-fav");if(b){b.classList.remove("pop");void b.offsetWidth;b.classList.add("pop");}
     toast(msg);
   });
@@ -15617,7 +15643,7 @@ function renderAgeRow(rows){
     return (cover?cover.hash+(state.previews.has(cover.hash)?"p":previewPending(cover.hash)?"w":""):"")+
       (focal?":"+focal.hash+","+focal.x+","+focal.y:"");
   };
-  const sig=CHILDREN.join(",")+"#"+
+  const sig=favouriteStateSignature()+"#"+CHILDREN.join(",")+"#"+
     CHILDREN.map(child=>{
       const mine=buckets.filter(b=>b.child===child);
       if(!mine.length)return child+":0";
@@ -15741,7 +15767,7 @@ function renderSearchHome(){
     .filter(c=>c[2]>0).slice(0,6);
   const ageCounts=ageShortcuts.map(a=>[a[0],a[1],rows.filter(r=>searchMatches(r,a[0])).length])
     .filter(a=>a[2]>0);
-  const sig=recentSearches().join("|")+"#"+mems.map(m=>{
+  const sig=favouriteStateSignature()+"#"+recentSearches().join("|")+"#"+mems.map(m=>{
       const cover=memoryCoverRow(m);
       return m.id+m.name+memoryMembers(m).length+
         (cover?cover.hash+(state.previews.has(cover.hash)?"p":previewPending(cover.hash)?"w":""):"")+
@@ -16848,6 +16874,12 @@ function setup(){
   },900);
 
   window.__arkpileFlow={showAddState:showAddState,renderTray:renderTray,refreshAddSummary:refreshAddSummary};
+  /* Bridges for the main script / shared.js: Search + Smart renderers
+     live in this IIFE, so favourite toggles and shared pulls reach
+     them here instead of leaving stale stars behind the viewer. */
+  window.__arkpileRenderSearchResults=renderSearchResults;
+  window.__arkpileRenderSmart=renderSmart;
+  window.__arkpileCurrentScreen=()=>currentScreen;
   showScreen("library",{keepScroll:true});
   renderLibrary();
   renderPiles();

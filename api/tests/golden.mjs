@@ -92,6 +92,11 @@
       survive, same-field conflict reported, people removal not
       resurrected), change_seq delta cursor + snapshot, checkpoint
       after IDB commit, Memories migration/tombstone/outbox.
+   G29 Favourite tile refresh: unfavouriting in the viewer removes
+      the Library/Search/Memory tile star immediately, no reload
+      (31 Dec: star stayed until refresh; Library signature ignored
+      favourite state and viewer never re-rendered Search). Keeper
+      flag untouched by favourite toggles.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -1903,6 +1908,95 @@ print("token-index-ok")`;
   assert(/token-index-ok/.test(out), "token query plan " + out);
   return "face asset split+SRI, indexes, idle token, zip preflight";
 });
+
+await test("G29 favourite toggle refreshes Library/Search/Memory tiles", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/function favouriteStateSignature\(\)/,
+      /"\|fav="\+favouriteStateSignature\(\)/,
+      /saveViewerRow\(row\);renderViewer\(\);refreshFavouriteSurfaces\(\);/,
+      /window\.__arkpileRenderSearchResults=renderSearchResults/])
+    assert(m.test(index), "favourite refresh missing: " + m);
+  const out = await evaluate(`(() => {
+    const hash = "golden-fav-tile-1";
+    const row = sanitizeCatalogEntry({ hash, name: "favtile.jpg",
+      date: "2026-12-20T00:00:00Z", people: ["Kid"], fav: true,
+      burstGroup: "burst-golden-fav", burstReviewed: true,
+      burstKeeper: true, status: "archived", faceChecked: true });
+    state.catalog.set(hash, row);
+    state.memories.set("golden-fav-memory", { id: "golden-fav-memory",
+      name: "Golden Fav Memory", date: null, coverHash: "",
+      coverFocal: null, memberHashes: [hash] });
+    state.libFilters.clear(); state.selectMode = false;
+    state.selectHashes.clear(); state.libView = { type: "photos" };
+    document.querySelector("#lib-search").value = "";
+    document.querySelector("#lib-month").value = "";
+    document.querySelector("#search-input").value = "favtile";
+    renderLibrary(true); window.__arkpileRenderSearchResults();
+    const starIn = scope => !!document.querySelector(
+      scope + ' [data-lib-open="' + hash + '"] .tile-fav');
+    const favCount = () => Number(document.querySelector(
+      '#lib-stats [data-stat-filter="__fav"] .v')?.dataset.count);
+    const before = { sig: favouriteStateSignature(),
+      library: starIn("#lib-list"), search: starIn("#search-results"),
+      count: favCount() };
+    openMemoryDetail("golden-fav-memory");
+    before.memory = starIn("#lib-detail");
+    /* Andrew's exact flow: open the photo, unfavourite in viewer. */
+    openViewer([hash], hash);
+    document.querySelector("#viewer-fav").click();
+    const afterOff = { sig: favouriteStateSignature(),
+      fav: state.catalog.get(hash).fav,
+      keeper: state.catalog.get(hash).burstKeeper,
+      viewerPressed: document.querySelector("#viewer-fav")
+        ?.getAttribute("aria-pressed"),
+      viewerText: document.querySelector("#viewer-fav")?.innerText || "",
+      library: starIn("#lib-list"), search: starIn("#search-results"),
+      memory: starIn("#lib-detail"), count: favCount(),
+      memoryKeeperLabel: /burst keeper/.test(document.querySelector(
+        '#lib-detail [data-lib-open="' + hash + '"]')?.textContent || ""),
+      memoryAria: document.querySelector(
+        '#lib-detail [data-lib-open="' + hash + '"]')
+        ?.getAttribute("aria-label") || "" };
+    closeViewer(); backToPhotos();
+    afterOff.libraryAfterBack = starIn("#lib-list");
+    /* And back on: star returns everywhere, keeper still separate. */
+    openViewer([hash], hash);
+    document.querySelector("#viewer-fav").click();
+    const afterOn = { fav: state.catalog.get(hash).fav,
+      keeper: state.catalog.get(hash).burstKeeper,
+      library: starIn("#lib-list"), search: starIn("#search-results"),
+      count: favCount() };
+    closeViewer();
+    state.catalog.delete(hash); state.memories.delete("golden-fav-memory");
+    document.querySelector("#search-input").value = "";
+    renderLibrary(true); window.__arkpileRenderSearchResults();
+    return { before, afterOff, afterOn };
+  })()`);
+  assert(out.before.library && out.before.search && out.before.memory,
+    "seeded favourite star missing somewhere: " + JSON.stringify(out.before));
+  assert(out.afterOff.fav === false && out.afterOff.keeper === true,
+    "unfavourite must not touch keeper: " + JSON.stringify(out.afterOff));
+  assert(out.afterOff.sig !== out.before.sig,
+    "favourite signature did not change: " + JSON.stringify(out));
+  assert(!out.afterOff.library && !out.afterOff.search &&
+    !out.afterOff.memory && !out.afterOff.libraryAfterBack,
+    "stale star after unfavourite: " + JSON.stringify(out.afterOff));
+  assert(out.afterOff.viewerPressed === "false" &&
+    /☆\s*Favourite/.test(out.afterOff.viewerText),
+    "viewer favourite button stale: " + JSON.stringify(out.afterOff));
+  assert(out.afterOff.count === out.before.count - 1,
+    "favourites count stale: " + JSON.stringify(out));
+  assert(out.afterOff.memoryKeeperLabel &&
+    !/, favourite/.test(out.afterOff.memoryAria),
+    "keeper label/aria after unfavourite: " + JSON.stringify(out.afterOff));
+  assert(out.afterOn.fav === true && out.afterOn.keeper === true &&
+    out.afterOn.library && out.afterOn.search &&
+    out.afterOn.count === out.before.count,
+    "re-favourite did not restore star: " + JSON.stringify(out.afterOn));
+  return "unfavourite clears Library/Search/Memory star same-tick, " +
+    "re-favourite restores it, keeper untouched";
+});
+
 
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +

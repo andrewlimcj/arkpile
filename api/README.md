@@ -268,3 +268,15 @@ preview-missing scan and heavy work, with a full sweep every
 (full pull/bootstrap only); previews/missing exact count only on
 count=1. ZIP preflights count/size/offset before reading media and
 retains Blob parts, releasing entry bytes after CRC.
+
+Favourite tile refresh (v1.46.29): Library render signature now
+includes a favourite-state fingerprint (count + checksum over
+favourited hashes, so same-count swaps invalidate too), plus sort
+and select-mode state the guard also ignored. Memories shelf,
+age cards/row and Search home cover signatures carry the same
+fingerprint (covers prefer favourites), and viewer/Tag/collection
+favourite toggles re-render Search results (and Smart count on
+Memories) instead of leaving a stale star behind the viewer.
+Keeper remains a separate flag, untouched by favourite toggles.
+Golden G29 covers unfavourite/re-favourite tile state in Library,
+Search and Memory detail without reload.

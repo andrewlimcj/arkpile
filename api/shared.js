@@ -1357,7 +1357,7 @@
     try {
       if (typeof renderLibrary === "function") renderLibrary(true);
       if (typeof renderMemoriesShelf === "function") renderMemoriesShelf();
-      if (typeof renderSearchResults === "function") renderSearchResults();
+      if (window.__arkpileRenderSearchResults) window.__arkpileRenderSearchResults();
       if (typeof renderPiles === "function") renderPiles();
       if (typeof updateSteps === "function") updateSteps();
     } catch (e) {}
