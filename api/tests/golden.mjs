@@ -151,6 +151,11 @@
    G40 Lean phone-only ref + box dedupe (1 Jan 22:18: card fixed in
       G39 but face-sync banner still said works-only/crop-gone after
       Andrew's successful check). Card + banner use stays-on-phone.
+   G41 Remove phone-only learned ref (1 Jan 22:27): Andrew asked to
+      remove a crop-less learned descriptor from his phone.
+      Dashed tile + note Remove, tap-again confirm, local-only
+      31->30 persisted, no server delete, tombstone stops sync
+      resurrection/adoption and exact-descriptor relearning.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -2486,8 +2491,8 @@ await test("G39 server unchecked forced targets + lean phone-only ref", async ()
     "face-check targets!=4: " + JSON.stringify(out.beacons));
   assert(!/add photos first/i.test(out.status),
     "wrong empty copy with 101 shared: " + out.status);
-  assert(out.noteText === "1 learned reference stays on this phone.",
-    "phone-only note not lean one-liner: " + JSON.stringify(out.card));
+  assert(out.noteText === "1 learned reference stays on this phone.Remove",
+    "phone-only note not lean one-liner + Remove: " + JSON.stringify(out.card));
   assert(out.noteWeight === "400",
     "phone-only note still bold: " + out.noteWeight + " " + out.noteColor);
   await evaluate(`(() => {
@@ -2506,6 +2511,100 @@ await test("G39 server unchecked forced targets + lean phone-only ref", async ()
     Buffer.from(shot.result.data, "base64"));
   return "local0/server4 -> targets4 detect4, note='" + out.noteText +
     "' weight=" + out.noteWeight + ", screenshot saved";
+});
+
+await test("G41 remove phone-only learned reference local-only", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  assert(/removedLocalIds\.has\(r\.id\)/.test(shared) &&
+    /__arkpileRemovedLocalRefIds/.test(shared),
+    "sync resurrection/adoption tombstone filter missing");
+  const out = await evaluate(`(async () => {
+    setPeople(["Kid","Tot","Pip","Jo"]);
+    localStorage.removeItem("fps_removed_local_refs_v1");
+    const thumb = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+    const refs = loadRefs();
+    PEOPLE.forEach(person => refs[person] = []);
+    refs.Kid = Array.from({length:22}, (_,i)=>({
+      d:new Array(128).fill(0.01+i*0.0005),name:"enrolled"+i,thumb,
+      src:"enrolled",id:"g41e"+i,ts:i}));
+    for (let i=0;i<8;i++) refs.Kid.push({
+      d:new Array(128).fill(0.03+i*0.0005),name:"learned"+i,thumb,
+      src:"learned",id:"g41l"+i,ts:30+i});
+    const phoneDesc = new Array(128).fill(0); phoneDesc[0] = 1;
+    refs.Kid.push({d:phoneDesc,name:"learned-phone-only",thumb:"",
+      src:"learned",id:"g41-phone",ts:99});
+    saveRefs(refs);
+    window.__g41ServerDeletes = 0;
+    window.__arkpileDeleteRefs = async () => { window.__g41ServerDeletes++; };
+    state.enrolBusy = false; state.faceBusy = false;
+    gotoStep("add"); renderFaceRefs(); renderFaceSetup();
+    const cardBefore = document.querySelector("#ref-0-count")?.innerText || "";
+    const removeBtn = document.querySelector("[data-remove-phone-ref].ref-remove-btn");
+    const tile = document.querySelector("button[data-remove-phone-ref].ref-thumb");
+    const before = {count:loadRefs().Kid.length, card:cardBefore,
+      hasRemove:!!removeBtn, hasTile:!!tile,
+      tileLabel:tile?.getAttribute("aria-label") || ""};
+    const overlay = document.createElement("div");
+    overlay.id = "g41-shot";
+    overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:#f7f2e7;padding:18px;overflow:hidden";
+    const card = document.querySelector(".ref-box");
+    if (card) overlay.appendChild(card.cloneNode(true));
+    document.body.appendChild(overlay);
+    await new Promise(r => setTimeout(r, 500));
+    window.__g41Before = before;
+    return before;
+  })()`);
+  assert(out.count === 31 && out.hasRemove && out.hasTile,
+    "seed/remove affordance wrong: " + JSON.stringify(out));
+  assert(/31 references/.test(out.card) && /22 enrolled/.test(out.card) &&
+    /9 learned/.test(out.card) && /1 learned reference stays on this phone\./.test(out.card),
+    "before card wrong: " + out.card);
+  const shotDir = join(HERE, "screenshots");
+  mkdirSync(shotDir, {recursive:true});
+  const shot = await page("Page.captureScreenshot", {format:"png"});
+  writeFileSync(join(shotDir, "phone-only-ref-remove-v14642.png"),
+    Buffer.from(shot.result.data, "base64"));
+  const after = await evaluate(`(async () => {
+    document.querySelector("#g41-shot")?.remove();
+    const first = document.querySelector("[data-remove-phone-ref].ref-remove-btn");
+    first.click();
+    const armedCount = loadRefs().Kid.length;
+    const armedText = document.querySelector("[data-remove-phone-ref].ref-remove-btn")?.innerText || "";
+    document.querySelector("[data-remove-phone-ref].ref-remove-btn").click();
+    const countAfter = loadRefs().Kid.length;
+    const cardAfter = document.querySelector("#ref-0-count")?.innerText || "";
+    const persisted = JSON.parse(localStorage.getItem("fps_face_refs_v1") || "{}");
+    const tombstones = JSON.parse(localStorage.getItem("fps_removed_local_refs_v1") || "[]");
+    refsCache = null;
+    const reloaded = loadRefs().Kid.length;
+    renderFaceSetup();
+    const phoneDesc = new Array(128).fill(0); phoneDesc[0] = 1;
+    const relearn = learnFromFace("Kid", phoneDesc,
+      {name:"again",thumb:"",box:{w:.2,h:.2},score:.9,quality:.9});
+    return {armedCount, armedText, countAfter, cardAfter,
+      persistedCount:(persisted.Kid || []).length,
+      persistedHasPhone:(persisted.Kid || []).some(r => r.id === "g41-phone"),
+      tombstoneIds:tombstones.map(x => x.id),
+      helperHas:window.__arkpileRemovedLocalRefIds().has("g41-phone"),
+      reloaded, relearn, finalCount:loadRefs().Kid.length,
+      serverDeletes:window.__g41ServerDeletes,
+      noteGone:!document.querySelector("#face-refs [data-remove-phone-ref]")};
+  })()`);
+  assert(after.armedCount === 31 && /Tap again to remove/.test(after.armedText),
+    "first tap must only arm confirmation: " + JSON.stringify(after));
+  assert(after.countAfter === 30 && after.persistedCount === 30 &&
+    !after.persistedHasPhone && after.reloaded === 30,
+    "removal not persisted 31->30: " + JSON.stringify(after));
+  assert(/30 references/.test(after.cardAfter) && /22 enrolled/.test(after.cardAfter) &&
+    /8 learned/.test(after.cardAfter) && !/stays on this phone/.test(after.cardAfter) &&
+    after.noteGone, "after card wrong: " + JSON.stringify(after));
+  assert(after.tombstoneIds.includes("g41-phone") && after.helperHas,
+    "local tombstone missing: " + JSON.stringify(after));
+  assert(after.serverDeletes === 0,
+    "local removal called server delete: " + JSON.stringify(after));
+  assert(after.relearn.learned === false && after.finalCount === 30,
+    "exact descriptor relearned after removal: " + JSON.stringify(after));
+  return "31->30 persisted, confirm armed first, tombstone+no relearn, screenshot saved";
 });
 
 const failed = results.filter(r => !r.ok);

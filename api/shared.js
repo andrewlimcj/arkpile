@@ -3751,6 +3751,11 @@
       setTask("faces", "Syncing face references…");
       const data = await api("/api/bootstrap", { activityId: aid });
       const serverIds = new Set(data.refs.map(r => r.id));
+      /* A phone-only learned ref Andrew removed locally must not
+         resurrect from a shared copy or be adopted onto another
+         local descriptor. Server/shared refs themselves untouched. */
+      const removedLocalIds = window.__arkpileRemovedLocalRefIds
+        ? window.__arkpileRemovedLocalRefIds() : new Set();
       let refs = loadRefs();
       const deletedIds = new Set(data.deleted_ref_ids || []);
       if (deletedIds.size) {
@@ -3875,13 +3880,15 @@
       // relearning the same crop.
       let adopted = 0;
       for (const r of data.refs) {
-        if (localIds.has(r.id) || !PEOPLE.includes(r.person)) continue;
+        if (localIds.has(r.id) || removedLocalIds.has(r.id) ||
+            !PEOPLE.includes(r.person)) continue;
         const local = (refs[r.person] || []).find(x => !x.id && x.d && x.d.length);
         if (local) { local.id = r.id; localIds.add(r.id); adopted++; }
       }
       if (adopted) { saveRefs(refs); beacon("faces-adopted", adopted + " already-learned", true, aid); }
       const noFaceIds = new Set(JSON.parse(localStorage.getItem("arkpile_ref_noface") || "[]"));
-      const missing = data.refs.filter(r => !localIds.has(r.id) && !noFaceIds.has(r.id) && PEOPLE.includes(r.person));
+      const missing = data.refs.filter(r => !localIds.has(r.id) &&
+        !removedLocalIds.has(r.id) && !noFaceIds.has(r.id) && PEOPLE.includes(r.person));
       const skippedNoFace = data.refs.filter(r => noFaceIds.has(r.id)).length;
       if (missing.length) {
         const withTimeout = (promise, ms, label) => Promise.race([promise,

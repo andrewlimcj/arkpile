@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="arkpile-source-build" content="20270101.lean-ref-box-dedupe">
+<meta name="arkpile-source-build" content="20270101.remove-phone-ref">
 <!-- Network lockdown: everything this page needs is bundled with it.
      No third-party code, fonts or models are fetched, and the browser is
      told to refuse connections anywhere else — photo/face/tag data cannot
@@ -1744,6 +1744,12 @@ textarea{min-height:72px;resize:vertical}
 .ref-thumb.learned{border-color:var(--gold)}
 .ref-thumb.no-thumb{border-style:dashed;color:var(--muted);font-weight:800}
 .ref-device-only{color:var(--muted);font-size:12px;font-weight:400}
+button.ref-thumb{font:inherit;cursor:pointer;padding:0}
+button.ref-thumb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.ref-thumb.armed{border-color:var(--danger);background:var(--danger-soft,var(--surface2));color:var(--danger)}
+.ref-remove-x{position:absolute;top:1px;right:5px;font-size:13px;line-height:1;color:var(--muted)}
+button.ref-thumb.armed .ref-remove-x{color:var(--danger)}
+.ref-remove-btn{appearance:none;border:0;background:none;padding:2px 4px;margin-left:4px;color:var(--danger);font:inherit;font-weight:700;text-decoration:underline;cursor:pointer}
 .ref-box .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .ref-box .row .btn{width:100%}
 .ref-box .row .btn:first-child{grid-column:1/-1}
@@ -8197,6 +8203,76 @@ function loadRefs(){
   PEOPLE.forEach(person=>{if(!Array.isArray(refsCache[person]))refsCache[person]=[];});
   return refsCache;
 }
+/* Phone-only learned references: descriptor saved, crop missing, so
+   they can never sync. Andrew may remove that one descriptor from
+   this phone without touching shared/server references. A tiny
+   local tombstone (id + descriptor hash only, never the descriptor)
+   stops sync downloading/relearning the exact removed reference. */
+let armedPhoneRefRemoval=null,armedPhoneRefTimer=null;
+function refDescriptorSig(ref){
+  const d=(ref&&ref.d)||[];let h=2166136261;
+  for(let i=0;i<d.length;i++){
+    const v=Math.round(Number(d[i]||0)*1e5);
+    h^=v&255;h=Math.imul(h,16777619);
+    h^=(v>>8)&255;h=Math.imul(h,16777619);
+    h^=(v>>16)&255;h=Math.imul(h,16777619);
+  }
+  return "sig-"+(h>>>0).toString(36)+"-"+d.length;
+}
+function removedLocalRefs(){
+  try{
+    const raw=JSON.parse(localStorage.getItem("fps_removed_local_refs_v1")||"[]");
+    return Array.isArray(raw)?raw.filter(x=>x&&(x.id||x.sig)).slice(-100):[];
+  }catch(e){return [];}
+}
+function saveRemovedLocalRefs(list){
+  try{localStorage.setItem("fps_removed_local_refs_v1",
+    JSON.stringify(list.slice(-100)));return true;}catch(e){return false;}
+}
+window.__arkpileRemovedLocalRefIds=function(){
+  return new Set(removedLocalRefs().map(x=>x.id).filter(Boolean));
+};
+function isPhoneOnlyLearnedRef(ref){
+  return !!ref&&ref.src==="learned"&&!ref.thumb&&Array.isArray(ref.d)&&ref.d.length>0;
+}
+function removePhoneOnlyLearnedRef(person,sig){
+  if(state.enrolBusy||state.faceBusy)return false;
+  const refs=loadRefs();
+  const list=refs[person]||[];
+  const idx=list.findIndex(ref=>isPhoneOnlyLearnedRef(ref)&&refDescriptorSig(ref)===sig);
+  if(idx<0){armedPhoneRefRemoval=null;renderFaceSetup();return false;}
+  const key=person+"|"+sig;
+  if(armedPhoneRefRemoval!==key){
+    armedPhoneRefRemoval=key;
+    clearTimeout(armedPhoneRefTimer);
+    armedPhoneRefTimer=setTimeout(()=>{
+      if(armedPhoneRefRemoval===key){armedPhoneRefRemoval=null;renderFaceSetup();}
+    },6000);
+    renderFaceSetup();
+    toast("Tap Remove again to remove it from this phone only.");
+    return false;
+  }
+  clearTimeout(armedPhoneRefTimer);armedPhoneRefRemoval=null;
+  const removed=list[idx];
+  const tombstones=removedLocalRefs().filter(x=>x.sig!==sig&&(!removed.id||x.id!==removed.id));
+  tombstones.push({id:removed.id||"",sig:sig,ts:Date.now()});
+  if(removed.id&&!saveRemovedLocalRefs(tombstones)){
+    toast("Couldn't save that removal on this phone — nothing was removed.");
+    renderFaceSetup();return false;
+  }
+  list.splice(idx,1);
+  if(!saveRefs(refs)){
+    list.splice(idx,0,removed);saveRefs(refs);
+    toast("Couldn't save that removal on this phone — nothing was removed.");
+    renderFaceSetup();return false;
+  }
+  if(!removed.id)saveRemovedLocalRefs(tombstones);
+  renderFaceSetup();try{renderFaceGroups();}catch(e){}
+  if(window.__arkpileBeacon)window.__arkpileBeacon("face-ref-removed-local",
+    "person="+person+" remaining="+list.length);
+  toast("Removed 1 phone-only learned reference from this phone.");
+  return true;
+}
 /* Saving references must never silently lose a thumbnail: a reference
    without its crop still matches faces here, but it cannot be shared to
    another device, so losing one invisibly strands that person on this
@@ -8442,6 +8518,7 @@ function renderFaceSetup(){
     const enrolledN=n-learnedN;
     const noThumbN=r[boy].filter(ref=>!ref.thumb).length;
     const noThumbLearnedN=r[boy].filter(ref=>!ref.thumb&&ref.src==="learned").length;
+    const phoneOnlyLearned=r[boy].filter(isPhoneOnlyLearnedRef);
     const noThumbEnrolledN=noThumbN-noThumbLearnedN;
     const unsavedN=r[boy].filter(ref=>ref.thumb&&ref.thumbUnsaved).length;
     const countEl=$("#ref-"+key+"-count");
@@ -8452,7 +8529,12 @@ function renderFaceSetup(){
         (learnedN?' <span class="muted">· '+learnedN+' learned from your tags</span>':"")+'</span>'+
         (noThumbLearnedN?'<br><span class="ref-device-only">'+noThumbLearnedN+
           " learned reference"+(noThumbLearnedN===1?" stays":"s stay")+
-          " on this phone.</span>":"")+
+          " on this phone."+(phoneOnlyLearned.length===1
+            ?'<button type="button" class="ref-remove-btn" data-remove-phone-ref data-person="'+esc(boy)+
+              '" data-sig="'+refDescriptorSig(phoneOnlyLearned[0])+'">'+
+              (armedPhoneRefRemoval===boy+"|"+refDescriptorSig(phoneOnlyLearned[0])
+                ?"Tap again to remove":"Remove")+"</button>"
+            :phoneOnlyLearned.length>1?" Tap a dashed tile to remove one.":"")+"</span>":"")+
         (noThumbEnrolledN?'<br><span class="ref-device-only">'+noThumbEnrolledN+
           " enrolled reference"+(noThumbEnrolledN===1?" stays":"s stay")+
           " on this phone.</span>":"")+
@@ -8463,13 +8545,23 @@ function renderFaceSetup(){
       ?Math.max(0,state.enrolPending.total-state.enrolPending.done):0;
     const thumbsEl=$("#ref-"+key+"-thumbs");
     if(!thumbsEl)return;
-    thumbsEl.innerHTML=r[boy].map((ref,i)=>
-      '<span class="ref-thumb'+(ref.src==="learned"?" learned":"")+(ref.thumb?"":" no-thumb")+
-      (grew&&i===n-1?" just-added":"")+'" title="'+
-      esc((ref.src==="learned"?"Learned from your tag · ":"")+(ref.name||boy)+
-        (ref.thumb?"":" · on this device only"))+'">'+
-      (ref.thumb?'<img src="'+ref.thumb+'" alt="">'
-        :'<span aria-hidden="true">'+esc(boy.charAt(0))+"</span>")+"</span>").join("")+
+    thumbsEl.innerHTML=r[boy].map((ref,i)=>{
+      const removable=isPhoneOnlyLearnedRef(ref);
+      const sig=removable?refDescriptorSig(ref):"";
+      const armed=removable&&armedPhoneRefRemoval===boy+"|"+sig;
+      const cls="ref-thumb"+(ref.src==="learned"?" learned":"")+(ref.thumb?"":" no-thumb")+
+        (grew&&i===n-1?" just-added":"")+(armed?" armed":"");
+      const title=esc((ref.src==="learned"?"Learned from your tag · ":"")+(ref.name||boy)+
+        (ref.thumb?"":" · on this device only"));
+      if(removable)return '<button type="button" class="'+cls+'" data-remove-phone-ref data-person="'+
+        esc(boy)+'" data-sig="'+sig+'" aria-label="'+
+        (armed?"Tap again to remove":"Remove")+' phone-only learned reference for '+esc(boy)+
+        '" title="'+title+'"><span aria-hidden="true">'+esc(boy.charAt(0))+
+        '</span><span class="ref-remove-x" aria-hidden="true">×</span></button>';
+      return '<span class="'+cls+'" title="'+title+'">'+
+        (ref.thumb?'<img src="'+ref.thumb+'" alt="">'
+          :'<span aria-hidden="true">'+esc(boy.charAt(0))+"</span>")+"</span>";
+    }).join("")+
       (pending?Array.from({length:Math.min(pending,12)},()=>
         '<span class="ref-thumb skel-thumb skel-block" aria-hidden="true"></span>').join(""):"");
     if(pending)thumbsEl.setAttribute("aria-busy","true");
@@ -9583,6 +9675,16 @@ function addReference(person,desc,meta){
      cannot be made the reference is marked noThumb so the card shows it
      as device-only instead of it failing to share silently later. */
   const refs=loadRefs();
+  const descSig=refDescriptorSig({d:compactDescriptor(desc)});
+  const tombstones=removedLocalRefs();
+  if(meta.src==="learned"&&tombstones.some(x=>x.sig===descSig))
+    return{added:false,duplicate:true,removed:true,count:refs[person].length};
+  if(meta.src!=="learned"&&tombstones.some(x=>x.sig===descSig)){
+    /* Explicit enrolment wins over an old local removal; keep any
+       server-id tombstone so the old shared copy cannot duplicate. */
+    saveRemovedLocalRefs(tombstones.map(x=>x.sig===descSig
+      ?{id:x.id||"",sig:"",ts:x.ts||0}:x).filter(x=>x.id||x.sig));
+  }
   const nearest=refs[person].length
     ?Math.min.apply(null,refs[person].map(r=>dist(desc,r.d))):Infinity;
   if(nearest<0.27)return{added:false,duplicate:true,count:refs[person].length};
@@ -15123,6 +15225,8 @@ function init(){
     input.click();
   };
   $("#face-refs").addEventListener("click",e=>{
+    const removeBtn=e.target.closest?e.target.closest("[data-remove-phone-ref]"):null;
+    if(removeBtn){removePhoneOnlyLearnedRef(removeBtn.dataset.person,removeBtn.dataset.sig);return;}
     const enrolBtn=e.target.closest?e.target.closest("[data-enrol]"):null;
     if(enrolBtn){openEnrolPicker(enrolBtn.dataset.enrol,"auto");return;}
     const cropBtn=e.target.closest?e.target.closest("[data-crop-enrol]"):null;

@@ -427,3 +427,13 @@ the alarming phrases are absent from index + shared.js.
 Face-box union now keys by geometry+time only: a manual/named
 box supersedes the uncertain duplicate at the same spot, and
 item payloads normalize legacy duplicates on read.
+
+Remove phone-only learned reference (v1.46.42): a crop-less learned
+reference (descriptor on this phone, no crop to sync) can be removed
+from its dashed initial tile or the Remove button beside the muted
+stays-on-this-phone note. Tap-again confirmation, local descriptor
+only — no server/shared reference is deleted. A local tombstone
+(id + descriptor hash, never the descriptor) prevents sync
+resurrection/adoption and exact-descriptor relearning; explicit
+enrolment of that face still wins. Golden G41 behavioural:
+31 -> 30 references, persisted, note/tile gone, screenshot proof.
