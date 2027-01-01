@@ -3093,6 +3093,79 @@ body.header-compact .brand.ark-settles .brand-tag{max-height:0;opacity:0;margin-
 @media(min-width:1024px){.wrap{padding-bottom:32px}body{padding-bottom:0}}
 @media(prefers-reduced-motion:reduce){
   .topbar,.brand.ark-settles .ark-mark,.brand.ark-settles .brand-name,.brand.ark-settles .brand-tag{transition:none}}
+/* ===== v1.46.35 whole-app alignment audit (Andrew 1 Jan: Promote
+   padding/alignment off, audit entire app) =====
+   One token set, applied structurally: page gutter, card padding,
+   nested-surface inset, button heights and type roles are the same
+   on every screen. Root causes fixed here, not per-screen hacks:
+   - global details{margin:14px 16px} assumed page level, so a
+     disclosure inside a card double-inset and its body text sat
+     flush to the box edge (Promote screenshot).
+   - component display rules overrode [hidden], resurrecting the
+     duplicate People card on Add.
+   - flow-head top padding drifted 6/10/20px between Add/Tag/Promote. */
+:root{--gutter:16px;--card-pad:16px;--card-radius:20px;--nested-radius:16px;
+  --btn-h:52px;--btn-h-sm:44px;--head-pad-top:14px}
+[hidden]{display:none!important}
+/* headers: one gutter, one top pad, back + title on one axis */
+.topbar,.flow-head,.detail-head,.section-head,.fyi-head,.browse-head,
+.month-head,.month-heading{padding-inline:var(--gutter)}
+.flow-head{padding-top:var(--head-pad-top);align-items:center;gap:12px}
+#panel-add .flow-head{padding-top:8px} /* brand topbar already above */
+.flow-head h2,.detail-head h2,.detail-head h3{line-height:1.15;padding-top:0}
+.flow-head small,.detail-head small{margin-top:3px;line-height:1.35}
+html.arkpile-shared-mode .flow-head{padding-right:min(46vw,204px)}
+/* cards: one padding/radius; nested surfaces share the text edge */
+.card,.shared-promote-card,.ready-pile-card,.summary-card,.memories-empty,
+.new-mem,.choose-card{border-radius:var(--card-radius)}
+.shared-promote-card{margin:14px var(--gutter) 0;padding:var(--card-pad)}
+.ready-pile-card{margin:12px var(--gutter) 0;padding:var(--card-pad)}
+.summary-grid{margin:12px var(--gutter) 0;gap:10px}
+.summary-card{padding:14px var(--card-pad)}
+details{border-radius:var(--nested-radius)}
+.card details,.shared-promote-card details,.ready-pile-card details,
+.details-body details,.choose-card details{margin-inline:0}
+details>summary{padding:13px var(--card-pad);min-height:var(--btn-h-sm);
+  align-items:center}
+details>.details-body,details>p{padding:0 var(--card-pad) var(--card-pad)}
+details>p{line-height:1.55}
+/* Promote: counts tabular, tick never orphans, actions one column */
+.shared-promote-card h3{font-size:20px;line-height:1.2;margin:0 0 4px}
+.shared-promote-counts{font-variant-numeric:tabular-nums;margin:0}
+.shared-promote-card details{margin-top:12px}
+.promote-actions{display:flex;flex-direction:column;align-items:stretch;
+  gap:8px;margin-top:12px}
+.promote-actions .btn{width:100%;min-height:56px;font-size:16px}
+.promote-actions .btn:not(.primary){min-height:var(--btn-h-sm);font-size:15px;
+  width:auto;align-self:flex-start;padding-inline:18px}
+#shared-promote-status:empty{display:none}
+.shared-promote-card .reject-row{padding-inline:0}
+/* shared Promote already states counts once: summary/stats grids
+   below it repeated ready/needs/auto verbatim (0 ready x3). */
+html.arkpile-shared-mode #export-summary,
+html.arkpile-shared-mode #export-stats{display:none}
+/* buttons: one height language */
+.btn{min-height:var(--btn-h-sm)}
+.big-cta,.promote{min-height:56px}
+.chip,.people-chips button{min-height:var(--btn-h-sm)}
+/* viewer/tag stage: Show-original never covers stage content */
+#viewer-media:has(>.show-original-btn),.preview:has(>.show-original-btn){
+  padding-bottom:66px}
+.show-original-btn{right:12px;bottom:12px}
+/* empty states + section copy share the gutter text edge */
+.empty{padding-inline:24px}
+.still-sorting-btn{text-align:left}
+.still-sorting-btn .arrow{white-space:nowrap}
+/* search: placeholder must not clip mid-word behind clear button */
+.lib-search-row input,.search-row input{text-overflow:ellipsis}
+/* bottom clearance: last card clears the floating nav */
+.wrap{padding-bottom:calc(96px + max(env(safe-area-inset-bottom,0px),
+  var(--bottom-padding,0px)))}
+@media(min-width:1024px){.wrap{padding-bottom:32px}}
+/* re-add panel owns the stage bottom: Show-original moves clear */
+.viewer-media:has(.video-readd) .show-original-btn,
+.preview:has(.video-readd) .show-original-btn{bottom:auto;top:12px;left:12px;right:auto}
+#people-setup-card:not([hidden])~#btn-add-enrol{display:none}
 </style>
 
 </head>
@@ -3256,11 +3329,11 @@ body.header-compact .brand.ark-settles .brand-tag{max-height:0;opacity:0;margin-
       <div class="flow-head">
         <div><h2>Add</h2><small>Step 1 of 4</small></div>
       </div>
-      <nav class="steps add-steps" aria-label="Add, piles, tag, archive">
+      <nav class="steps add-steps" aria-label="Add, piles, tag, promote">
         <span class="step on" aria-current="step"><span class="n">1</span><span class="step-label">Add</span></span>
         <span class="step"><span class="n">2</span><span class="step-label">Piles</span></span>
         <span class="step"><span class="n">3</span><span class="step-label">Tag</span></span>
-        <span class="step"><span class="n">4</span><span class="step-label">Archive</span></span>
+        <span class="step"><span class="n">4</span><span class="step-label">Promote</span></span>
       </nav>
       <div id="add-choose">
         <div class="choose-card onboard-card" id="onboard-card" hidden>
@@ -14335,7 +14408,7 @@ async function existingExportPaths(root,sel){
 function renderReadyPile(c){
   const host=$("#ready-pile");if(!host)return;
   const ready=(c.ready||[]).slice().sort((a,b)=>(b.date-a.date)||String(a.name).localeCompare(String(b.name)));
-  if(!ready.length){host.innerHTML='<div class="ready-pile-card"><h3>Ready pile · 0</h3><p class="small muted ready-sub">Nothing reviewed &amp; settled yet — finish checks in Sort, then Promote.</p></div>';return;}
+  if(!ready.length){host.innerHTML=isSharedMode()?"":'<div class="ready-pile-card"><h3>Ready pile · 0</h3><p class="small muted ready-sub">Nothing reviewed &amp; settled yet — finish checks in Sort, then Promote.</p></div>';return;}
   const shown=Math.min(state.readyShown||60,ready.length);
   host.innerHTML='<div class="ready-pile-card"><h3>Ready pile · '+ready.length+'</h3>'+
     '<p class="small muted ready-sub">Reviewed &amp; settled — tap to view. Promote moves these to the '+(isSharedMode()?"Glacier archive":"archive")+'.</p>'+

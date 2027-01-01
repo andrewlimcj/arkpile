@@ -359,3 +359,15 @@ the only proven recovery; no web API re-acquires dead handles).
 Sync poll and face-model warm-up defer during Add. Beacon flush
 chunks at 25 (server slices 50; upload11 tail rows incl.
 add-persist-first were lost). Golden G34.
+
+Whole-app alignment audit (v1.46.35): seeded upload12 state
+(100 shared, 0 ready, 88 unreviewed, 12 need check, 21 bursts)
+measured at 390px across Sort/Add/Tag/Promote/Library/Memories/
+Search/viewer/empty states. Token layer (gutter/card-pad/button
+heights) fixes nested disclosure double-inset + flush body text
+(Promote screenshot), [hidden] overridden by component display
+(duplicate People card), flow-head top-pad drift, shared Promote
+counts repeated in summary/stats/ready-0 (now stated once),
+Show-original covering the re-add panel, Archive/Promote naming,
+bottom clearance 84->96px. Golden G35. Screenshots:
+tests/screenshots/audit-2027-01-01/.

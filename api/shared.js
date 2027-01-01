@@ -3528,18 +3528,17 @@
     host.innerHTML =
       '<div class="shared-promote-card" id="shared-promote-card">' +
       '<h3>Promote to Glacier archive</h3>' +
-      '<p class="small muted">' + eligible + ' ready · ' +
+      '<p class="small muted shared-promote-counts">' + eligible + ' ready · ' +
       unreviewed + ' unreviewed · ' +
       (unchecked ? unchecked + ' need check · ' : '') +
-      promoted + ' promoted ✓</p>' +
+      promoted + ' promoted&nbsp;✓</p>' +
       '<details class="small muted"><summary>How Promote works</summary>' +
-      '<p>Only reviewed &amp; settled items promote; unreviewed auto-tags and ' +
-      'unchecked faces are excluded. Originals move staging → Glacier Instant ' +
-      'Retrieval archive/Year/Year-Month; previews stay Standard. Library, ' +
-      'Memories and Search show promoted only.' +
+      '<p class="details-body">Reviewed &amp; settled only. Originals move to the Glacier ' +
+      'archive (Year/Year-Month); previews stay Standard. Library, Memories ' +
+      'and Search show promoted only.' +
       (uncheckedExplain ? ' Unchecked: ' + uncheckedExplain + '.' : '') +
       '</p></details>' +
-      '<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">' +
+      '<div class="promote-actions">' +
       '<button class="btn primary" id="btn-shared-promote"' + (eligible && !promoteBusy ? "" : " disabled") + '>' +
       (promoteBusy ? "Promoting…" : "Promote " + eligible + " ready item" + (eligible === 1 ? "" : "s")) + '</button>' +
       '<button class="btn" id="btn-shared-manifest">Write manifest</button>' +

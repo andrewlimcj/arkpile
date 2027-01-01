@@ -128,6 +128,12 @@
       upload stage ticks (98/98 added), stage bars visible,
       heartbeat says Working not Waiting (31 Dec screenshot:
       static ellipsis everywhere, "confused if it's stuck").
+   G35 Whole-app alignment audit: nested disclosure inside a card
+      shares the card text edge (Promote How-it-works double-inset,
+      body flush to box edge), [hidden] beats component display
+      (duplicate People card), shared Promote states counts once
+      (summary/stats/ready-0 duplicates hidden), Show-original
+      never covers the re-add panel.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -1695,7 +1701,7 @@ await test("G24 One surface, slim header, bottom clearance", async () => {
     out.before.tagDisplay==="none"&&parseFloat(out.before.wrapMinH)===out.before.innerH&&
     out.before.bodyBgImg==="none"&&out.before.bodyBg===out.before.wrapBg&&
     out.before.libSync===false&&
-    out.before.wrapPad==="84px"&&out.before.bodyPad==="0px"&&
+    out.before.wrapPad==="96px" /* nav 72 + 12 offset + 12 gap */&&out.before.bodyPad==="0px"&&
     out.before.navBottom==="12px"&&out.compactTag==="0px",
     "header/bottom "+JSON.stringify(out.before)+" tag="+out.compactTag);
   return "6 states, checks waiting, slim-always header, flat bg wrap fills viewport, no duplicate shared line";
@@ -2303,6 +2309,61 @@ await test("G34 upload11 cliff: forward persist, guided re-selection merge", asy
     "duplicate metadata counts respected");
   return "forward persist restored; re-select same 100 keeps 69 missing, unrelated untouched";
 });
+
+await test("G35 alignment audit: nested inset, hidden, Promote dedupe", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/--gutter:16px;--card-pad:16px/, /\[hidden\]\{display:none!important\}/,
+      /details>p\{padding:0 var\(--card-pad\)/,
+      /arkpile-shared-mode #export-summary/,
+      /viewer-media:has\(\.video-readd\) \.show-original-btn/])
+    assert(m.test(index), "alignment token layer missing: " + m);
+  assert(/promote-actions/.test(shared) && /details-body/.test(shared),
+    "shared Promote markup must use token classes");
+  const out = await evaluate(`(() => {
+    document.documentElement.classList.add("arkpile-shared-mode");
+    const host = document.querySelector("#shared-promote");
+    host.innerHTML = '<div class="shared-promote-card"><h3>Promote to Glacier archive</h3>' +
+      '<p class="small muted shared-promote-counts">0 ready · 88 unreviewed</p>' +
+      '<details open><summary>How Promote works</summary>' +
+      '<p class="details-body">Reviewed only.</p></details>' +
+      '<div class="promote-actions"><button class="btn primary">Promote 0 ready items</button>' +
+      '<button class="btn">Write manifest</button></div></div>';
+    document.querySelector('[data-nav="sort"]').click(); gotoStep("export"); renderExport();
+    const card = host.querySelector(".shared-promote-card");
+    const det = host.querySelector("details");
+    const body = host.querySelector(".details-body");
+    const cs = getComputedStyle(card);
+    const textEdge = card.getBoundingClientRect().left + parseFloat(cs.paddingLeft);
+    const r = {
+      cardL: Math.round(card.getBoundingClientRect().left),
+      detL: Math.round(det.getBoundingClientRect().left),
+      textEdge: Math.round(textEdge),
+      bodyPadL: getComputedStyle(body).paddingLeft,
+      summaryPadL: getComputedStyle(host.querySelector("summary")).paddingLeft,
+      summaryHidden: getComputedStyle(document.querySelector("#export-summary")).display,
+      statsHidden: getComputedStyle(document.querySelector("#export-stats")).display,
+      readyEmpty: document.querySelector("#ready-pile").innerHTML === "",
+      peopleHidden: (() => { const c = document.querySelector("#people-setup-card");
+        c.hidden = true; return getComputedStyle(c).display === "none"; })(),
+      btnH: Math.round(host.querySelector(".btn.primary").getBoundingClientRect().height),
+    };
+    host.innerHTML = "";
+    document.documentElement.classList.remove("arkpile-shared-mode");
+    return r;
+  })()`);
+  assert(out.cardL === 16, "card gutter " + JSON.stringify(out));
+  assert(Math.abs(out.detL - out.textEdge) <= 1,
+    "nested details must share card text edge: " + JSON.stringify(out));
+  assert(out.bodyPadL === "16px" && out.summaryPadL === "16px",
+    "disclosure body/summary padding: " + JSON.stringify(out));
+  assert(out.summaryHidden === "none" && out.statsHidden === "none" && out.readyEmpty,
+    "shared Promote counts stated once: " + JSON.stringify(out));
+  assert(out.peopleHidden, "[hidden] must beat component display");
+  assert(out.btnH >= 52, "primary button height " + out.btnH);
+  return "gutter 16, nested edge aligned, counts once, hidden honoured";
+});
+
 
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +
