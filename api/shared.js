@@ -87,6 +87,7 @@
     return aid;
   };
   const pendingPush = new Map();       // hash -> {entry, timer}
+  const pushInFlight = new Map();      // hash -> promise (serialize per item)
   const ackedPushSig = new Map();      // hash -> signature server last acked/merged
   const ackedPushEntry = new Map();    // hash -> entry server last acked/merged (diff base)
   const knownRemote = new Set(JSON.parse(localStorage.getItem("arkpile_shared_known") || "[]")); window.__arkpileKnownRemote = knownRemote;
@@ -2212,7 +2213,7 @@
     const prev = pendingPush.get(entry.hash);
     if (prev && prev.sig === sig) return; // identical push already queued
     if (prev) clearTimeout(prev.timer);
-    const run = async () => {
+    const runOnce = async () => {
       pendingPush.delete(entry.hash);
       if (!knownRemote.has(entry.hash)) return; // upload flow creates it first
       const sentSig = pushSignature(entry);
@@ -2253,6 +2254,22 @@
         setTimeout(() => queuePush(entry), 15000); return false;
       }
     };
+    /* Serialize pushes per item (1 Jan review session: 23 self-
+       conflicts). Two overlapping runs diffed against the same base;
+       the second then "conflicted" with the first's own write and
+       Object.assign(entry, clean) could revert the newer edit.
+       Chaining means each diff is computed after the previous ack,
+       so base is current and only true cross-device edits conflict. */
+    const run = () => {
+      const prior = pushInFlight.get(entry.hash) || Promise.resolve();
+      const task = prior.catch(() => {}).then(runOnce);
+      pushInFlight.set(entry.hash, task);
+      task.finally(() => {
+        if (pushInFlight.get(entry.hash) === task)
+          pushInFlight.delete(entry.hash);
+      }).catch(() => {});
+      return task;
+    };
     const timer = setTimeout(run, 800);
     pendingPush.set(entry.hash, { entry, timer, run, sig });
   }
@@ -2262,12 +2279,14 @@
      forever: failures keep their 15s retry. */
   window.__arkpileFlushPushes = async () => {
     const pending = [...pendingPush.values()];
-    if (!pending.length) return 0;
+    const inFlight = [...pushInFlight.values()];
+    if (!pending.length && !inFlight.length) return 0;
     pending.forEach(p => clearTimeout(p.timer));
     let done = 0;
     await window.__arkpileRunLanes(pending, 4, async p => {
       if (await p.run().catch(() => false)) done++;
     });
+    await Promise.allSettled(inFlight);
     beacon("push-flush", "n=" + pending.length + " done=" + done, true);
     return done;
   };

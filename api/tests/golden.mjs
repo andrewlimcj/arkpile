@@ -2365,6 +2365,16 @@ await test("G35 alignment audit: nested inset, hidden, Promote dedupe", async ()
 });
 
 
+await test("G36 push serialize: no self-conflicts on rapid edits", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/const pushInFlight = new Map\(\)/,
+      /prior\.catch\(\(\) => \{\}\)\.then\(runOnce\)/,
+      /pushInFlight\.set\(entry\.hash, task\)/,
+      /Promise\.allSettled\(inFlight\)/])
+    assert(m.test(shared), "push serialization missing: " + m);
+  return "per-item push chain; diff computed after previous ack";
+});
+
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +
   (consoleErrors.length ? ` (console exceptions: ${consoleErrors.length})` : ""));

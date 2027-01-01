@@ -371,3 +371,12 @@ counts repeated in summary/stats/ready-0 (now stated once),
 Show-original covering the re-add panel, Archive/Promote naming,
 bottom clearance 84->96px. Golden G35. Screenshots:
 tests/screenshots/audit-2027-01-01/.
+
+
+Push serialization (v1.46.36): Andrew's 1 Jan review session logged
+23 push-conflicts, mostly faceBoxes/peopleSource/autoReviewed — the
+client conflicting with its own overlapping pushes for the same item
+(two runs diffed against one base; the second kept the first's older
+value and could revert the newer edit). queuePush now chains runs
+per hash (pushInFlight), so each diff is computed after the previous
+ack; flush also awaits in-flight pushes. Golden G36.
