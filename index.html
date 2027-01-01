@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="arkpile-source-build" content="20270101.unchecked-materialise">
 <!-- Network lockdown: everything this page needs is bundled with it.
      No third-party code, fonts or models are fetched, and the browser is
      told to refuse connections anywhere else — photo/face/tag data cannot
@@ -1742,7 +1743,7 @@ textarea{min-height:72px;resize:vertical}
 .ref-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .ref-thumb.learned{border-color:var(--gold)}
 .ref-thumb.no-thumb{border-style:dashed;color:var(--muted);font-weight:800}
-.ref-device-only{color:var(--terra);font-weight:700}
+.ref-device-only{color:var(--muted);font-size:12px;font-weight:400}
 .ref-box .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .ref-box .row .btn{width:100%}
 .ref-box .row .btn:first-child{grid-column:1/-1}
@@ -8450,12 +8451,11 @@ function renderFaceSetup(){
         ' · '+enrolledN+' enrolled'+
         (learnedN?' <span class="muted">· '+learnedN+' learned from your tags</span>':"")+'</span>'+
         (noThumbLearnedN?'<br><span class="ref-device-only">'+noThumbLearnedN+
-          " learned reference"+(noThumbLearnedN===1?"":"s")+
-          " works only on this phone — its crop is gone, so it can't be shared. "+
-          "Ignore it, or add another photo for a shareable replacement.</span>":"")+
+          " learned reference"+(noThumbLearnedN===1?" stays":"s stay")+
+          " on this phone.</span>":"")+
         (noThumbEnrolledN?'<br><span class="ref-device-only">'+noThumbEnrolledN+
-          " enrolled reference"+(noThumbEnrolledN===1?"":"s")+
-          " works only on this phone — add another photo for a shareable replacement.</span>":"")+
+          " enrolled reference"+(noThumbEnrolledN===1?" stays":"s stay")+
+          " on this phone.</span>":"")+
         (unsavedN?'<br><span class="ref-device-only">Saving '+unsavedN+
           " reference photo"+(unsavedN===1?"":"s")+" on this device…</span>":"")
       : "No references yet — add 5–15 clear photos.");
@@ -10257,10 +10257,12 @@ async function analyseBatch(manual,opts){
      local catalog (unchecked=0, server unchecked=4 on 1 Jan) made
      manual check target nothing. Server rows merge in, then the
      materialise below picks them up as faceUnchecked. */
+  let serverUncheckedHashes=[];
   if(manual&&window.__arkpileReconcileServerUnchecked){
-    try{await window.__arkpileReconcileServerUnchecked();}
+    try{serverUncheckedHashes=await window.__arkpileReconcileServerUnchecked()||[];}
     catch(e){if(window.__arkpileBeacon)window.__arkpileBeacon("server-unchecked-reconcile-fail",String(e&&e.message||e).slice(0,120),true);}
   }
+  window.__arkpileLastServerUnchecked=serverUncheckedHashes.length;
   enqueueFaceChecks(pileUniverse(),manual?"manual":"auto");
   const queueState=faceQueueLoad();
   const dueHashes=new Set(Object.keys(queueState).filter(h=>
@@ -10272,6 +10274,19 @@ async function analyseBatch(manual,opts){
      divergence, manual run targeted 14 in-tab items and never
      reached the unchecked video). */
   if(manual)materializeItems(pileUniverse().filter(x=>faceUnchecked(x)||needsCheck(x)));
+  /* Server-unchecked hashes are targets even if merge was skipped
+     (pending/outbox) or local flags still claim checked: materialise
+     by hash and clear only the in-memory checked flag so detection
+     genuinely reruns. Tags/catalog are untouched until detection
+     itself settles the item. */
+  if(manual&&serverUncheckedHashes.length){
+    const want=new Set(serverUncheckedHashes);
+    const forced=materializeItems(pileUniverse().filter(x=>want.has(x.hash)));
+    forced.forEach(it=>{it.faceChecked=false;state.faceCache.delete(it.hash);});
+    if(window.__arkpileBeacon)window.__arkpileBeacon("server-unchecked-targets",
+      "server="+serverUncheckedHashes.length+" materialised="+forced.length+
+      " catalog="+state.catalog.size+" items="+state.items.length,true);
+  }
   const reclassify=manual||!!(opts&&opts.reclassify);
   const photoTargets=state.items.filter(it=>!it.isVideo&&hasFaceSource(it)&&
     (reclassify||dueHashes.has(it.hash)));
@@ -10287,7 +10302,8 @@ async function analyseBatch(manual,opts){
   if(manual)toast(targets.length
     ?"Checking faces again — "+targets.length+" item"+(targets.length===1?"":"s")+
       (rerunCount?" · re-running detection on "+rerunCount+" unchecked":"")+"…"
-    :"Nothing to check — no photos with a preview or original on this device",5200);
+    :(state.catalog.size?"Nothing needs checking — "+state.catalog.size+" shared item"+(state.catalog.size===1?" is":"s are")+" already checked"
+      :"Nothing to check — add photos first"),5200);
   let done=0,found=0,facesFound=0,autoTaggedItems=0,timeouts=0,cancelled=false,pausedHidden=false;
   const budget=faceCheckBudget();
   let lastProgressLabel="";
@@ -10669,8 +10685,13 @@ async function analyseBatch(manual,opts){
       Math.round(runElapsedMs/1000)+'s elapsed. <span class="muted">Tap “Check faces again” to resume.</span></p>');
     if(manual)toast("Face check cancelled — "+done+" of "+targets.length+" checked",5200);
   }else if(!targets.length){
-    faceStatus('<p><b>Nothing to check yet</b> <span class="muted">— add photos first.</span></p>');
-    if(manual)toast("Nothing to check — add photos first");
+    if(state.catalog.size){
+      faceStatus('<p><b>Nothing needs checking</b> <span class="muted">— '+state.catalog.size+' shared item'+(state.catalog.size===1?" is":"s are")+' already checked.</span></p>');
+      if(manual)toast("Nothing needs checking — already checked");
+    }else{
+      faceStatus('<p><b>Nothing to check yet</b> <span class="muted">— add photos first.</span></p>');
+      if(manual)toast("Nothing to check — add photos first");
+    }
   }else if(state.autoTag){
     faceStatus('<p><b>✓ Checked '+targets.length+' item'+(targets.length===1?"":"s")+
       ' · '+facesFound+' face'+(facesFound===1?"":"s")+' boxed · auto-tagged '+autoTaggedItems+'</b>'+

@@ -402,3 +402,18 @@ sync never re-pulls an unchanged row, so pre-outbox divergence was
 invisible. GET /api/items/unchecked returns server unchecked rows;
 manual check merges them authoritatively first (pending/outbox
 hashes still protected), then materialises/detects them. Golden G38.
+
+Unchecked materialise + cache marker (v1.46.39): Andrew's 22:05
+Check faces again on chip v1.46.38 still targeted 0 with "add
+photos first" (101 shared, server unchecked=4, no reconcile beacon,
+face-check seq had no gap). Worker had deployed before the Pages
+bundle push, so the first request cached the pre-push index under
+the v1.46.38 cache key for 24h — chip new, hook absent. Index now
+embeds an arkpile-source-build marker; Worker only caches source
+whose marker matches APP_BUILD (mismatch served uncached). Manual
+check also force-materialises every server-unchecked hash and
+clears its in-memory checked flag, so merge-skip (pending/outbox)
+cannot strand targets; copy never says add photos when catalog
+non-empty. Phone-only learned-ref note is now one muted line.
+Golden G39 behavioural: local unchecked=0/catalog=101, server=4,
+targets/detect=4, screenshot proof.

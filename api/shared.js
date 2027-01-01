@@ -1952,8 +1952,10 @@
   window.__arkpileReconcileServerUnchecked = async () => {
     const out = await api("/api/items/unchecked");
     const items = out.items || [];
-    if (items.length) await mergeItems(items);
-    beacon("server-unchecked-reconcile", "n=" + items.length, true);
+    const changed = items.length ? await mergeItems(items) : 0;
+    beacon("server-unchecked-reconcile",
+      "n=" + items.length + " changed=" + changed +
+      " catalog=" + state.catalog.size, true);
     return items.map(i => i.hash);
   };
   window.__arkpileResolvePreviews = () => resolveMissingPreviews(false);

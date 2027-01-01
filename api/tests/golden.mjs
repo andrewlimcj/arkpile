@@ -142,13 +142,19 @@
       hashes, conflict adopts only conflicted fields, worker
       unions faceBoxes, manual check materialises unchecked
       catalog rows and re-detects unchecked videos.
+   G39 Server-unchecked materialise + cache marker (1 Jan 22:05:
+      chip v1.46.38 but Check faces again targets=0 / "add photos
+      first" with 101 shared, server unchecked=4 — Worker cached
+      pre-push index under new version key; merge-skip could also
+      strand hashes). Forced materialise by hash, source-build
+      marker gates cache, truthful copy, phone-only ref note lean.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
       tagline collapses, no stacked empty bottom padding. */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2050,7 +2056,7 @@ await test("G30 learned refs auto-sync + honest device-only copy", async () => {
   for (const m of [/updateRefThumb\(choice,res\.id,meta\.source,face\.box\)\.then/,
       /detail:\{person:choice,added:1,learned:true\}/,
       /enrolledN=n-learnedN/,
-      /works only on this phone — its crop is gone/])
+      /on this phone/])
     assert(m.test(index), "learned-ref index fix missing: " + m);
   for (const m of [/regenerateMissingRefThumbs/,
       /auto-tag confirmed by you/,
@@ -2091,8 +2097,7 @@ await test("G30 learned refs auto-sync + honest device-only copy", async () => {
   })()`);
   assert(/3 references · 2 enrolled · 1 learned/.test(out.card),
     "count split wrong: " + JSON.stringify(out));
-  assert(/1 learned reference works only on this phone/.test(out.card) &&
-    /Ignore it, or add another photo/.test(out.card),
+  assert(/1 learned reference stays on this phone\./.test(out.card),
     "device-only copy wrong: " + JSON.stringify(out));
   assert(out.summary.learned && out.newThumb,
     "learned ref/crop missing: " + JSON.stringify(out));
@@ -2411,6 +2416,91 @@ await test("G38 server unchecked reconcile: manual check sees divergence", async
   assert(/if\(manual&&window\.__arkpileReconcileServerUnchecked\)/.test(index),
     "manual check must reconcile server unchecked before targets");
   return "endpoint + bridge + manual-check hook";
+});
+
+
+await test("G39 server unchecked forced targets + lean phone-only ref", async () => {
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  assert(/arkpile-source-build/.test(index) && /sourceBuildOk/.test(worker),
+    "source-build cache marker missing");
+  assert(!/crop is gone/.test(index),
+    "alarming phone-only ref copy still present");
+  const out = await evaluate(`(async () => {
+    setPeople(["Kid","Tot","Pip","Jo"]);
+    const desc = new Array(128).fill(0.01);
+    const thumb = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+    const refs = loadRefs();
+    refs.Kid = Array.from({length:27}, (_,i)=>({d:desc,name:"enrolled"+i,thumb,src:"enrolled",id:"g39e"+i,ts:i}));
+    refs.Kid.push({d:desc,name:"learned-phone-only",thumb:"",src:"learned",id:"g39l",ts:99});
+    saveRefs(refs);
+    const savedItems = state.items, savedCatalog = state.catalog;
+    state.items = []; state.catalog = new Map();
+    const serverHashes = [];
+    for (let i=0;i<101;i++) {
+      const hash = "g39-" + String(i).padStart(3,"0");
+      if (i<4) serverHashes.push(hash);
+      const row = sanitizeCatalogEntry({hash, name:"g39-"+i+".jpg",
+        date:"2027-01-01T00:00:00Z", people:["Kid"], status:"staging",
+        faceChecked:true, autoReviewed:true});
+      state.catalog.set(hash,row);
+      state.previews.set(hash, thumb);
+    }
+    const localUnchecked = pileUniverse().filter(faceUnchecked).length;
+    let detectCalls = 0;
+    loadFaceLib = async () => window.faceapi;
+    detectFacesIn = async () => { detectCalls++;
+      return {faces:[desc], normBoxes:[{x:.2,y:.2,w:.3,h:.3}],
+        scores:[.99], qualities:[.9]}; };
+    /* Merge-skip simulation: bridge returns hashes but local rows
+       still claim checked (pending/outbox protection). */
+    window.__arkpileReconcileServerUnchecked = async () => serverHashes.slice();
+    window.__goldenBeacons.length = 0;
+    state.faceEnabled = true; state.autoTag = true; state.faceBusy = false;
+    gotoStep("add"); renderFaceRefs(); renderFaceSetup();
+    await analyseBatch(true);
+    const status = document.querySelector("#face-status")?.innerText || "";
+    const card = document.querySelector("#ref-0-count")?.innerText || "";
+    const note = document.querySelector(".ref-device-only");
+    const noteStyle = note ? getComputedStyle(note) : null;
+    const result = {localUnchecked, catalog:state.catalog.size,
+      items:state.items.length, detectCalls, status, card,
+      noteText:note?.innerText||"", noteWeight:noteStyle?.fontWeight||"",
+      noteColor:noteStyle?.color||"",
+      beacons:window.__goldenBeacons.slice()};
+    state.items = savedItems; state.catalog = savedCatalog;
+    return result;
+  })()`);
+  assert(out.localUnchecked === 0 && out.catalog === 101,
+    "seed divergence wrong: " + JSON.stringify(out));
+  assert(out.items === 4 && out.detectCalls === 4,
+    "server unchecked not forced to targets: " + JSON.stringify(out));
+  assert(out.beacons.some(b => /server-unchecked-targets server=4 materialised=4/.test(b)),
+    "targets beacon missing: " + JSON.stringify(out.beacons));
+  assert(out.beacons.some(b => /face-check manual=true targets=4/.test(b)),
+    "face-check targets!=4: " + JSON.stringify(out.beacons));
+  assert(!/add photos first/i.test(out.status),
+    "wrong empty copy with 101 shared: " + out.status);
+  assert(out.noteText === "1 learned reference stays on this phone.",
+    "phone-only note not lean one-liner: " + JSON.stringify(out.card));
+  assert(out.noteWeight === "400",
+    "phone-only note still bold: " + out.noteWeight + " " + out.noteColor);
+  await evaluate(`(() => {
+    const card = document.querySelector(".ref-box");
+    const overlay = document.createElement("div");
+    overlay.id = "g39-shot";
+    overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:#f7f2e7;padding:18px;overflow:hidden";
+    if (card) overlay.appendChild(card.cloneNode(true));
+    document.body.appendChild(overlay);
+  })()`);
+  await new Promise(r => setTimeout(r, 600));
+  const shotDir = join(HERE, "screenshots");
+  mkdirSync(shotDir, {recursive:true});
+  const shot = await page("Page.captureScreenshot", {format:"png"});
+  writeFileSync(join(shotDir, "phone-only-ref-v14639.png"),
+    Buffer.from(shot.result.data, "base64"));
+  return "local0/server4 -> targets4 detect4, note='" + out.noteText +
+    "' weight=" + out.noteWeight + ", screenshot saved";
 });
 
 const failed = results.filter(r => !r.ok);

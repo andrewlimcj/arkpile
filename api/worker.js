@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.38";
+const APP_VERSION = "1.46.39";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20270101.server-unchecked-reconcile";
+const APP_BUILD = "20270101.unchecked-materialise";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -1053,14 +1053,22 @@ async function serveApp(req, env, ctx) {
   const cache = caches.default;
   const cacheKey = new Request("https://arkpile-app-cache/index-" + APP_FULL_VERSION);
   let html = null;
+  const sourceBuildOk = h => !!h &&
+    h.includes('name="arkpile-source-build" content="' + APP_BUILD + '"');
   const hit = await cache.match(cacheKey);
-  if (hit) html = await hit.text();
+  if (hit) { const cached = await hit.text(); if (sourceBuildOk(cached)) html = cached; }
   if (!html) {
-    const r = await fetch(APP_SOURCE + "?v=" + APP_FULL_VERSION, { cf: { cacheTtl: 60, cacheEverything: true }, signal: AbortSignal.timeout(8000) }).catch(() => null);
+    /* Worker deploys before the Pages bundle push: caching the old
+       index under the new version key poisoned v1.46.38 for 24h
+       (chip said .38, manual-check hook absent, targets=0). Only
+       cache source whose embedded build marker matches this Worker;
+       mismatched source is served uncached until Pages catches up. */
+    const r = await fetch(APP_SOURCE + "?v=" + APP_FULL_VERSION, { cf: { cacheTtl: 0, cacheEverything: false }, signal: AbortSignal.timeout(8000) }).catch(() => null);
     if (!r) return new Response("ArkPile is taking a while to load — check connection and reopen.", { status: 502, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     if (!r.ok) return new Response("ArkPile app source unavailable", { status: 502 });
     html = await r.text();
-    ctx.waitUntil(cache.put(cacheKey, new Response(html, { headers: { "Cache-Control": "max-age=86400" } })));
+    if (sourceBuildOk(html))
+      ctx.waitUntil(cache.put(cacheKey, new Response(html, { headers: { "Cache-Control": "max-age=86400" } })));
   }
   const csp = [
     "default-src 'self'",
