@@ -1945,6 +1945,17 @@
     else state.previews.set(hash, url);
     return url;
   };
+  /* Manual face check reconciliation: fetch the server's unchecked
+     rows and merge them authoritatively (mergeItems still skips
+     pending/outbox hashes, so un-acked local edits win). Repairs
+     local/server faceChecked divergence that delta sync cannot see. */
+  window.__arkpileReconcileServerUnchecked = async () => {
+    const out = await api("/api/items/unchecked");
+    const items = out.items || [];
+    if (items.length) await mergeItems(items);
+    beacon("server-unchecked-reconcile", "n=" + items.length, true);
+    return items.map(i => i.hash);
+  };
   window.__arkpileResolvePreviews = () => resolveMissingPreviews(false);
   async function resolveMissingPreviews(first) {
     if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();

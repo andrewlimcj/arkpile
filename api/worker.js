@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.37";
+const APP_VERSION = "1.46.38";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20270101.face-push-outbox";
+const APP_BUILD = "20270101.server-unchecked-reconcile";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -1565,6 +1565,22 @@ export default {
           snapshot: "seq:" + snapshot,
           watermark: "seq:" + snapshot, total: wm ? (wm.n || 0) : null,
         });
+      }
+      if (path === "/api/items/unchecked" && req.method === "GET") {
+        /* Server-authoritative unchecked list (1 Jan: local catalog
+           diverged to unchecked=0 while server held 4 unchecked;
+           delta sync never re-pulls an unchanged row, so manual
+           "Check faces again" targeted 0). Manual check reconciles
+           against this before choosing targets. */
+        await ensureIndexes(env);
+        const rows = (await env.DB.prepare(
+          "SELECT * FROM items WHERE status IS NULL OR status IN ('staging','unpromoted') ORDER BY captured_at,hash LIMIT 1000").all()).results || [];
+        const unchecked = rows.filter(r => {
+          const e = entryFromRow(r);
+          return !e.faceChecked && !e.noPeople && !e.del && !r.delete_marked;
+        }).slice(0, 500);
+        return json({ items: await Promise.all(unchecked.map(r => itemPayload(env, r))),
+          unchecked: unchecked.length });
       }
       if (path === "/api/previews/urls" && req.method === "POST") {
         /* Chunked at 50 hashes: a 500-hash IN (...) exceeded D1

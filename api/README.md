@@ -394,3 +394,11 @@ adoption is field-only, worker unions faceBoxes (manual wins) and
 checked-with-boxes beats stale false, manual Check faces again
 materialises every unchecked/needs-check catalog row and
 re-detects unchecked videos (cache cleared). Golden G37.
+
+Server unchecked reconcile (v1.46.38): Andrew's manual Check faces
+again on v1.46.37 targeted 0 (local unchecked=0) while the server
+still held 4 unchecked incl. the added video with 0 boxes — delta
+sync never re-pulls an unchanged row, so pre-outbox divergence was
+invisible. GET /api/items/unchecked returns server unchecked rows;
+manual check merges them authoritatively first (pending/outbox
+hashes still protected), then materialises/detects them. Golden G38.

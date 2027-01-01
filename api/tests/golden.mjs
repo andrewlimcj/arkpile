@@ -2402,6 +2402,17 @@ await test("G37 face push outbox: boxes/faceChecked survive conflict+reload", as
   return "outbox+replay, union boxes, manual materialises unchecked";
 });
 
+await test("G38 server unchecked reconcile: manual check sees divergence", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  assert(/\/api\/items\/unchecked/.test(worker), "worker unchecked endpoint missing");
+  assert(/__arkpileReconcileServerUnchecked/.test(shared), "shared reconcile bridge missing");
+  assert(/if\(manual&&window\.__arkpileReconcileServerUnchecked\)/.test(index),
+    "manual check must reconcile server unchecked before targets");
+  return "endpoint + bridge + manual-check hook";
+});
+
 const failed = results.filter(r => !r.ok);
 console.log(`\nGOLDEN ${results.length - failed.length}/${results.length} passed` +
   (consoleErrors.length ? ` (console exceptions: ${consoleErrors.length})` : ""));

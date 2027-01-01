@@ -10253,6 +10253,14 @@ async function analyseBatch(manual,opts){
   /* Persistent queue: make sure every unchecked item is remembered,
      then materialise queued catalog rows so a reopen resumes exactly
      the unfinished tail — not just whatever is in this tab's batch. */
+  /* Reconcile against the server's unchecked list first: a diverged
+     local catalog (unchecked=0, server unchecked=4 on 1 Jan) made
+     manual check target nothing. Server rows merge in, then the
+     materialise below picks them up as faceUnchecked. */
+  if(manual&&window.__arkpileReconcileServerUnchecked){
+    try{await window.__arkpileReconcileServerUnchecked();}
+    catch(e){if(window.__arkpileBeacon)window.__arkpileBeacon("server-unchecked-reconcile-fail",String(e&&e.message||e).slice(0,120),true);}
+  }
   enqueueFaceChecks(pileUniverse(),manual?"manual":"auto");
   const queueState=faceQueueLoad();
   const dueHashes=new Set(Object.keys(queueState).filter(h=>
