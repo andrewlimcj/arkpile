@@ -87,6 +87,21 @@
     return aid;
   };
   const pendingPush = new Map();       // hash -> {entry, timer}
+  /* Durable push outbox (1 Jan added video): pending pushes were
+     memory-only, so a push that errored while hidden / before a
+     reload vanished; the next pull then overwrote the local catalog
+     with the server copy and detection boxes/faceChecked silently
+     reverted (local unchecked=0, server faceChecked=false, 0 boxes).
+     Every queued push snapshots entry + diff base to localStorage,
+     clears only on ack, and replays after the first pull. */
+  const PUSH_OUTBOX_KEY = "arkpile_push_outbox_v1";
+  const pushOutbox = (() => { try {
+    const o = JSON.parse(localStorage.getItem(PUSH_OUTBOX_KEY) || "{}");
+    return o && typeof o === "object" ? o : {}; } catch (e) { return {}; } })();
+  const savePushOutbox = () => { try {
+    localStorage.setItem(PUSH_OUTBOX_KEY, JSON.stringify(pushOutbox));
+  } catch (e) {} };
+  window.__arkpilePushOutbox = pushOutbox;
   const pushInFlight = new Map();      // hash -> promise (serialize per item)
   const ackedPushSig = new Map();      // hash -> signature server last acked/merged
   const ackedPushEntry = new Map();    // hash -> entry server last acked/merged (diff base)
@@ -1847,7 +1862,7 @@
     const toPersist = [];
     for (const item of items) {
       knownRemote.add(item.hash);
-      if (pendingPush.has(item.hash)) continue;
+      if (pendingPush.has(item.hash) || pushOutbox[item.hash]) continue;
       const clean = sanitizeCatalogEntry(item);
       if (!clean) continue;
       const prev = state.catalog.get(item.hash);
@@ -2127,7 +2142,23 @@
       lastFullPullAt = Date.now();
       if (data.sync_token) lastSyncToken = data.sync_token;
       if (first) { clearTask("sync"); syncSettled = true; window.__arkpileSyncSettled = true;
-        beacon("sync-settled", "known=" + knownRemote.size + " total=" + serverTotal, true); }
+        beacon("sync-settled", "known=" + knownRemote.size + " total=" + serverTotal, true);
+        /* Replay durable pushes that never acked (reload/hidden
+           error): restore their diff base first so conditional
+           merge still protects a genuine cross-device edit. */
+        const replay = Object.values(pushOutbox);
+        if (replay.length) {
+          beacon("push-outbox-replay", "n=" + replay.length, true);
+          for (const ob of replay) {
+            if (!ob || !ob.entry || !ob.entry.hash) continue;
+            if (ob.baseEntry) { ackedPushEntry.set(ob.entry.hash, ob.baseEntry);
+              ackedPushSig.set(ob.entry.hash, pushSignature(ob.baseEntry)); }
+            const cur = state.catalog.get(ob.entry.hash);
+            if (!cur || pushSignature(cur) !== pushSignature(ob.entry))
+              state.catalog.set(ob.entry.hash, ob.entry);
+            queuePush(ob.entry);
+          }
+        } }
       window.__arkpileBootStage = "merge-done";
       beacon("merge-done", "changed=" + changed + " seen=" + seenItems.length +
         " catalog=" + state.catalog.size + " previews=" + state.previews.size +
@@ -2213,6 +2244,11 @@
     const prev = pendingPush.get(entry.hash);
     if (prev && prev.sig === sig) return; // identical push already queued
     if (prev) clearTimeout(prev.timer);
+    const ob = pushOutbox[entry.hash];
+    pushOutbox[entry.hash] = { entry: { ...entry },
+      baseEntry: ob && ob.baseEntry ? ob.baseEntry
+        : (ackedPushEntry.get(entry.hash) || null), ts: Date.now() };
+    savePushOutbox();
     const runOnce = async () => {
       pendingPush.delete(entry.hash);
       if (!knownRemote.has(entry.hash)) return; // upload flow creates it first
@@ -2230,14 +2266,25 @@
           const clean = sanitizeCatalogEntry(out.item);
           if (clean) { ackedPushEntry.set(entry.hash, clean);
             ackedPushSig.set(entry.hash, pushSignature(clean)); }
+          if (pushOutbox[entry.hash] &&
+              pushSignature(pushOutbox[entry.hash].entry) === sentSig) {
+            delete pushOutbox[entry.hash]; savePushOutbox();
+          }
           if (out.conflicts && out.conflicts.length && clean) {
-            Object.assign(entry, clean);
+            /* Adopt only the conflicted fields — a whole-entry assign
+               reverted unrelated local detection boxes/flags. */
+            for (const f of out.conflicts)
+              if (f in clean) entry[f] = clean[f];
+            entry._version = clean._version;
             try { await catalogPut(entry); } catch (_) {}
             banner("Changed on another device (" + out.conflicts.join(", ") +
               ") — kept theirs.", 6000);
             beacon("push-conflict", out.conflicts.join(","), true);
           }
-        } else if (sentSig) ackedPushSig.set(entry.hash, sentSig);
+        } else if (sentSig) { ackedPushSig.set(entry.hash, sentSig);
+          if (pushOutbox[entry.hash] &&
+              pushSignature(pushOutbox[entry.hash].entry) === sentSig) {
+            delete pushOutbox[entry.hash]; savePushOutbox(); } }
         setStatus(me.name + " · shared ✓", false);
         return true;
       } catch (e) {

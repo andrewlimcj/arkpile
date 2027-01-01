@@ -10258,6 +10258,12 @@ async function analyseBatch(manual,opts){
   const dueHashes=new Set(Object.keys(queueState).filter(h=>
     manual||(queueState[h].nextAt||0)<=Date.now()));
   if(dueHashes.size)materializeItems(pileUniverse().filter(x=>dueHashes.has(x.hash)));
+  /* Manual "Check faces again" must include unchecked / needs-check
+     catalog rows from earlier sessions, not only items materialised
+     in this tab (1 Jan added video: local unchecked=0 after reload
+     divergence, manual run targeted 14 in-tab items and never
+     reached the unchecked video). */
+  if(manual)materializeItems(pileUniverse().filter(x=>faceUnchecked(x)||needsCheck(x)));
   const reclassify=manual||!!(opts&&opts.reclassify);
   const photoTargets=state.items.filter(it=>!it.isVideo&&hasFaceSource(it)&&
     (reclassify||dueHashes.has(it.hash)));
@@ -10314,7 +10320,7 @@ async function analyseBatch(manual,opts){
       /* “Check faces again” must actually re-detect unchecked / empty /
          failed photos — a cached empty result (e.g. a tainted preview
          read as “no faces”) otherwise replays forever. */
-      if(manual&&!item.isVideo&&needsRerun(item))state.faceCache.delete(item.hash);
+      if(manual&&needsRerun(item))state.faceCache.delete(item.hash);
       if(manual&&state.faceCache.has(item.hash)&&state.faceCache.get(item.hash).failed)
         state.faceCache.delete(item.hash);
       let detected=state.faceCache.get(item.hash)||null;

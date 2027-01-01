@@ -134,6 +134,14 @@
       (duplicate People card), shared Promote states counts once
       (summary/stats/ready-0 duplicates hidden), Show-original
       never covers the re-add panel.
+   G37 Face push outbox (1 Jan added video): detection found 4
+      faces but self-conflict kept server faceBoxes=[] and the
+      un-acked push died on reload, so local unchecked=0 while
+      server faceChecked=false with nothing to resolve in Tag.
+      Durable outbox + replay, merge never overwrites outbox
+      hashes, conflict adopts only conflicted fields, worker
+      unions faceBoxes, manual check materialises unchecked
+      catalog rows and re-detects unchecked videos.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -2373,6 +2381,25 @@ await test("G36 push serialize: no self-conflicts on rapid edits", async () => {
       /Promise\.allSettled\(inFlight\)/])
     assert(m.test(shared), "push serialization missing: " + m);
   return "per-item push chain; diff computed after previous ack";
+});
+
+await test("G37 face push outbox: boxes/faceChecked survive conflict+reload", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/arkpile_push_outbox_v1/, /push-outbox-replay/,
+      /pendingPush\.has\(item\.hash\) \|\| pushOutbox\[item\.hash\]/,
+      /for \(const f of out\.conflicts\)/])
+    assert(m.test(shared), "push outbox missing: " + m);
+  assert(!/^\s*Object\.assign\(entry, clean\);/m.test(shared),
+    "conflict must not whole-entry assign over local boxes");
+  for (const m of [/field === "faceBoxes"/, /byKey\.set\(k, f\)/,
+      /checked-with-boxes beats stale false/])
+    assert(m.test(worker), "worker faceBoxes union missing: " + m);
+  for (const m of [/if\(manual\)materializeItems\(pileUniverse\(\)\.filter\(x=>faceUnchecked\(x\)\|\|needsCheck\(x\)\)\)/,
+      /if\(manual&&needsRerun\(item\)\)state\.faceCache\.delete/])
+    assert(m.test(index), "manual check coverage missing: " + m);
+  return "outbox+replay, union boxes, manual materialises unchecked";
 });
 
 const failed = results.filter(r => !r.ok);

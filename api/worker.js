@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.36";
+const APP_VERSION = "1.46.37";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20270101.push-serialize";
+const APP_BUILD = "20270101.face-push-outbox";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -694,6 +694,28 @@ function mergeItemEdit(prev, incoming, body) {
       }
     }
     if (same(prev[field], base[field]) || same(prev[field], value)) entry[field] = value;
+    else if (field === "faceBoxes") {
+      /* Detection boxes must never lose to an empty/stale server copy
+         (1 Jan: added video detected 4 faces, self-conflict kept the
+         server's [] and the item sat unchecked with nothing to
+         resolve in Tag). Union by geometry+label+frame, manual
+         labels win; dismissed boxes stay filtered client-side via
+         dismissedFaces, which syncs as its own field. */
+      const key = f => [f.x, f.y, f.w, f.h, f.t ?? "", f.label || ""]
+        .map(v => typeof v === "number" ? Math.round(v * 1000) : v).join("|");
+      const byKey = new Map();
+      for (const f of [...(Array.isArray(prev.faceBoxes) ? prev.faceBoxes : []),
+                       ...(Array.isArray(value) ? value : [])]) {
+        if (!f || typeof f !== "object") continue;
+        const k = key(f), old = byKey.get(k);
+        if (!old || (f.manual && !old.manual)) byKey.set(k, f);
+      }
+      entry.faceBoxes = [...byKey.values()];
+    }
+    else if (field === "faceChecked" && value === true &&
+        (Array.isArray(entry.faceBoxes) && entry.faceBoxes.length ||
+         !(Array.isArray(prev.faceBoxes) && prev.faceBoxes.length)))
+      entry.faceChecked = true; // checked-with-boxes beats stale false
     else conflicts.push(field);
   }
   if (peopleChanged && !conflicts.includes("people") &&

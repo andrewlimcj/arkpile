@@ -380,3 +380,17 @@ client conflicting with its own overlapping pushes for the same item
 value and could revert the newer edit). queuePush now chains runs
 per hash (pushInFlight), so each diff is computed after the previous
 ack; flush also awaits in-flight pushes. Golden G36.
+
+Face push outbox (v1.46.37): the 27MB video added 1 Jan 19:38
+detected 4 faces (one auto-tag, uncertain remainder, so
+faceChecked=false by design) but a pre-v36 self-conflict kept the
+server's faceBoxes=[] and the un-acked push was memory-only, so
+reload/pull silently reverted local boxes/flags (local
+unchecked=0, server unchecked with 0 boxes, nothing to resolve in
+Tag; manual check only targeted in-tab items). Fixes: durable
+push outbox (entry+diff-base snapshot, clear on ack, replay after
+first pull), pull-merge never overwrites outbox hashes, conflict
+adoption is field-only, worker unions faceBoxes (manual wins) and
+checked-with-boxes beats stale false, manual Check faces again
+materialises every unchecked/needs-check catalog row and
+re-detects unchecked videos (cache cleared). Golden G37.
