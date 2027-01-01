@@ -417,3 +417,13 @@ cannot strand targets; copy never says add photos when catalog
 non-empty. Phone-only learned-ref note is now one muted line.
 Golden G39 behavioural: local unchecked=0/catalog=101, server=4,
 targets/detect=4, screenshot proof.
+
+Lean phone-only reference note (v1.46.41): A successful
+22:17 face check still surfaced the old works-only/crop-gone
+wording from the face-sync banner, although the person card had
+been fixed in v1.46.39. Card and banner now both use the muted
+"1 learned reference stays on this phone." Golden G39/G40 asserts
+the alarming phrases are absent from index + shared.js.
+Face-box union now keys by geometry+time only: a manual/named
+box supersedes the uncertain duplicate at the same spot, and
+item payloads normalize legacy duplicates on read.

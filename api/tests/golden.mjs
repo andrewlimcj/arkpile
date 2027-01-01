@@ -148,6 +148,9 @@
       pre-push index under new version key; merge-skip could also
       strand hashes). Forced materialise by hash, source-build
       marker gates cache, truthful copy, phone-only ref note lean.
+   G40 Lean phone-only ref + box dedupe (1 Jan 22:18: card fixed in
+      G39 but face-sync banner still said works-only/crop-gone after
+      Andrew's successful check). Card + banner use stays-on-phone.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -2061,7 +2064,7 @@ await test("G30 learned refs auto-sync + honest device-only copy", async () => {
   for (const m of [/regenerateMissingRefThumbs/,
       /auto-tag confirmed by you/,
       /syncRefsInFlight/,
-      /works only on this phone/])
+      /learned reference" \+\s*\n\s*\(phoneOnlyLearned === 1 \? " stays" : "s stay"\)/])
     assert(m.test(shared), "learned-ref shared fix missing: " + m);
   assert(!/couldn't sync \(no crop on this device — re-enrol to share\)/.test(shared),
     "old misleading skip copy still present");
@@ -2398,8 +2401,9 @@ await test("G37 face push outbox: boxes/faceChecked survive conflict+reload", as
     assert(m.test(shared), "push outbox missing: " + m);
   assert(!/^\s*Object\.assign\(entry, clean\);/m.test(shared),
     "conflict must not whole-entry assign over local boxes");
-  for (const m of [/field === "faceBoxes"/, /byKey\.set\(k, f\)/,
-      /checked-with-boxes beats stale false/])
+  for (const m of [/field === "faceBoxes"/, /normalizeFaceBoxes/,
+      /checked-with-boxes beats stale false/,
+      /rank\(f\) >= rank\(old\)/])
     assert(m.test(worker), "worker faceBoxes union missing: " + m);
   for (const m of [/if\(manual\)materializeItems\(pileUniverse\(\)\.filter\(x=>faceUnchecked\(x\)\|\|needsCheck\(x\)\)\)/,
       /if\(manual&&needsRerun\(item\)\)state\.faceCache\.delete/])
@@ -2424,8 +2428,9 @@ await test("G39 server unchecked forced targets + lean phone-only ref", async ()
   const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
   assert(/arkpile-source-build/.test(index) && /sourceBuildOk/.test(worker),
     "source-build cache marker missing");
-  assert(!/crop is gone/.test(index),
-    "alarming phone-only ref copy still present");
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  assert(!/crop is gone|crop gone|works only on this phone|shareable replacement/.test(index + shared),
+    "alarming phone-only ref copy still present in card or sync banner");
   const out = await evaluate(`(async () => {
     setPeople(["Kid","Tot","Pip","Jo"]);
     const desc = new Array(128).fill(0.01);

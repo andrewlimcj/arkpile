@@ -3964,14 +3964,18 @@
         failTask("faces", "Face sync: " + failed + " references had no detectable face — skipped next time", () => syncRefs());
       else if (failed) banner("Face sync: " + downloaded + " learned, " + failed + " skipped (no face found)", 6000), clearTask("faces");
       else clearTask("faces");
-      const skipNote = Object.entries(skippedNoThumb).flatMap(([p, k]) => [
-        k.learned ? k.learned + " learned " + p + " reference" +
-          (k.learned === 1 ? "" : "s") + " works only on this phone " +
-          "(crop gone — ignore it or add another photo)" : "",
-        k.enrolled ? k.enrolled + " enrolled " + p + " reference" +
-          (k.enrolled === 1 ? "" : "s") + " works only on this phone " +
-          "(add another photo for a shareable replacement)" : "",
-      ]).filter(Boolean).join("; ");
+      const phoneOnlyLearned = Object.values(skippedNoThumb)
+        .reduce((n, k) => n + (k.learned || 0), 0);
+      const phoneOnlyEnrolled = Object.values(skippedNoThumb)
+        .reduce((n, k) => n + (k.enrolled || 0), 0);
+      const skipNote = [
+        phoneOnlyLearned ? phoneOnlyLearned + " learned reference" +
+          (phoneOnlyLearned === 1 ? " stays" : "s stay") +
+          " on this phone." : "",
+        phoneOnlyEnrolled ? phoneOnlyEnrolled + " enrolled reference" +
+          (phoneOnlyEnrolled === 1 ? " stays" : "s stay") +
+          " on this phone." : "",
+      ].filter(Boolean).join(" ");
       try { localStorage.setItem("arkpile_faces_synced_at", new Date().toISOString()); } catch (e) {}
       if (window.__arkpileEnsureFaceEnabledAuto)
         window.__arkpileEnsureFaceEnabledAuto("ref-sync");
@@ -3981,7 +3985,7 @@
       banner("Face references synced: " + uploaded + " up, " + downloaded + " learned here" +
         (repaired ? ", " + repaired + " repaired" : "") +
         (failed ? ", " + failed + " failed" : "") +
-        (skipNote ? ". " + skipNote : "") + (skipNote ? "" : " ✓"), skipNote ? 9000 : 5000);
+        (skipNote ? ". " + skipNote : " ✓"), 5000);
       if (typeof maybeAutoAnalyseFaces === "function")
         maybeAutoAnalyseFaces({ reason: "ref-sync" });
     } catch (e) {
