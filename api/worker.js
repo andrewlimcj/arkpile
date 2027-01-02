@@ -19,9 +19,9 @@ const APP_SOURCE = "https://andrewlimcj.github.io/arkpile/index.html";
    data format, auth, storage layout, or sync protocol.
    APP_BUILD is semver build metadata for traceability/cache-busting;
    v1.41.0 maps the former 2026-12-30-storage41 build. */
-const APP_VERSION = "1.46.44";
+const APP_VERSION = "1.46.45";
 const APP_VERSION_LABEL = "v" + APP_VERSION;
-const APP_BUILD = "20270102.ios-refresh";
+const APP_BUILD = "20270102.counts-reconcile";
 const APP_FULL_VERSION = APP_VERSION + "+" + APP_BUILD;
 const MODEL_BASE = "https://andrewlimcj.github.io/arkpile/assets/face-model";
 const SHARED_JS = __SHARED_JS__;
@@ -634,7 +634,11 @@ async function ensureIndexes(env){
 function entryFromRow(row) {
   let entry = {};
   try { entry = JSON.parse(row.entry_json || "{}"); } catch (e) {}
-  return { ...entry, hash: row.hash, version: row.version, change_seq: row.change_seq || 0, added_by: row.added_by || "",
+  /* updated is server-owned: conditional edits preserved the old
+     entry.updated, so clients keying change detection on it never
+     persisted cross-device reviews (82 vs 67 auto-tags, 2 Jan). */
+  return { ...entry, updated: row.updated_at || entry.updated || "",
+    hash: row.hash, version: row.version, change_seq: row.change_seq || 0, added_by: row.added_by || "",
     staging_key: row.staging_key || "", preview_key: row.preview_key || "",
     archive_key: row.archive_key || "", status: row.status || "staging",
     promoted_at: row.promoted_at || "", reject_key: row.reject_key || "",
@@ -699,8 +703,20 @@ function mergeItemEdit(prev, incoming, body) {
     if (field === "people" || field === "hash" || field === "_version" ||
         field === "version" || field === "updated") continue;
     const value = changes[field];
-    if (field === "peopleSource" || field === "autoPeople" || field === "noPeople") {
+    if (field === "peopleSource" || field === "autoPeople" ||
+        field === "noPeople" || field === "who") {
       if (peopleChanged && conflicts.includes("people")) continue;
+      /* Provenance follows an accepted people change (2 Jan video):
+         the other phone's face check auto-tagged a person, but autoPeople/
+         peopleSource/who conflict-lost to the server's empty copy,
+         so the video skipped Review auto-tags and sat silently
+         Ready — one phone saw the photo but not the video. */
+      if (peopleChanged && field !== "peopleSource") {
+        entry[field] = value; continue;
+      }
+      if (peopleChanged && !concurrentPeople && field === "peopleSource") {
+        entry.peopleSource = incoming.peopleSource || ""; continue;
+      }
       if (peopleChanged && concurrentPeople && field === "peopleSource") {
         entry.peopleSource = (prev.peopleSource === "manual" || incoming.peopleSource === "manual")
           ? "manual" : (incoming.peopleSource || prev.peopleSource || "");
@@ -785,6 +801,7 @@ async function upsertItem(env, user, body, isCreate, trace) {
   }
   let people = Array.isArray(entry.people) ? entry.people.slice(0, 8) : [];
   entry.people = people;
+  entry.updated = nowISO();
   const version = existing ? existing.version + 1 : 1;
   const stagingKey = body.staging_key || (existing && existing.staging_key) || "";
   const previewKey = body.preview_key || (existing && existing.preview_key) || "";
@@ -853,7 +870,17 @@ async function upsertItem(env, user, body, isCreate, trace) {
 
 
 /* ---------- Phase 2: promote / manifest / rejects ---------- */
-function promoteEligibility(row) {
+function burstGroupReviewedMap(rows) {
+  const groups = new Map();
+  for (const r of rows || []) {
+    let e = {}; try { e = JSON.parse(r.entry_json || "{}"); } catch (_) {}
+    if (!e.burstGroup) continue;
+    const prev = groups.has(e.burstGroup) ? groups.get(e.burstGroup) : true;
+    groups.set(e.burstGroup, prev && e.burstReviewed === true);
+  }
+  return groups;
+}
+function promoteEligibility(row, groupReviewed) {
   let e = {}; try { e = JSON.parse(row.entry_json || "{}"); } catch (_) {}
   const people = Array.isArray(e.people) ? e.people : [];
   const autoPeople = (Array.isArray(e.autoPeople) ? e.autoPeople : []).filter(x => people.includes(x));
@@ -868,7 +895,12 @@ function promoteEligibility(row) {
      back to the old starred-keeper meaning. */
   const burstKeeper = e.burstKeeper === true ||
     (e.burstKeeper == null && !!e.fav);
-  const burstReject = !!(e.burstGroup && e.burstReviewed === true && !burstKeeper);
+  /* A burst reject exists only once the WHOLE group is reviewed —
+     matching the client. One legacy item with burstReviewed=true
+     among unreviewed mates made server ready=34 vs client 35. */
+  const wholeGroupReviewed = groupReviewed != null ? groupReviewed
+    : e.burstReviewed === true;
+  const burstReject = !!(e.burstGroup && wholeGroupReviewed && !burstKeeper);
   const settled = people.length > 0 || !!e.noPeople;
   const reasons = [];
   if (row.status === "archived" && row.archive_key) reasons.push("already promoted");
@@ -896,7 +928,18 @@ async function promoteOne(env, user, row, trace) {
     if (head.ok) return { hash: row.hash, ok: true, already: true, archive_key: row.archive_key,
       storage_class: head.headers.get("x-amz-storage-class") || "STANDARD" };
   }
-  const elig = promoteEligibility(row);
+  let groupReviewed = null;
+  try {
+    const e0 = JSON.parse(row.entry_json || "{}");
+    if (e0.burstGroup) {
+      const mates = (await env.DB.prepare(
+        "SELECT entry_json FROM items WHERE burst_group=?")
+        .bind(e0.burstGroup).all()).results || [];
+      groupReviewed = mates.length > 1 &&
+        burstGroupReviewedMap(mates).get(e0.burstGroup) === true;
+    }
+  } catch (_) {}
+  const elig = promoteEligibility(row, groupReviewed);
   if (!elig.eligible) return { hash: row.hash, ok: false, reasons: elig.reasons };
   const dst = row.archive_key || archiveKeyFor(row);
   const existingHead = await s3Head(env, dst);
@@ -1889,6 +1932,10 @@ export default {
              so Promote must reach a ready item beyond 500 older
              ineligible ones. Bounded: 500 eligible per request. */
           rows = [];
+          const burstRows = (await env.DB.prepare(
+            "SELECT entry_json FROM items WHERE burst_group IS NOT NULL AND burst_group<>''")
+            .all()).results || [];
+          const scanGroups = burstGroupReviewedMap(burstRows);
           let offset = 0, scanned = 0;
           while (rows.length < 500) {
             const page = (await env.DB.prepare(
@@ -1897,7 +1944,9 @@ export default {
             if (!page.length) break;
             scanned += page.length; offset += page.length;
             for (const r of page) {
-              if (promoteEligibility(r).eligible) rows.push(r);
+              let ge = {}; try { ge = JSON.parse(r.entry_json || "{}"); } catch (_) {}
+              if (promoteEligibility(r, ge.burstGroup
+                ? scanGroups.get(ge.burstGroup) === true : null).eligible) rows.push(r);
               if (rows.length >= 500) break;
             }
             if (page.length < 500) break;
@@ -1927,7 +1976,11 @@ export default {
         const rows = (await env.DB.prepare(
           "SELECT * FROM items WHERE status IS NULL OR status IN ('staging','unpromoted')").all()).results || [];
         let eligible = 0, unreviewedAuto = 0, uncheckedFaces = 0;
-        for (const r of rows) { const e = promoteEligibility(r);
+        const previewGroups = burstGroupReviewedMap(rows);
+        for (const r of rows) {
+          let ge = {}; try { ge = JSON.parse(r.entry_json || "{}"); } catch (_) {}
+          const e = promoteEligibility(r, ge.burstGroup
+            ? previewGroups.get(ge.burstGroup) === true : null);
           if (e.eligible) eligible++; if (e.unreviewedAuto) unreviewedAuto++;
           if (e.uncheckedFaces && !r.delete_marked) uncheckedFaces++; }
         const arch = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE status='archived'").first();

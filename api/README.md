@@ -463,3 +463,23 @@ Foreground/pageshow/focus checks compare /health build with the loaded
 build and auto-reload once per new build only when idle (no upload,
 face/enrol/promote work or modal); otherwise the menu button becomes
 Update to vX and a banner explains.
+
+Counts reconcile + video visibility (v1.46.45): conditional
+edits never advanced entry.updated and mergeItems keyed
+persist/changed on updated alone, so the other phone's 15 reviewed items
+merged in memory, never persisted, and the delta watermark moved
+past them — the first phone kept seeing 82 auto-tags vs server 67 (badge 94
+was coincidentally right: the 15 are all in burst groups already
+counted in the unique-checks union). Merge now diffs by content
+signature, worker stamps entry.updated server-side, and a one-time
+full pull (arkpile_counts_reconcile_v1) heals stranded watermarks.
+Outbox replay bypasses applyingRemote (it was a no-op every boot,
+merge-skipping its hashes forever) and applies only changed fields
+onto the merged entry. Burst-ready parity: server rejects only
+when the whole burst group is reviewed, matching the client (lone
+burstReviewed item: server ready 34 vs client 35). Auto-tag
+provenance follows an accepted people change: a video auto-tagged a person but autoPeople/peopleSource
+conflict-lost to empty, so it skipped Review and sat silently
+Ready (photo visible, video not; Library/Search promoted-only).
+Live row provenance repaired to auto. Sort labels now state the
+overlap (68 review, 53 also in Bursts; 95 unique checks).

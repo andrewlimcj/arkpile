@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="arkpile-source-build" content="20270102.ios-refresh">
+<meta name="arkpile-source-build" content="20270102.counts-reconcile">
 <!-- Network lockdown: everything this page needs is bundled with it.
      No third-party code, fonts or models are fetched, and the browser is
      told to refuse connections anywhere else — photo/face/tag data cannot
@@ -16182,12 +16182,17 @@ function pileSub(key,c){
   if(key==="needs"){if(!c.needs.length)return c.preparing?"Preparing…":"All tagged ✓";
     const dates=c.needs.map(x=>x.date?new Date(x.date):null).filter(Boolean).sort((a,b)=>a-b);
     return (c.preparing?"So far · ":"")+"One question each"+(dates.length?" · waiting since "+dates[0].toLocaleDateString(undefined,{day:"numeric",month:"short"}):"");}
-  if(key==="autoreview")return c.autoreview.length
-    ?(c.preparing?"So far · fast once-over":"Fast once-over")
-    :c.preparing?"Preparing…":"All reviewed ✓";
-  if(key==="bursts")return !c.burstGroups.length?"None waiting"
-    :c.burstGroupsLeft.length?plural(c.bursts.length,"similar shot")
-    :"All reviewed ✓";
+  if(key==="autoreview"){if(!c.autoreview.length)return c.preparing?"Preparing…":"All reviewed ✓";
+    const burstHashes=new Set((c.burstGroupsLeft||[]).flatMap(g=>g.items.map(x=>x.hash)));
+    const overlap=c.autoreview.filter(x=>burstHashes.has(x.hash)).length;
+    return (c.preparing?"So far · fast once-over":"Fast once-over")+
+      (overlap?" · "+overlap+" also in Bursts":"");}
+  if(key==="bursts"){if(!c.burstGroups.length)return "None waiting";
+    if(!c.burstGroupsLeft.length)return "All reviewed ✓";
+    const autoHashes=new Set((c.autoreview||[]).map(x=>x.hash));
+    const overlap=c.bursts.filter(x=>autoHashes.has(x.hash)).length;
+    return plural(c.bursts.length,"similar shot")+
+      (overlap?" · "+overlap+" also need review":"");}
   if(key==="duplicates")return c.duplicateGroupsUnresolved.length
     ?"Identical copies"
     :c.duplicateGroups.length?"All sorted ✓"
@@ -16309,7 +16314,13 @@ function afterPiles(){
   animateCounts($("#panel-piles"));
   const note=$("#sort-clear-note");
   if(note){
-    note.style.display="none";note.innerHTML="";
+    /* Badge = unique items across overlapping piles, so pile counts
+       deliberately do not add up to it (67 review + 80 burst shots,
+       53 in both = 94 checks). Say so where the counts are. */
+    if(checks>0){
+      note.style.display="";
+      note.textContent=checks+" item"+(checks===1?"":"s")+" need a check — piles overlap, so their counts don't add up.";
+    }else{note.style.display="none";note.innerHTML="";}
   }
   const sub=$("#promote-sub");
   if(sub)sub.textContent=isSharedMode()

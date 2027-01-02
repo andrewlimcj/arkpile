@@ -1936,23 +1936,47 @@
   /* Legacy timestamp watermarks can skip tied rows: force one full
      pull, then checkpoint on the server change sequence. */
   let syncWatermark = /^seq:\d+$/.test(storedWatermark) ? storedWatermark : "";
+  /* Counts reconcile (2 Jan): conditional edits never advanced
+     entry.updated, and mergeItems keyed persist/changed on updated
+     alone — the other phone's 15 reviewed items merged in memory, never
+     persisted, and the delta watermark moved past them, so the first
+     phone kept showing 82 auto-tags vs the server's 67 after every
+     reload. Merge now diffs by signature (below); this one-time
+     full pull heals devices whose watermark already stranded rows. */
+  const COUNTS_RECONCILE_KEY = "arkpile_counts_reconcile_v1";
+  let countsReconcilePending = false;
+  try { countsReconcilePending =
+    localStorage.getItem(COUNTS_RECONCILE_KEY) !== "1" && !!syncWatermark;
+  } catch (e) {}
+  if (countsReconcilePending) syncWatermark = "";
   async function mergeItems(items) {
     let changed = 0;
     const toPersist = [];
     for (const item of items) {
       knownRemote.add(item.hash);
-      if (pendingPush.has(item.hash) || pushOutbox[item.hash]) continue;
       const clean = sanitizeCatalogEntry(item);
       if (!clean) continue;
+      /* An outbox entry the server already matches is done, not a
+         reason to skip the merge forever. */
+      if (pushOutbox[item.hash] &&
+          pushSignature(pushOutbox[item.hash].entry) === pushSignature(clean)) {
+        delete pushOutbox[item.hash]; savePushOutbox();
+      }
+      if (pendingPush.has(item.hash) || pushOutbox[item.hash]) continue;
       const prev = state.catalog.get(item.hash);
-      if (!prev || prev.updated !== clean.updated) changed++;
+      /* Diff by content signature, never entry.updated alone:
+         conditional edits kept the old updated timestamp, so a
+         reviewed-on-another-phone item looked unchanged, was not
+         persisted, and reverted on reload (82 vs 67, 2 Jan). */
+      const differs = !prev || pushSignature(prev) !== pushSignature(clean) ||
+        prev.status !== clean.status || prev.archiveKey !== clean.archiveKey ||
+        prev.rejectKey !== clean.rejectKey;
+      if (differs) changed++;
       /* Persist merged remote entries: a pull-only device otherwise
          holds the shared catalog in memory only, loses it on reload,
          and its delta watermark then blocks re-pull forever (observed:
          catalog=6 vs total=100, checks 6 vs 133). */
-      if (!prev || prev.updated !== clean.updated ||
-          prev.status !== clean.status || prev.archiveKey !== clean.archiveKey ||
-          prev.rejectKey !== clean.rejectKey) toPersist.push(clean);
+      if (differs) toPersist.push(clean);
       state.catalog.set(item.hash, clean);
       ackedPushSig.set(item.hash, pushSignature(clean));
       ackedPushEntry.set(item.hash, clean);
@@ -2229,6 +2253,12 @@
         }
       }
       changed += applyDeletedHashes(data.deleted_hashes);
+      if (countsReconcilePending && wasFullPull) {
+        countsReconcilePending = false;
+        try { localStorage.setItem(COUNTS_RECONCILE_KEY, "1"); } catch (e) {}
+        beacon("counts-reconcile-full-pull",
+          "changed=" + changed + " seen=" + seenItems.length, true);
+      }
       try { localStorage.setItem("arkpile_sync_watermark", syncWatermark); } catch (e) {}
       saveKnown();
       lastFullPullAt = Date.now();
@@ -2245,10 +2275,22 @@
             if (!ob || !ob.entry || !ob.entry.hash) continue;
             if (ob.baseEntry) { ackedPushEntry.set(ob.entry.hash, ob.baseEntry);
               ackedPushSig.set(ob.entry.hash, pushSignature(ob.baseEntry)); }
+            /* Apply only the fields this device actually changed
+               (vs its diff base) onto the merged server entry —
+               overwriting the whole entry reverted the other
+               phone's edits. Replay must bypass applyingRemote:
+               queuePush's guard made every boot replay a no-op and
+               the outbox (and its merge-skip) never cleared. */
             const cur = state.catalog.get(ob.entry.hash);
-            if (!cur || pushSignature(cur) !== pushSignature(ob.entry))
-              state.catalog.set(ob.entry.hash, ob.entry);
-            queuePush(ob.entry);
+            if (!cur) state.catalog.set(ob.entry.hash, ob.entry);
+            else if (ob.baseEntry) {
+              for (const f of Object.keys(ob.entry)) {
+                if (SERVER_OWNED_FIELDS.has(f)) continue;
+                if (JSON.stringify(ob.baseEntry[f] ?? null) !==
+                    JSON.stringify(ob.entry[f] ?? null)) cur[f] = ob.entry[f];
+              }
+            }
+            queuePush(ob.entry, true);
           }
         } }
       window.__arkpileBootStage = "merge-done";
@@ -2328,8 +2370,8 @@
         : (entry._version != null ? entry._version : null) };
   }
   window.__arkpilePushDiff = pushDiff;
-  function queuePush(entry) {
-    if (!me || applyingRemote || localClearing || !entry || !entry.hash) return;
+  function queuePush(entry, force) {
+    if (!me || (applyingRemote && !force) || localClearing || !entry || !entry.hash) return;
     const sig = pushSignature(entry);
     if (sig && ackedPushSig.get(entry.hash) === sig && !pendingPush.has(entry.hash))
       return; // server already has exactly this

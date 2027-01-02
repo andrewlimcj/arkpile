@@ -1808,7 +1808,7 @@ await test("G26 Increment1 export/restore/burst integrity", async () => {
     assert(m.test(worker), "increment1 worker missing: " + m);
   assert(!/burstReviewed === true && !e\.fav/.test(worker),
     "worker must not use fav as keeper");
-  const eligFn = worker.match(/function promoteEligibility\(row\) \{[\s\S]*?\n\}/)[0];
+  const eligFn = worker.match(/function promoteEligibility\(row, groupReviewed\) \{[\s\S]*?\n\}/)[0];
   const out = await evaluate(`(async () => {
     const d = new Date(2026, 11, 24);
     const sel = ["IMG.jpg", "IMG.jpg", "IMG-2.jpg"].map((name, i) =>
@@ -2700,11 +2700,131 @@ await test("G43 iOS refresh/update path", async () => {
     shared.indexOf("async function checkForUpdate"));
   assert(!/localStorage\.clear|indexedDB\.deleteDatabase|document\.cookie/.test(refreshFn),
     "refresh must preserve local data/session");
-  assert(/APP_VERSION = "1\.46\.44"/.test(worker) &&
-    /APP_BUILD = "20270102\.ios-refresh"/.test(worker) &&
-    /arkpile-source-build" content="20270102\.ios-refresh"/.test(index),
+  assert(/APP_VERSION = "1\.46\.45"/.test(worker) &&
+    /APP_BUILD = "20270102\.counts-reconcile"/.test(worker) &&
+    /arkpile-source-build" content="20270102\.counts-reconcile"/.test(index),
     "version/build/source marker mismatch");
   return "Refresh app in shared menu, foreground check, idle-only auto-reload, data preserved";
+});
+
+
+await test("G44 counts reconcile: signature merge, full-pull heal, burst ready", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/arkpile_counts_reconcile_v1/, /counts-reconcile-full-pull/,
+      /pushSignature\(prev\) !== pushSignature\(clean\)/,
+      /queuePush\(ob\.entry, true\)/,
+      /function queuePush\(entry, force\)/])
+    assert(m.test(shared), "counts reconcile missing: " + m);
+  const mergeFn = shared.slice(shared.indexOf("async function mergeItems"),
+    shared.indexOf("let bootPrefetch"));
+  assert(!/prev\.updated !== clean\.updated/.test(mergeFn),
+    "merge must not key change detection on entry.updated alone");
+  assert(/Provenance follows an accepted people change/.test(worker),
+    "auto-tag provenance must follow people (video invisible in Review)");
+  for (const m of [/updated: row\.updated_at \|\| entry\.updated/,
+      /entry\.updated = nowISO\(\);/,
+      /function burstGroupReviewedMap/,
+      /wholeGroupReviewed/])
+    assert(m.test(worker), "worker counts fix missing: " + m);
+  for (const m of [/also in Bursts/, /also need review/,
+      /piles overlap, so their counts don't add up/])
+    assert(m.test(index), "overlap label missing: " + m);
+  const eligFn = worker.match(/function burstGroupReviewedMap[\s\S]*?\n\}\nfunction promoteEligibility[\s\S]*?\n\}/)[0];
+  const out = await evaluate(`(() => {
+    ${eligFn}
+    const row = (hash, entry) => ({ hash, status: "staging",
+      staging_key: "staging/x", archive_key: "", delete_marked: 0,
+      entry_json: JSON.stringify(Object.assign(
+        { people: ["PersonA"], autoPeople: ["PersonA"],
+          peopleSource: "manual", autoReviewed: true, faceChecked: true,
+          burstGroup: "burst-g44", burstKeeper: false }, entry)) });
+    const mates = [row("a", { burstReviewed: true }),
+      row("b", { burstReviewed: false }), row("c", { burstReviewed: false })];
+    const map = burstGroupReviewedMap(mates);
+    const loneReviewed = promoteEligibility(mates[0],
+      map.get("burst-g44") === true);
+    const reviewedMates = mates.map(r => row(r.hash, { burstReviewed: true }));
+    const map2 = burstGroupReviewedMap(reviewedMates);
+    const groupReject = promoteEligibility(reviewedMates[0],
+      map2.get("burst-g44") === true);
+    const keeper = promoteEligibility(
+      row("k", { burstReviewed: true, burstKeeper: true }), true);
+    return { groupReviewed: map.get("burst-g44"),
+      loneEligible: loneReviewed.eligible, loneReasons: loneReviewed.reasons,
+      rejectEligible: groupReject.eligible, rejectReasons: groupReject.reasons,
+      keeperEligible: keeper.eligible };
+  })()`);
+  assert(out.groupReviewed === false && out.loneEligible === true,
+    "lone burstReviewed item must stay ready (client parity): " + JSON.stringify(out));
+  assert(out.rejectEligible === false &&
+    out.rejectReasons.includes("burst reject") && out.keeperEligible === true,
+    "whole-group reject/keeper wrong: " + JSON.stringify(out));
+  /* Seeded Sort screenshot at the exact live shape (2 Jan):
+     103 items, 68 auto-review (53 also in bursts, incl. the
+     repaired video), 21 burst groups / 80 shots, badge 95
+     unique, ready 34, needs 0. */
+  const shotOut = await evaluate(`(() => {
+    setPeople(["Kid","Tot","Pip","Jo"]);
+    const savedItems = state.items, savedCatalog = state.catalog;
+    state.items = []; state.catalog = new Map();
+    const groupSizes = [3,3,3,3,3,3,3,2,2,2,2,2,2,6,6,7,7,4,4,5,8];
+    let i = 0;
+    const add = (auto, burstGroup, status) => {
+      const hash = "g44-" + String(i).padStart(3, "0"); i++;
+      state.catalog.set(hash, sanitizeCatalogEntry({hash,
+        name: "g44-" + i + ".jpg", date: "2027-01-01T00:00:00Z",
+        people: ["Kid"], autoPeople: ["Kid"],
+        peopleSource: auto ? "auto" : "manual",
+        autoReviewed: !auto, faceChecked: true,
+        burstGroup: burstGroup || "", burstReviewed: burstGroup ? false : null,
+        status: status || "staging"}));
+    };
+    let burstAutoLeft = 53;
+    groupSizes.forEach((n, gi) => {
+      for (let k = 0; k < n; k++) {
+        const auto = burstAutoLeft > 0; if (auto) burstAutoLeft--;
+        add(auto, "burst-g44-" + gi);
+      }
+    });
+    for (let k = 0; k < 15; k++) add(true, "");
+    for (let k = 0; k < 7; k++) add(false, "");
+    add(false, "", "archived");
+    const c = pileCounts();
+    document.querySelectorAll("#g39-shot,#g41-shot,.toast,#toast").forEach(el => el.remove());
+    document.querySelectorAll(".screen").forEach(el =>
+      el.classList.toggle("hidden", el.id !== "view-sort"));
+    document.querySelector("#panel-piles")?.classList.remove("hidden");
+    gotoStep("piles"); renderPiles();
+    const text = document.querySelector("#panel-piles")?.innerText || "";
+    const badge = document.querySelector("#nav-sort-badge")?.textContent || "";
+    const result = {total: c.total, needs: c.needs.length,
+      autoreview: c.autoreview.length, burstGroups: c.burstGroupsLeft.length,
+      burstShots: c.bursts.length, ready: c.ready.length,
+      checks: checksTotal(c), badge, text};
+    window.__g44Restore = () => { state.items = savedItems;
+      state.catalog = savedCatalog; };
+    return result;
+  })()`);
+  assert(shotOut.total === 103 && shotOut.needs === 0 &&
+    shotOut.autoreview === 68 && shotOut.burstGroups === 21 &&
+    shotOut.burstShots === 80 && shotOut.ready === 34 &&
+    shotOut.checks === 95 && shotOut.badge === "95",
+    "seeded counts wrong: " + JSON.stringify(shotOut));
+  assert(/53 also in Bursts/.test(shotOut.text) &&
+    /53 also need review/.test(shotOut.text) &&
+    /95 items need a check/.test(shotOut.text) &&
+    /piles overlap/.test(shotOut.text),
+    "overlap labels missing from Sort: " + shotOut.text.slice(0, 600));
+  await new Promise(r => setTimeout(r, 600));
+  const shotDir = join(HERE, "screenshots");
+  mkdirSync(shotDir, {recursive:true});
+  const shot = await page("Page.captureScreenshot", {format:"png"});
+  writeFileSync(join(shotDir, "counts-reconcile-v14645.png"),
+    Buffer.from(shot.result.data, "base64"));
+  await evaluate(`window.__g44Restore && window.__g44Restore()`);
+  return "68 review + 80 burst shots - 53 overlap = 95 badge, ready34, screenshot saved";
 });
 
 const failed = results.filter(r => !r.ok);
