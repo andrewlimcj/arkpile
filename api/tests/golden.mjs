@@ -167,6 +167,8 @@
       v1.46.43. Shared-pill Refresh app + foreground/pageshow/
       focus update check; auto-reload only when idle, once per
       build; clears Cache Storage/SW only, never local data.
+   G46 Animation polish (approved mock): 11 proposals presentation
+      only, counts instant, keeper != favourite, reduced motion.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -2700,9 +2702,9 @@ await test("G43 iOS refresh/update path", async () => {
     shared.indexOf("async function checkForUpdate"));
   assert(!/localStorage\.clear|indexedDB\.deleteDatabase|document\.cookie/.test(refreshFn),
     "refresh must preserve local data/session");
-  assert(/APP_VERSION = "1\.46\.46"/.test(worker) &&
-    /APP_BUILD = "20270102\.outbox-merge"/.test(worker) &&
-    /arkpile-source-build" content="20270102\.outbox-merge"/.test(index),
+  assert(/APP_VERSION = "1\.46\.47"/.test(worker) &&
+    /APP_BUILD = "20270102\.animation-polish"/.test(worker) &&
+    /arkpile-source-build" content="20270102\.animation-polish"/.test(index),
     "version/build/source marker mismatch");
   return "Refresh app in shared menu, foreground check, idle-only auto-reload, data preserved";
 });
@@ -2866,6 +2868,296 @@ await test("G45 stale outbox must not merge-skip reviewed row", async () => {
   assert(out.stale.length === 0 && JSON.stringify(out.edited) === '["fav"]',
     "outbox changed-fields wrong: " + JSON.stringify(out));
   return "stale outbox cleared, field-level merge, conflict adopts into catalog";
+});
+
+await test("G46 animation polish: mock motion, flows unchanged", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  for (const m of [/--ease-out:cubic-bezier\(0\.23,1,0\.32,1\)/,
+      /--ease-in-out:cubic-bezier\(0\.77,0,0\.175,1\)/,
+      /--ease-drawer:cubic-bezier\(0\.32,0\.72,0,1\)/,
+      /ark-tag-next 120ms/, /ark-sheet-in var\(--d-sheet\) var\(--ease-drawer\)/,
+      /ark-heartbeat 1\.2s/, /transition:transform 400ms ease,opacity 400ms ease/,
+      /nav-pill\{transition:transform var\(--d-screen\) var\(--ease-in-out\)/,
+      /ark-promoting \.ready-tile/, /prefers-reduced-motion:reduce/])
+    assert(m.test(index), "animation polish missing: " + m);
+  for (const m of [/sharedMenuIn 160ms cubic-bezier\(0\.23,1,0\.32,1\)/,
+      /sharedPulse 1\.2s ease-in-out/, /sharedToastIn 400ms ease/,
+      /ark-promoting/, /ark-promote-complete/])
+    assert(m.test(shared), "shared animation polish missing: " + m);
+  assert(!/requestAnimationFrame\(frame\)/.test(index.slice(
+    index.indexOf("function animateCounts"), index.indexOf("const nextFrame"))),
+    "counts must swap instantly, never tween");
+
+  const out = await evaluate(`(async () => {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const cs = el => getComputedStyle(el);
+    setPeople(["Kid","Tot","Pip","Jo"]);
+    const savedItems = state.items, savedCatalog = state.catalog;
+    const thumb = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+
+    /* counts instant */
+    const countHost = document.createElement("div");
+    countHost.innerHTML = '<span data-count-key="g46" data-count="68">68</span>';
+    document.body.appendChild(countHost);
+    animateCounts(countHost);
+    countHost.firstChild.dataset.count = "67";
+    animateCounts(countHost);
+    const count = {text:countHost.firstChild.textContent,
+      changed:countHost.firstChild.classList.contains("count-changed"),
+      anim:cs(countHost.firstChild).animationName};
+    countHost.remove();
+
+    /* Sort stagger once, never on return */
+    window.__arkpileSortStaggerDone = false;
+    document.querySelectorAll(".screen").forEach(el =>
+      el.classList.toggle("hidden", el.id !== "view-sort"));
+    gotoStep("piles");
+    const staggerFirst = document.querySelectorAll("#panel-piles .stagger-in").length;
+    const staggerEl = document.querySelector("#panel-piles .stagger-in");
+    const staggerStyle = staggerEl ? {name:cs(staggerEl).animationName,
+      dur:cs(staggerEl).animationDuration} : {};
+    await wait(800);
+    gotoStep("add"); gotoStep("piles");
+    const staggerReturn = document.querySelectorAll("#panel-piles .stagger-in").length;
+
+    /* Add heartbeat + newly-done check pop only */
+    const pulse = document.createElement("span"); pulse.className = "bs-pulse";
+    document.body.appendChild(pulse);
+    const pulseStyle = {name:cs(pulse).animationName, dur:cs(pulse).animationDuration};
+    pulse.remove();
+    const surface = document.createElement("div");
+    const stageHTML = states => '<ul class="bs-stages">' + states.map(s =>
+      '<li class="' + s + '"><span class="bs-stage-icon">✓</span></li>').join("") + '</ul>';
+    surface.innerHTML = stageHTML(["done","active","pending","pending"]);
+    document.body.appendChild(surface); bindBatchSurface(surface);
+    const popBefore = surface.querySelectorAll(".just-done").length;
+    surface.innerHTML = stageHTML(["done","done","pending","pending"]);
+    bindBatchSurface(surface);
+    const popNew = surface.querySelectorAll(".just-done").length;
+    surface.innerHTML = stageHTML(["done","done","pending","pending"]);
+    bindBatchSurface(surface);
+    const popReplay = surface.querySelectorAll(".just-done").length;
+    surface.remove();
+
+    /* Tag advance + correction sheet computed motion */
+    const preview = document.querySelector("#preview");
+    preview.className = "preview tag-stage slide-next";
+    preview.innerHTML = '<div id="g46-tag-child">photo</div>';
+    const tagChild = document.querySelector("#g46-tag-child");
+    const tagStyle = {name:cs(tagChild).animationName, dur:cs(tagChild).animationDuration};
+    const sheet = document.createElement("div");
+    sheet.className = "face-picker-panel"; sheet.textContent = "Who?";
+    document.body.appendChild(sheet);
+    const sheetStyle = {name:cs(sheet).animationName, dur:cs(sheet).animationDuration,
+      timing:cs(sheet).animationTimingFunction};
+    sheet.remove();
+
+    /* Bursts: keeper settles, favourite untouched */
+    const mkItem = (i) => ({id:"g46b"+i, hash:("g46burst"+i).padEnd(64,"0"),
+      name:"g46-"+i+".jpg", size:1000, type:"image/jpeg", isVideo:false,
+      isHeic:false, date:new Date(2027,0,1,0,0,i), dateSource:"file date",
+      url:thumb, people:["Kid"], autoPeople:["Kid"], peopleSource:"manual",
+      noPeople:false, legacyFamily:false, fav:false, del:false,
+      burstKeeper:false, burstId:"g46-burst", burstGroup:"g46-burst",
+      burstReviewed:false, keeper:0, notes:"", faceChecked:true,
+      autoReviewed:true, dismissedFaces:[], faceResults:null,
+      suggestedPeople:[], suggestionNote:""});
+    state.items = [mkItem(0), mkItem(1), mkItem(2)];
+    state.catalog = new Map(state.items.map(it => [it.hash,
+      sanitizeCatalogEntry({...it, date:it.date.toISOString(), status:"staging"})]));
+    state.items.forEach(it => state.previews.set(it.hash, thumb));
+    openBurstReview();
+    document.querySelector('[data-burst-keep="g46b1"]').click();
+    await wait(300);
+    const keeperCard = document.querySelector(".burst-card.is-keeper");
+    const rejectCard = document.querySelector(".burst-card.is-reject");
+    const burst = {keeper:state.items[1].burstKeeper, fav:state.items[1].fav,
+      reviewed:state.items.every(x => x.burstReviewed),
+      keeperTransform:keeperCard ? cs(keeperCard).transform : "",
+      rejectOpacity:rejectCard ? cs(rejectCard).opacity : "",
+      rejectTransform:rejectCard ? cs(rejectCard).transform : "",
+      badge:!!document.querySelector(".keeper-tag")};
+
+    /* Viewer grows from tile, close returns focus */
+    const row = sanitizeCatalogEntry({hash:"g46viewer".padEnd(64,"0"),
+      name:"g46-viewer.jpg", date:"2027-01-01T00:00:00Z", people:["Kid"],
+      autoPeople:["Kid"], peopleSource:"manual", autoReviewed:true,
+      faceChecked:true, status:"archived"});
+    state.catalog.set(row.hash, row); state.previews.set(row.hash, thumb);
+    const tile = document.createElement("button");
+    tile.textContent = "tile";
+    tile.style.cssText = "position:fixed;left:20px;top:120px;width:80px;height:80px;z-index:9999";
+    document.body.appendChild(tile); tile.focus();
+    openViewer([row.hash], row.hash, tile);
+    const viewerCard = document.querySelector("#viewer-card");
+    const viewer = {name:cs(viewerCard).animationName,
+      dur:cs(viewerCard).animationDuration,
+      origin:cs(viewerCard).transformOrigin,
+      open:!document.querySelector("#viewer").classList.contains("hidden")};
+    closeViewer();
+    viewer.closed = document.querySelector("#viewer").classList.contains("hidden");
+    viewer.focusBack = document.activeElement === tile;
+    tile.remove();
+
+    /* Promote tiles gather and return on failure class removal */
+    const ready = document.createElement("div");
+    ready.innerHTML = '<div class="ready-grid">' + Array.from({length:6},(_,i) =>
+      '<div class="ready-cell"><button class="ready-tile">ready ' + i + '</button></div>').join("") + '</div>' +
+      '<button id="btn-shared-promote">Promote</button>';
+    document.body.appendChild(ready);
+    document.documentElement.classList.add("ark-promoting");
+    const readyTile = ready.querySelector(".ready-tile");
+    const promoteDur = cs(readyTile).transitionDuration;
+    await wait(560);
+    const promoteGathered = {opacity:cs(readyTile).opacity, transform:cs(readyTile).transform};
+    document.documentElement.classList.remove("ark-promoting");
+    document.documentElement.classList.add("ark-promote-complete");
+    const promoteGreen = cs(ready.querySelector("#btn-shared-promote")).backgroundColor;
+    document.documentElement.classList.remove("ark-promote-complete");
+    await wait(560);
+    const promoteReturned = cs(readyTile).opacity;
+    ready.remove();
+
+    /* Toast retargets in place, exits downward (G44 removed it) */
+    if (!document.querySelector("#toast")) {
+      const t = document.createElement("div");
+      t.id = "toast"; t.className = "toast hidden"; t.setAttribute("role","status");
+      document.body.appendChild(t);
+    }
+    toast("first", 10000); await wait(460);
+    const toastEl = document.querySelector("#toast");
+    const toastFirst = {text:toastEl.textContent, dur:cs(toastEl).transitionDuration,
+      transform:cs(toastEl).transform};
+    toast("second", 20);
+    const toastSecondText = toastEl.textContent;
+    await wait(520);
+    const toastExit = {hidden:toastEl.classList.contains("hidden"),
+      transform:cs(toastEl).transform, height:toastEl.offsetHeight};
+
+    /* Bottom nav: indicator only, content instant */
+    document.querySelector('[data-nav="memories"]').click();
+    const pill = document.querySelector(".bottom-nav .nav-pill");
+    const nav = {current:document.querySelector('[data-nav="memories"]').getAttribute("aria-current"),
+      memoriesVisible:!document.querySelector("#view-memories").classList.contains("hidden"),
+      pillDur:cs(pill).transitionDuration, pillTiming:cs(pill).transitionTimingFunction,
+      badgeAnim:cs(document.querySelector("#nav-sort-badge")).animationName};
+    document.querySelector('[data-nav="sort"]').click();
+
+    /* Faces rows capped stagger */
+    gotoStep("add"); renderFaceRefs(); renderFaceSetup();
+    const refBoxes = Array.from(document.querySelectorAll("#face-refs .ref-box"));
+    const faces = {rows:refBoxes.length,
+      delays:refBoxes.map(el => cs(el).animationDelay),
+      dur:refBoxes[0] ? cs(refBoxes[0]).animationDuration : ""};
+
+    state.items = savedItems; state.catalog = savedCatalog;
+    return {count, staggerFirst, staggerStyle, staggerReturn, pulseStyle,
+      popBefore, popNew, popReplay, tagStyle, sheetStyle, burst, viewer,
+      promoteDur, promoteGathered, promoteGreen, promoteReturned,
+      toastFirst, toastSecondText, toastExit, nav, faces};
+  })()`);
+  assert(out.count.text === "67" && !out.count.changed && out.count.anim === "none",
+    "count not instant: " + JSON.stringify(out.count));
+  assert(out.staggerFirst > 0 && out.staggerStyle.name === "ark-rise-10" &&
+    out.staggerStyle.dur === "0.24s" && out.staggerReturn === 0,
+    "Sort stagger wrong/replayed: " + JSON.stringify(out));
+  assert(out.pulseStyle.name === "ark-heartbeat" && out.pulseStyle.dur === "1.2s" &&
+    out.popBefore === 0 && out.popNew === 1 && out.popReplay === 0,
+    "upload heartbeat/check pop wrong: " + JSON.stringify(out));
+  assert(out.tagStyle.name === "ark-tag-next" && out.tagStyle.dur === "0.12s",
+    "Tag advance wrong: " + JSON.stringify(out.tagStyle));
+  assert(out.sheetStyle.name === "ark-sheet-in" && out.sheetStyle.dur === "0.32s" &&
+    /0\.32, 0\.72, 0, 1/.test(out.sheetStyle.timing),
+    "correction sheet wrong: " + JSON.stringify(out.sheetStyle));
+  assert(out.burst.keeper && !out.burst.fav && out.burst.reviewed && out.burst.badge &&
+    /matrix\(1\.02/.test(out.burst.keeperTransform) &&
+    out.burst.rejectOpacity === "0.78" && /matrix\(0\.98/.test(out.burst.rejectTransform),
+    "burst keeper wrong: " + JSON.stringify(out.burst));
+  assert(out.viewer.open && out.viewer.closed && out.viewer.focusBack &&
+    out.viewer.name === "ark-viewer-in" && out.viewer.dur === "0.24s" &&
+    !/^50% 50%$/.test(out.viewer.origin),
+    "viewer origin/close wrong: " + JSON.stringify(out.viewer));
+  assert(/0\.48s/.test(out.promoteDur) && out.promoteGathered.opacity === "0" &&
+    /matrix\(0\.5/.test(out.promoteGathered.transform) &&
+    out.promoteReturned === "1" && /rgb\(46, 107, 79\)/.test(out.promoteGreen),
+    "promote gather/return/green wrong: " + JSON.stringify(out));
+  assert(out.toastFirst.text === "first" && /0\.4s/.test(out.toastFirst.dur) &&
+    out.toastSecondText === "second" && out.toastExit.hidden &&
+    out.toastExit.height > 0,
+    "toast wrong: " + JSON.stringify(out));
+  assert(out.nav.current === "page" && out.nav.memoriesVisible &&
+    out.nav.pillDur === "0.24s" && /0\.77, 0, 0\.175, 1/.test(out.nav.pillTiming) &&
+    out.nav.badgeAnim === "none",
+    "bottom nav wrong: " + JSON.stringify(out.nav));
+  assert(out.faces.rows === 4 && out.faces.dur === "0.24s" &&
+    JSON.stringify(out.faces.delays) === JSON.stringify(["0s","0.045s","0.09s","0.135s"]),
+    "Faces stagger wrong: " + JSON.stringify(out.faces));
+
+  /* Reduced motion: opacity/instant variants, no travel/pulse */
+  await page("Emulation.setEmulatedMedia", {features:[
+    {name:"prefers-reduced-motion", value:"reduce"}]});
+  const reduced = await evaluate(`(() => {
+    const cs = el => getComputedStyle(el);
+    const pulse = document.createElement("span"); pulse.className = "bs-pulse";
+    const sheet = document.createElement("div"); sheet.className = "face-picker-panel";
+    document.body.append(pulse, sheet);
+    const preview = document.querySelector("#preview");
+    preview.className = "preview tag-stage slide-next";
+    preview.innerHTML = '<div id="g46-reduced-tag">photo</div>';
+    const result = {
+      pulseAnim:cs(pulse).animationName,
+      sheetAnim:cs(sheet).animationName,
+      tagAnim:cs(document.querySelector("#g46-reduced-tag")).animationName,
+      pillDur:cs(document.querySelector(".bottom-nav .nav-pill")).transitionDuration,
+      toastProp:cs(document.querySelector("#toast")).transitionProperty};
+    pulse.remove(); sheet.remove();
+    return result;
+  })()`);
+  await page("Emulation.setEmulatedMedia", {features:[]});
+  assert(reduced.pulseAnim === "none" && reduced.sheetAnim === "ui-fade" &&
+    reduced.tagAnim === "none" && reduced.pillDur === "0s" &&
+    reduced.toastProp === "opacity",
+    "reduced motion wrong: " + JSON.stringify(reduced));
+
+  /* Screenshot proof: Sort cold-start frame + settled frame */
+  await evaluate(`(() => {
+    /* realistic live shape: 103 / review68 / bursts21x80 / badge95 */
+    setPeople(["Kid","Tot","Pip","Jo"]);
+    state.items = []; state.catalog = new Map();
+    const sizes = [3,3,3,3,3,3,3,2,2,2,2,2,2,6,6,7,7,4,4,5,8];
+    let i = 0, burstAuto = 53;
+    const add = (auto, group, status) => {
+      const hash = "g46s-" + String(i).padStart(3,"0"); i++;
+      state.catalog.set(hash, sanitizeCatalogEntry({hash,
+        name:"g46s-"+i+".jpg", date:"2027-01-01T00:00:00Z",
+        people:["Kid"], autoPeople:["Kid"],
+        peopleSource:auto ? "auto" : "manual", autoReviewed:!auto,
+        faceChecked:true, burstGroup:group || "",
+        burstReviewed:group ? false : null, status:status || "staging"}));
+    };
+    sizes.forEach((n,gi) => { for (let k=0;k<n;k++) {
+      const auto = burstAuto > 0; if (auto) burstAuto--;
+      add(auto, "burst-g46s-"+gi); }});
+    for (let k=0;k<15;k++) add(true,"");
+    for (let k=0;k<7;k++) add(false,"");
+    add(false,"","archived");
+    window.__arkpileSortStaggerDone = false;
+    document.querySelectorAll(".screen").forEach(el =>
+      el.classList.toggle("hidden", el.id !== "view-sort"));
+    gotoStep("piles"); renderPiles();
+  })()`);
+  await new Promise(r => setTimeout(r, 90));
+  const shotDir = join(HERE, "screenshots");
+  mkdirSync(shotDir, {recursive:true});
+  let shot = await page("Page.captureScreenshot", {format:"png"});
+  writeFileSync(join(shotDir, "animation-polish-sort-frame-v14647.png"),
+    Buffer.from(shot.result.data, "base64"));
+  await new Promise(r => setTimeout(r, 900));
+  shot = await page("Page.captureScreenshot", {format:"png"});
+  writeFileSync(join(shotDir, "animation-polish-sort-settled-v14647.png"),
+    Buffer.from(shot.result.data, "base64"));
+  return "11 proposals computed+behavioural, counts instant, keeper!=fav, reduced ok, screenshots saved";
 });
 
 const failed = results.filter(r => !r.ok);

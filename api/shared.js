@@ -154,14 +154,16 @@
       padding:6px 10px;cursor:pointer}
     #shared-bar button.ghost{background:transparent;color:#3e7c59}
     #shared-bar:not(.open) button{display:none}
-    #shared-bar.open{flex-direction:column;align-items:stretch;border-radius:20px;padding:14px;min-width:220px;max-width:calc(100vw - 32px)}
+    #shared-bar.open{flex-direction:column;align-items:stretch;border-radius:20px;padding:14px;min-width:220px;max-width:calc(100vw - 32px);
+      transform-origin:top right;animation:sharedMenuIn 160ms cubic-bezier(0.23,1,0.32,1) both}
+    @keyframes sharedMenuIn{from{opacity:0;transform:scale(.95) translateY(-4px)}to{opacity:1;transform:none}}
     #shared-bar.open button{display:block;width:100%;padding:12px 14px;font-size:15px;text-align:left}
     #shared-bar.open #sh-refs{background:#3e7c59;color:#fff}
     #shared-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     #shared-bar .dot{width:7px;height:7px;border-radius:50%;background:#3e7c59;flex:none}
-    #shared-bar .dot.busy{background:#d99a3d;animation:sharedPulse 1s infinite alternate}
+    #shared-bar .dot.busy{background:#d99a3d;animation:sharedPulse 1.2s ease-in-out infinite}
     @keyframes sharedFade{from{opacity:0}to{opacity:1}}
-    @keyframes sharedPulse{from{opacity:.4}to{opacity:1}}
+    @keyframes sharedPulse{0%,100%{opacity:1}50%{opacity:.35}}
     #shared-overlay{position:fixed;inset:0;z-index:10000;background:#f7f2e7;display:flex;
       align-items:center;justify-content:center;padding:20px;font-family:inherit}
     #shared-overlay .card{background:#fffdf6;border:1px solid #e2d5b8;border-radius:20px;max-width:380px;
@@ -176,7 +178,9 @@
     #shared-overlay .err{color:#b5452f;min-height:20px;font-size:13px}
     #shared-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 150px);
       z-index:9000;background:#3d3627;color:#fff8e8;border-radius:12px;padding:10px 16px;
-      font:600 13.5px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:92vw;text-align:center}
+      font:600 13.5px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:92vw;text-align:center;
+      animation:sharedToastIn 400ms ease both}
+    @keyframes sharedToastIn{from{opacity:0;transform:translate(-50%,150%)}to{opacity:1;transform:translate(-50%,0)}}
     #shared-statusbar{position:fixed;left:50%;transform:translateX(-50%);
       bottom:calc(env(safe-area-inset-bottom,0px) + 96px);z-index:8999;width:min(92vw,520px);box-sizing:border-box;
       background:var(--surface,#fffdf6);border:1px solid var(--line,#e2d5b8);border-radius:999px;
@@ -185,7 +189,7 @@
       overflow:hidden;pointer-events:none}
     #shared-statusbar.show{display:flex}
     #shared-statusbar .fill{position:absolute;inset:0;width:0;background:rgba(62,124,89,.16);
-      transition:width .35s ease}
+      transition:width .35s linear}
     #shared-statusbar.failed .fill{background:rgba(181,69,47,.14);width:100%}
     #shared-statusbar .label{position:relative;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     #shared-statusbar button{position:relative;pointer-events:auto;border:0;border-radius:999px;
@@ -200,7 +204,10 @@
     #viewer-sync-state{font:600 13px inherit;color:#3e7c59;margin-top:2px}
     #viewer-sync-state.local-only{color:#b5452f}
     @media (max-width:380px){#shared-bar{font-size:10.5px;right:12px;max-width:42vw}#sh-version{display:none}}
-    @media (prefers-reduced-motion:reduce){#shared-bar{animation:none}#shared-bar .dot.busy{animation:none}
+    @media (prefers-reduced-motion:reduce){#shared-bar{animation:none}
+      #shared-bar.open{animation:sharedFade 160ms ease both}
+      #shared-bar .dot.busy{animation:none}
+      #shared-banner{animation:sharedFade 240ms ease both}
       #shared-statusbar .fill{transition:none}}`;
   document.head.appendChild(css);
   try { if (localStorage.getItem("arkpile_session_known")) document.documentElement.classList.add("arkpile-shared-known"); } catch (e) {}
@@ -3839,17 +3846,23 @@
     const status = host.querySelector("#shared-promote-status");
     const promoteBtn = host.querySelector("#btn-shared-promote");
     if (promoteBtn) promoteBtn.onclick = async () => {
-      promoteBusy = true; renderSharedPromote();
+      promoteBusy = true;
+      document.documentElement.classList.add("ark-promoting"); /* presentation only */
+      renderSharedPromote();
       const aid = window.__arkpileNewActivity("promote");
       beacon("promote-start", "eligible=" + eligible, true, aid);
       try {
         const out = await api("/api/promote", { method: "POST", body: "{}", activityId: aid });
         beacon("promote-done", "promoted=" + out.promoted + " skipped=" + out.skipped, true, aid);
+        document.documentElement.classList.remove("ark-promoting");
+        document.documentElement.classList.add("ark-promote-complete");
+        setTimeout(() => document.documentElement.classList.remove("ark-promote-complete"), 700);
         banner("Promoted " + out.promoted + " to Glacier ✓" +
           (out.unreviewed_auto ? " · " + out.unreviewed_auto + " unreviewed auto-tags excluded" : "") +
           (out.unchecked_faces ? " · " + out.unchecked_faces + " not face-checked yet, excluded" : ""), 6000);
         await pull(false).catch(() => {});
       } catch (e) { beacon("promote-fail", friendly(e), true, aid);
+        document.documentElement.classList.remove("ark-promoting");
         banner("Promote failed — " + friendly(e), 6000); }
       promoteBusy = false; renderSharedPromote();
       try { renderLibrary(true); renderPiles(); } catch (e) {}

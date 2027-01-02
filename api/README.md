@@ -499,3 +499,15 @@ pushes the merged catalog entry diffed against the server copy,
 conflict adoption writes into catalog + in-tab item (not just the
 replayed snapshot), and counts-reconcile v2 forces one more full
 pull to heal watermarks already past the skipped row. Golden G45.
+
+Animation polish (v1.46.47): approved ArkPile Animation Mockups
+implemented presentation-only — Sort cold-start stagger once,
+upload heartbeat/linear bars/newly-done check pop, Tag 120ms
+advance, correction-sheet drawer rise, Bursts keeper settle,
+Promote ready-tile gather with green only after archive confirm,
+Library-to-Viewer tile origin (video fade-only), shared-pill menu
+grow + busy heartbeat, toast rise/retarget, bottom-nav indicator
+only, Faces four-row stagger. Counts swap instantly, no hover
+lift, reduced-motion variants throughout. No functional, data,
+sync, upload, tagging, Promote, navigation or copy changes;
+drag/swipe dismiss gestures were not added. Golden G46.

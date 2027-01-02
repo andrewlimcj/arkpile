@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="arkpile-source-build" content="20270102.outbox-merge">
+<meta name="arkpile-source-build" content="20270102.animation-polish">
 <!-- Network lockdown: everything this page needs is bundled with it.
      No third-party code, fonts or models are fetched, and the browser is
      told to refuse connections anywhere else — photo/face/tag data cannot
@@ -3173,6 +3173,109 @@ html.arkpile-shared-mode #export-stats{display:none}
 .viewer-media:has(.video-readd) .show-original-btn,
 .preview:has(.video-readd) .show-original-btn{bottom:auto;top:12px;left:12px;right:auto}
 #people-setup-card:not([hidden])~#btn-add-enrol{display:none}
+
+/* ===== v1.46.47 animation polish (approved mock, presentation only) =====
+   Existing layout/copy/design unchanged. Transform+opacity only;
+   counts instant; no hover lift; rapid Tag/nav content never gated. */
+:root{--ease-out:cubic-bezier(0.23,1,0.32,1);
+  --ease-in-out:cubic-bezier(0.77,0,0.175,1);
+  --ease-drawer:cubic-bezier(0.32,0.72,0,1)}
+@keyframes ark-rise-10{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes ark-tag-next{from{opacity:0;transform:translateX(6px)}to{opacity:1;transform:none}}
+@keyframes ark-tag-prev{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+@keyframes ark-sheet-in{from{opacity:.6;transform:translateY(105%)}to{opacity:1;transform:none}}
+@keyframes ark-sheet-centred{from{opacity:.6;transform:translate(-50%,105%)}to{opacity:1;transform:translateX(-50%)}}
+@keyframes ark-viewer-in{from{opacity:0;transform:scale(.55)}to{opacity:1;transform:none}}
+@keyframes ark-heartbeat{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes ark-check-pop{from{transform:scale(.9)}to{transform:scale(1)}}
+@keyframes ark-keeper-badge{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:scale(1)}}
+/* 01 Sort: cold-start stagger only (JS marks first piles entry) */
+#panel-piles .stagger-in{animation:ark-rise-10 var(--d-screen) var(--ease-out) both;
+  animation-delay:calc(var(--i,0)*45ms)}
+/* 02 Add/upload: heartbeat + linear data bars; green only phase-complete */
+.bs-pulse{animation:ark-heartbeat 1.2s ease-in-out infinite}
+.bs-main-track i,.bs-stage-bar i,.prep-bar i{transition:width .5s linear}
+.bs-stage-icon.just-done{animation:ark-check-pop 200ms var(--ease-out) both}
+/* 03 Tag advance: 120ms incoming crossfade/nudge, never slide/flip */
+.preview.slide-next>*:not(.video-wrap){animation:ark-tag-next 120ms var(--ease-out) both}
+.preview.slide-prev>*:not(.video-wrap){animation:ark-tag-prev 120ms var(--ease-out) both}
+.who{transition:transform 140ms var(--ease-out),background-color .16s ease,
+  border-color .16s ease,color .16s ease}
+.who:active{transform:scale(.96)}
+/* 04 correction sheet: drawer rise + backdrop same beat (existing close) */
+#face-picker:not(.hidden){animation:ui-fade 260ms var(--ease-out) both}
+.face-picker-panel,.fp-card{animation:ark-sheet-in var(--d-sheet) var(--ease-drawer) both}
+.sheet.open{animation:ark-sheet-centred var(--d-sheet) var(--ease-drawer) both}
+/* 05 Bursts keeper settles; keeper is not favourite */
+.burst-card{transition:transform 200ms var(--ease-out),opacity 200ms var(--ease-out),
+  border-color .18s ease,background-color .18s ease}
+.burst-card.is-keeper{transform:scale(1.02)}
+.burst-card.is-reject{opacity:.78;transform:scale(.98)}
+@starting-style{
+  #burst-review.burst-settling .burst-card.is-keeper{transform:scale(.98);opacity:.82}
+  #burst-review.burst-settling .burst-card.is-reject{transform:scale(1);opacity:1}
+}
+#burst-review.burst-settling .keeper-tag{animation:ark-keeper-badge 180ms var(--ease-out) both}
+/* 06 Promote: ready tiles gather while existing copy runs; failure
+   removes the class and tiles transition back. Green only post-confirm. */
+.ready-tile{transition:transform 480ms var(--ease-in-out),opacity 480ms var(--ease-in-out)}
+html.ark-promoting .ready-tile{opacity:0;transform:translateY(36px) scale(.5)}
+html.ark-promoting .ready-cell:nth-child(2) .ready-tile{transition-delay:40ms}
+html.ark-promoting .ready-cell:nth-child(3) .ready-tile{transition-delay:80ms}
+html.ark-promoting .ready-cell:nth-child(4) .ready-tile{transition-delay:120ms}
+html.ark-promoting .ready-cell:nth-child(5) .ready-tile{transition-delay:160ms}
+html.ark-promoting .ready-cell:nth-child(6) .ready-tile{transition-delay:200ms}
+html.ark-promote-complete #btn-shared-promote{background:var(--green);border-color:var(--green);color:#fff}
+/* 07 Library -> Viewer from tapped tile; video stays fade-only */
+#viewer:not(.hidden) .viewer-card{animation:ark-viewer-in var(--d-screen) var(--ease-out) both;
+  transform-origin:var(--viewer-origin-x,50%) var(--viewer-origin-y,50%)}
+#viewer:not(.hidden) .viewer-card:has(video){animation:ui-fade var(--d-screen) var(--ease-out) both}
+/* 09 toast rises/exits downward, retargets in place */
+.toast{animation:none;transition:transform 400ms ease,opacity 400ms ease}
+.toast.hidden{transform:translate(-50%,150%)}
+.toast:not(.hidden){transform:translate(-50%,0)}
+/* 10 bottom nav: only indicator moves; content/labels/badge instant */
+.bottom-nav .nav-pill{transition:transform var(--d-screen) var(--ease-in-out)}
+.bottom-nav .nav-btn .ic,.bottom-nav .nav-btn .nav-label,
+.bottom-nav .nav-btn[aria-current="page"] .ic,
+.bottom-nav .nav-btn[aria-current="page"] .nav-label,
+.bottom-nav .nav-btn:active .ic{transform:none}
+.bottom-nav .nav-btn .ic,.bottom-nav .nav-btn .nav-label{transition:opacity var(--d-screen) ease}
+.screen-in-next,.screen-in-prev,.screen-in-fade,
+#view-sort.panel-in-prev,#view-library.panel-in-next{animation:none}
+.nav-badge,.nav-badge.badge-pop{animation:none}
+/* 11 Faces: four person rows settle once; counts instant */
+#face-refs .ref-box{animation:ark-rise-10 var(--d-screen) var(--ease-out) both}
+#face-refs .ref-box:nth-child(2){animation-delay:45ms}
+#face-refs .ref-box:nth-child(3){animation-delay:90ms}
+#face-refs .ref-box:nth-child(n+4){animation-delay:135ms}
+#face-status .progress>div{transition:width 1100ms var(--ease-in-out)}
+/* deliberately not animated: counts, hover lift; press instead */
+.count-changed,.count-pop,.hero-count-pop,.count-tick{animation:none}
+.pile{transition:border-color var(--d-screen) ease,background-color .25s ease,
+  transform 140ms var(--ease-out)}
+.pile:active:not(:disabled),.mem-card:active,.memory-card:active{transform:scale(.97)}
+@media(hover:hover) and (pointer:fine){
+  .mem-card:hover,.memory-card:hover,.mini-mem:hover{transform:none}
+}
+@media(prefers-reduced-motion:reduce){
+  #panel-piles .stagger-in,#face-refs .ref-box{animation:ui-fade var(--d-screen) ease both!important;
+    animation-delay:0s!important}
+  .bs-pulse,.bs-dots i{animation:none!important}
+  .bs-main-track i,.bs-stage-bar i,.prep-bar i,#face-status .progress>div{transition:none!important}
+  .preview.slide-next>*,.preview.slide-prev>*{animation:none!important}
+  .face-picker-panel,.fp-card,.sheet.open{animation:ui-fade var(--d-screen) ease both!important}
+  .burst-card.is-keeper,.burst-card.is-reject{transform:none}
+  .burst-card{transition:opacity 200ms ease!important}
+  #burst-review.burst-settling .keeper-tag{animation:ui-fade 180ms ease both!important}
+  .ready-tile{transition:opacity 240ms ease!important}
+  html.ark-promoting .ready-tile{transform:none;transition-delay:0s}
+  #viewer:not(.hidden) .viewer-card{animation:ui-fade var(--d-screen) ease both!important}
+  .toast{transition:opacity 240ms ease!important}
+  .toast.hidden{transform:translate(-50%,0)}
+  .bottom-nav .nav-pill{transition:none!important}
+  .pile:active:not(:disabled),.mem-card:active,.memory-card:active,.who:active{transform:none}
+}
 </style>
 
 </head>
@@ -3597,7 +3700,7 @@ function downloadBlob(blob,name){const a=document.createElement("a");a.href=URL.
 const reducedMotion=()=>window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 /* entrance stagger: run once when a screen is entered, never on tap re-renders */
 function staggerIn(scope,selector){
-  if(!scope||!selector||reducedMotion())return;
+  if(!scope||!selector)return; /* CSS owns reduced-motion variant */
   Array.from(scope.querySelectorAll(selector)).slice(0,14).forEach((el,i)=>{
     el.style.setProperty("--i",Math.min(i,8));
     el.classList.add("stagger-in");
@@ -3622,36 +3725,19 @@ function countPopAllowed(key){
 /* counts tween + pop when they change between renders (tabular figures,
    so the width never jitters); first sight of a count stays still, and
    rapid-fire changes (bulk upload) set the number with no animation */
-const prevCounts=new Map(),countTweenSeq=new Map();
+const prevCounts=new Map();
 function animateCounts(scope){
   if(!scope)return;
   scope.querySelectorAll("[data-count-key]").forEach(el=>{
     const key=el.dataset.countKey,val=Number(el.dataset.count)||0;
     const prev=prevCounts.get(key);
-    /* Reserve the wider digit width so a tween (99->100, 100->99)
-       never reflows into / overlaps neighbouring label or unit. */
+    /* Counts swap instantly (approved animation mock): reserve the
+       wider digit width so 99->100 never reflows neighbouring text. */
     el.style.minWidth=Math.max(String(val).length,
       prev==null?0:String(prev).length)+"ch";
     prevCounts.set(key,val);
-    /* any newer render supersedes an in-flight tween for this key */
-    const seq=(countTweenSeq.get(key)||0)+1;
-    countTweenSeq.set(key,seq);
-    if(prev==null||prev===val){setText(el,String(val));return;}
-    if(reducedMotion()||!countPopAllowed(key)){
-      el.classList.remove("count-changed");
-      setText(el,String(val));
-      return;
-    }
-    el.classList.add("count-changed");
-    setTimeout(()=>el.classList.remove("count-changed"),360);
-    const start=performance.now(),dur=320;
-    const frame=now=>{
-      if(!el.isConnected||countTweenSeq.get(key)!==seq)return;
-      const t=Math.min(1,(now-start)/dur),e=1-Math.pow(1-t,3);
-      el.textContent=String(Math.round(prev+(val-prev)*e));
-      if(t<1)requestAnimationFrame(frame);else el.textContent=String(val);
-    };
-    requestAnimationFrame(frame);
+    el.classList.remove("count-changed");
+    setText(el,String(val));
   });
 }
 const nextFrame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
@@ -6290,6 +6376,18 @@ function startWaitingChecks(c){
 window.__arkpileStartWaitingChecks=startWaitingChecks;
 function bindBatchSurface(root){
   if(!root)return;
+  /* Presentation only: pop a stage check only when it newly completes,
+     never on every progress re-render. */
+  const stages=Array.from(root.querySelectorAll(".bs-stages li"));
+  const prev=(root.dataset.stageStates||"").split(",");
+  stages.forEach((li,i)=>{
+    if(li.classList.contains("done")&&prev.length===stages.length&&prev[i]!=="done"){
+      const icon=li.querySelector(".bs-stage-icon");
+      if(icon)icon.classList.add("just-done");
+    }
+  });
+  root.dataset.stageStates=stages.map(li=>
+    li.classList.contains("done")?"done":li.classList.contains("active")?"active":"other").join(",");
   root.querySelectorAll("[data-batch-start]").forEach(b=>{
     b.onclick=()=>startWaitingChecks();
   });
@@ -6490,10 +6588,13 @@ function gotoStep(step){
   updateSteps();
   const panel=$("#panel-"+step);
   if(panel){
-    staggerIn(panel,step==="piles"?"#piles-people .filter-chip,.pile"
+    /* Sort stagger is cold-start only; returning never replays it.
+       Tag chips are rapid interaction, so they never stagger. */
+    const sortCold=step==="piles"&&!window.__arkpileSortStaggerDone;
+    if(sortCold)window.__arkpileSortStaggerDone=true;
+    staggerIn(panel,sortCold?"#sort-hero,#add-entry,.steps,.fyi-head,.pile,#promote-btn"
       :step==="export"?"#export-stats .stat"
-      :step==="add"?".add-option"
-      :step==="tag"?"#who-grid .who":"");
+      :step==="add"?".add-option":"");
     window.scrollTo({top:0,behavior:"instant"});
   }
 }
@@ -6654,7 +6755,9 @@ function renderBurstReview(){
     const it=state.items.find(x=>x.id===b.dataset.burstKeep);if(!it)return;
     pushUndo(it);
     state.burstFocusId=it.id;
+    box.classList.add("burst-settling"); /* presentation only */
     burstAfterChange(applyKeeperToggle(it));
+    setTimeout(()=>box.classList.remove("burst-settling"),240);
   }));
   const confirmBtn=$("#burst-confirm");
   if(confirmBtn)confirmBtn.addEventListener("click",()=>{
@@ -13690,6 +13793,17 @@ function bindOriginalPopup(){
 }
 function openViewer(hashes,hash,returnFocus,context){
   pauseVideosIn($("#preview")); /* Tag clip must not play under viewer */
+  /* Presentation only: viewer grows from the tapped tile when known. */
+  try{
+    const card=$("#viewer-card"),r=returnFocus&&returnFocus.getBoundingClientRect
+      ?returnFocus.getBoundingClientRect():null;
+    if(card&&r&&r.width){
+      card.style.setProperty("--viewer-origin-x",
+        Math.max(0,Math.min(100,(r.left+r.width/2)/window.innerWidth*100))+"%");
+      card.style.setProperty("--viewer-origin-y",
+        Math.max(0,Math.min(100,(r.top+r.height/2)/window.innerHeight*100))+"%");
+    }
+  }catch(e){}
   state.viewerHashes=hashes.slice();
   state.viewerIdx=Math.max(0,state.viewerHashes.indexOf(hash));
   state.viewerReturnFocus=returnFocus||null;
