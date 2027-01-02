@@ -156,6 +156,12 @@
       Dashed tile + note Remove, tap-again confirm, local-only
       31->30 persisted, no server delete, tombstone stops sync
       resurrection/adoption and exact-descriptor relearning.
+   G42 Video face-retry (2 Jan iPhone): batch shared 2/2,
+      Finding faces stuck 1/2 — first video extraction failed,
+      failure cached, queue retries replayed cache in ~20ms.
+      Cached failures clear before due retry; extraction keeps
+      video in DOM (iOS seek stall), captures decoded frame on
+      seek timeout, falls back local<->stream, beacons result.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -2605,6 +2611,70 @@ await test("G41 remove phone-only learned reference local-only", async () => {
   assert(after.relearn.learned === false && after.finalCount === 30,
     "exact descriptor relearned after removal: " + JSON.stringify(after));
   return "31->30 persisted, confirm armed first, tombstone+no relearn, screenshot saved";
+});
+
+await test("G42 video face retry: cached failure re-extracts", async () => {
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/arkpileFrameVideo/, /sourceKind==="local"\?stream:local/,
+      /face-check-video/, /cached failure must never replay/])
+    assert(m.test(index), "video retry fix missing: " + m);
+  assert(!/if\(manual&&state\.faceCache\.has\(item\.hash\)&&state\.faceCache\.get\(item\.hash\)\.failed\)/
+      .test(index), "failed cache still manual-only clear");
+  const out = await evaluate(`(async () => {
+    setPeople(["Kid","Tot","Pip","Jo"]);
+    const desc = new Array(128).fill(0.01);
+    const thumb = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+    const refs = loadRefs();
+    PEOPLE.forEach(person => refs[person] = []);
+    refs.Kid = Array.from({length:10}, (_,i)=>({d:desc,name:"e"+i,thumb,
+      src:"enrolled",id:"g42e"+i,ts:i}));
+    saveRefs(refs);
+    const savedItems = state.items, savedCatalog = state.catalog;
+    const hash = "g42video".padEnd(64,"0");
+    const item = {id:"g42",hash,name:"g42.mov",size:8*1048576,
+      type:"video/quicktime",isVideo:true,isHeic:false,
+      date:new Date(),dateSource:"file date",url:"blob:g42",
+      people:[],autoPeople:[],peopleSource:"",noPeople:false,
+      legacyFamily:false,fav:false,del:false,burstKeeper:false,keeper:0,
+      notes:"",burstGroup:"",burstReviewed:null,faceChecked:false,
+      faceCheckFailed:true,videoCheckError:"decode",dismissedFaces:[],
+      duration:null,posterTime:null,videoFrames:null,selectedFrameIdx:0,
+      posterFrameIdx:0,keyframeThumb:"",videoUncertainCount:0,
+      faceResults:null,suggestedPeople:[],suggestionNote:""};
+    state.items = [item]; state.catalog = new Map();
+    state.videos.set(hash,"blob:g42"); state.storedVideos.add(hash);
+    state.faceCache.set(hash,{video:true,failed:true,frames:[],error:"decode"});
+    const q = {}; q[hash] = {attempts:3,nextAt:0,queuedAt:Date.now(),
+      reason:"auto",lastKind:"failed"};
+    localStorage.setItem("arkpile_face_queue_v1",JSON.stringify(q));
+    let extractCalls = 0;
+    loadFaceLib = async () => window.faceapi;
+    extractVideoFrames = async () => { extractCalls++;
+      const canvas = document.createElement("canvas");
+      canvas.width = 64; canvas.height = 64;
+      return {duration:4,sourceKind:"local",
+        frames:[{time:1,canvas,thumb,faces:[]}]}; };
+    detectFacesInCanvas = async () => ({faces:[desc],
+      normBoxes:[{x:.2,y:.2,w:.3,h:.3}],scores:[.99],qualities:[.9]});
+    window.__goldenBeacons.length = 0;
+    state.faceEnabled = true; state.autoTag = true; state.faceBusy = false;
+    await analyseBatch(false);
+    const queueAfter = JSON.parse(localStorage.getItem("arkpile_face_queue_v1")||"{}");
+    const result = {extractCalls,faceChecked:item.faceChecked,
+      failed:item.faceCheckFailed,people:peopleOf(item),
+      queued:!!queueAfter[hash],
+      beacons:window.__goldenBeacons.slice()};
+    state.items = savedItems; state.catalog = savedCatalog;
+    state.videos.delete(hash); state.storedVideos.delete(hash);
+    return result;
+  })()`);
+  assert(out.extractCalls === 1,
+    "cached failure replayed instead of re-extracting: " + JSON.stringify(out));
+  assert(out.faceChecked && !out.failed && out.people.includes("Kid") && !out.queued,
+    "video not settled/auto-tagged/queue-cleared: " + JSON.stringify(out));
+  assert(out.beacons.some(b => /face-check-video .*frames=1 faces=1 failed=false/.test(b)),
+    "video beacon missing: " + JSON.stringify(out.beacons));
+  return "cached-failed -> re-extract1, auto-tagged, queue cleared";
 });
 
 const failed = results.filter(r => !r.ok);

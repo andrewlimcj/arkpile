@@ -437,3 +437,18 @@ only — no server/shared reference is deleted. A local tombstone
 resurrection/adoption and exact-descriptor relearning; explicit
 enrolment of that face still wins. Golden G41 behavioural:
 31 -> 30 references, persisted, note/tile gone, screenshot proof.
+
+Video face-retry (v1.46.43): iPhone batch 2 Jan shared
+2/2 but sat at Finding faces 1/2 — the video's first frame
+extraction failed, the failed result was cached, and every
+persistent-queue retry (30s/2m/10m) replayed that cached failure
+in ~20ms without touching the clip. Cached failures are now
+cleared before any due retry so extraction genuinely reruns.
+Frame extraction also keeps the video element in the DOM
+(iOS Safari stalls seeks on detached elements), captures the
+decoded frame when a seek times out at readyState>=2, falls back
+to the other source (local copy <-> shared stream) on decode
+failure, and beacons face-check-video (ext/type/size/duration/
+frames/faces/failed/src/ms) so a stuck clip is diagnosable.
+Golden G42 behavioural: cached-failed video + due queue entry
+re-extracts, auto-tags, queue clears.

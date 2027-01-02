@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="arkpile-source-build" content="20270101.remove-phone-ref">
+<meta name="arkpile-source-build" content="20270102.video-face-retry">
 <!-- Network lockdown: everything this page needs is bundled with it.
      No third-party code, fonts or models are fetched, and the browser is
      told to refuse connections anywhere else — photo/face/tag data cannot
@@ -9356,7 +9356,7 @@ function videoSampleTimes(duration){
   const lo=Math.min(0.05,duration/4),hi=Math.max(lo,duration-0.05);
   return fracs.map(f=>Math.max(lo,Math.min(hi,duration*f)));
 }
-async function openVideoForFrames(item){
+async function openVideoForFrames(item,sourceOverride){
   if(item&&item.isVideo&&!item.file&&!state.videos.get(item.hash)){
     const u=await hydrateVideo(item.hash).catch(()=>null);
     if(u)item.url=u;
@@ -9364,8 +9364,17 @@ async function openVideoForFrames(item){
   return new Promise((resolve,reject)=>{
     const video=document.createElement("video");
     video.muted=true;video.playsInline=true;video.preload="auto";
+    video.setAttribute("playsinline","");video.setAttribute("webkit-playsinline","");
+    /* iOS Safari can stall seeks on a detached video element
+       (2 Jan iPhone: every sample seek timed out, clip sat at
+       Finding faces 1/2). Keep it in the DOM, invisible, while
+       frames are extracted; extractVideoFrames removes it. */
+    video.style.cssText="position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:0;top:0";
+    video.dataset.arkpileFrameVideo="1";
+    document.body.appendChild(video);
     let settled=false;
     const fail=()=>{if(settled)return;settled=true;cleanup();
+      try{video.remove();}catch(e){}
       const e=new Error("video decode failed");e.code="decode";reject(e);};
     const cleanup=()=>{clearTimeout(timer);video.removeEventListener("error",fail);};
     const timer=setTimeout(fail,15000);
@@ -9385,8 +9394,8 @@ async function openVideoForFrames(item){
       }
       if(settled)return;settled=true;cleanup();resolve(video);
     },{once:true});
-    video.src=videoPlayableSrc(item);
-    if(!video.src)fail();
+    video.src=sourceOverride||videoPlayableSrc(item);
+    if(!video.src)fail();else{try{video.load();}catch(e){}}
   });
 }
 function seekVideo(video,time){
@@ -9410,7 +9419,21 @@ function captureVideoCanvas(video,maxDim){
   return canvas;
 }
 async function extractVideoFrames(item,onProgress){
-  const video=await openVideoForFrames(item);
+  const primarySrc=videoPlayableSrc(item);
+  let video=null,sourceKind=/^blob:|^data:/.test(primarySrc||"")?"local":"stream";
+  try{video=await openVideoForFrames(item);}
+  catch(e){
+    /* Local copy unreadable but the original is shared (or the
+       stream failed but a local copy exists): try the other source
+       before declaring decode failure. */
+    const stream=videoStreamSrc(item);
+    const local=state.videos.get(item.hash)||
+      (/^blob:|^data:/.test(item.url||"")?item.url:"");
+    const alt=sourceKind==="local"?stream:local;
+    if(!alt||alt===primarySrc)throw e;
+    sourceKind=sourceKind==="local"?"stream":"local";
+    video=await openVideoForFrames(item,alt);
+  }
   try{
     const duration=isFinite(video.duration)&&video.duration>0?video.duration:null;
     if(duration)item.duration=duration;
@@ -9419,7 +9442,9 @@ async function extractVideoFrames(item,onProgress){
     for(let i=0;i<times.length;i++){
       if(onProgress)onProgress(i,times.length,times[i]);
       const ok=await seekVideo(video,times[i]);
-      if(!ok)continue;
+      /* Seek timed out but a frame is decoded (readyState>=2):
+         capture where we are rather than discarding the clip. */
+      if(!ok&&video.readyState<2)continue;
       try{
         const canvas=captureVideoCanvas(video,1280);
         const thumbCanvas=captureVideoCanvas(video,800);
@@ -9433,9 +9458,9 @@ async function extractVideoFrames(item,onProgress){
     if(!frames.length){
       const e=new Error("no video frames could be read");e.code="decode";throw e;
     }
-    return{duration,frames};
+    return{duration,frames,sourceKind};
   }finally{
-    try{video.pause();video.removeAttribute("src");video.load();}catch(e){}
+    try{video.pause();video.removeAttribute("src");video.load();video.remove();}catch(e){}
   }
 }
 async function descriptorForVideoBox(item,normBox,frameTime){
@@ -9455,7 +9480,7 @@ async function descriptorForVideoBox(item,normBox,frameTime){
         w:refined.box.w/canvas.width,h:refined.box.h/canvas.height},
       pxBox:refined.box};
   }finally{
-    try{video.pause();video.removeAttribute("src");video.load();}catch(e){}
+    try{video.pause();video.removeAttribute("src");video.load();video.remove();}catch(e){}
   }
 }
 /* Cluster the same face across frames so aggregation and "needs a check"
@@ -10447,9 +10472,16 @@ async function analyseBatch(manual,opts){
          failed photos — a cached empty result (e.g. a tainted preview
          read as “no faces”) otherwise replays forever. */
       if(manual&&needsRerun(item))state.faceCache.delete(item.hash);
-      if(manual&&state.faceCache.has(item.hash)&&state.faceCache.get(item.hash).failed)
+      /* A cached failure must never replay: the persistent queue
+         retries failed items with backoff, but the cached failed
+         result made every retry finish in ~20ms without touching
+         the clip (2 Jan iPhone video stuck at Finding faces 1/2
+         through 30s/2m/10m retries). Auto targets are only due
+         queue items, so clearing here is exactly the retry. */
+      if(state.faceCache.has(item.hash)&&state.faceCache.get(item.hash).failed)
         state.faceCache.delete(item.hash);
       let detected=state.faceCache.get(item.hash)||null;
+      const videoStartedAt=Date.now();
       if(item.isVideo){
         if(!detected||!detected.video){
           try{
@@ -10512,6 +10544,7 @@ async function analyseBatch(manual,opts){
             }
             frames.forEach(fr=>{fr.canvas=null;}); /* release frame bitmaps */
             detected={video:true,failed:false,duration:extracted.duration,
+              sourceKind:extracted.sourceKind||"",
               frames:frames.map(fr=>({time:fr.time,thumb:fr.thumb,faces:fr.faces}))};
           }catch(e){
             detected={video:true,failed:true,frames:[],
@@ -10521,6 +10554,15 @@ async function analyseBatch(manual,opts){
         }
         item.faceCheckFailed=!!detected.failed;
         item.videoCheckError=detected.failed?(detected.error||"check"):"";
+        if(window.__arkpileBeacon)window.__arkpileBeacon("face-check-video",
+          "ext="+String(item.name||"").split(".").pop().toLowerCase()+
+          " type="+(item.type||"?")+" sizeMB="+Math.round((item.size||0)/1048576)+
+          " duration="+(detected.duration||item.duration||0)+
+          " frames="+((detected.frames||[]).length)+
+          " faces="+((detected.frames||[]).reduce((a,fr)=>a+((fr.faces||[]).length),0))+
+          " failed="+!!detected.failed+" error="+(detected.error||"")+
+          " src="+(detected.sourceKind||"cache")+
+          " ms="+(Date.now()-videoStartedAt),!!detected.failed);
         if(detected.duration)item.duration=detected.duration;
         if(detected.failed){
           item.videoFrames=null;item.faceResults=item.faceResults||null;
