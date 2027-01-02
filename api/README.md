@@ -483,3 +483,19 @@ conflict-lost to empty, so it skipped Review and sat silently
 Ready (photo visible, video not; Library/Search promoted-only).
 Live row provenance repaired to auto. Sort labels now state the
 overlap (68 review, 53 also in Bursts; 95 unique checks).
+
+Outbox merge-skip (v1.46.46): 09:45 screenshot mid-sync on
+v1.46.45 showed Review 69 / overlap 54 / badge 95 vs server
+68 / 53 / 95. The counts-reconcile full pull changed 15 = 14 of
+the other phone's 15 reviews + the repaired video; the 15th review (a burst
+item, hence badge unchanged) was merge-skipped by one of 5 stale
+push-outbox entries replayed every boot, and no-op pushes
+(sig already acked / empty diff) returned without clearing the
+outbox, so the skip was permanent. Merge is now field-level for
+outbox hashes (server wins fields this device did not change,
+pending local fields stay on top), stale entries with no diff vs
+base are dropped, no-op pushes clear their outbox entry, replay
+pushes the merged catalog entry diffed against the server copy,
+conflict adoption writes into catalog + in-tab item (not just the
+replayed snapshot), and counts-reconcile v2 forces one more full
+pull to heal watermarks already past the skipped row. Golden G45.

@@ -1747,7 +1747,7 @@ await test("G25 Push dedupe, taint, lean Promote, keeper not favourite", async (
   const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
   for (const m of [/ackedPushSig/, /pushSignature/,
       /server already has exactly this/,
-      /ackedPushSig\.set\(item\.hash, pushSignature\(clean\)\)/])
+      /ackedPushSig\.set\(item\.hash, pushSignature\(serverClean\)\)/])
     assert(m.test(shared), "push dedupe missing: " + m);
   /* Lean Promote: one counts line, detail behind disclosure. */
   assert(/' ready · '/.test(shared) && /How Promote works/.test(shared),
@@ -2412,7 +2412,7 @@ await test("G37 face push outbox: boxes/faceChecked survive conflict+reload", as
   const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
   const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
   for (const m of [/arkpile_push_outbox_v1/, /push-outbox-replay/,
-      /pendingPush\.has\(item\.hash\) \|\| pushOutbox\[item\.hash\]/,
+      /outboxChangedFields\(ob\)/,
       /for \(const f of out\.conflicts\)/])
     assert(m.test(shared), "push outbox missing: " + m);
   assert(!/^\s*Object\.assign\(entry, clean\);/m.test(shared),
@@ -2700,9 +2700,9 @@ await test("G43 iOS refresh/update path", async () => {
     shared.indexOf("async function checkForUpdate"));
   assert(!/localStorage\.clear|indexedDB\.deleteDatabase|document\.cookie/.test(refreshFn),
     "refresh must preserve local data/session");
-  assert(/APP_VERSION = "1\.46\.45"/.test(worker) &&
-    /APP_BUILD = "20270102\.counts-reconcile"/.test(worker) &&
-    /arkpile-source-build" content="20270102\.counts-reconcile"/.test(index),
+  assert(/APP_VERSION = "1\.46\.46"/.test(worker) &&
+    /APP_BUILD = "20270102\.outbox-merge"/.test(worker) &&
+    /arkpile-source-build" content="20270102\.outbox-merge"/.test(index),
     "version/build/source marker mismatch");
   return "Refresh app in shared menu, foreground check, idle-only auto-reload, data preserved";
 });
@@ -2712,9 +2712,9 @@ await test("G44 counts reconcile: signature merge, full-pull heal, burst ready",
   const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
   const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
   const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
-  for (const m of [/arkpile_counts_reconcile_v1/, /counts-reconcile-full-pull/,
+  for (const m of [/arkpile_counts_reconcile_v2/, /counts-reconcile-full-pull/,
       /pushSignature\(prev\) !== pushSignature\(clean\)/,
-      /queuePush\(ob\.entry, true\)/,
+      /queuePush\(state\.catalog\.get\(ob\.entry\.hash\)/,
       /function queuePush\(entry, force\)/])
     assert(m.test(shared), "counts reconcile missing: " + m);
   const mergeFn = shared.slice(shared.indexOf("async function mergeItems"),
@@ -2825,6 +2825,47 @@ await test("G44 counts reconcile: signature merge, full-pull heal, burst ready",
     Buffer.from(shot.result.data, "base64"));
   await evaluate(`window.__g44Restore && window.__g44Restore()`);
   return "68 review + 80 burst shots - 53 overlap = 95 badge, ready34, screenshot saved";
+});
+
+
+await test("G45 stale outbox must not merge-skip reviewed row", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  /* 2 Jan 09:45 screenshot, mid-sync v1.46.45: Review 69 /
+     overlap 54 / badge 95 vs server 68 / 53 / 95. Full pull had
+     changed=15 = 14 of the other phone's 15 reviews + repaired video; the
+     15th review was merge-skipped by one of 5 stale outbox entries
+     replayed every boot, and no-op pushes never cleared it. */
+  for (const m of [/arkpile_counts_reconcile_v2/,
+      /function outboxChangedFields/,
+      /push-outbox-stale-cleared/,
+      /for \(const f of changedFields\) clean\[f\] = ob\.entry\[f\]/,
+      /ackedPushEntry\.set\(item\.hash, serverClean\)/,
+      /clearOutboxIfMatches\(entry\.hash, sentSig\)/,
+      /queuePush\(state\.catalog\.get\(ob\.entry\.hash\)/,
+      /cat\[f\] = clean\[f\]/])
+    assert(m.test(shared), "outbox merge fix missing: " + m);
+  assert(!/if \(pendingPush\.has\(item\.hash\) \|\| pushOutbox\[item\.hash\]\) continue;/.test(shared),
+    "whole-row outbox merge-skip remains");
+  /* Behavioural: extract the changed-fields helper and prove a
+     stale snapshot (entry == base) is not a pending edit, while a
+     real local edit lists only its own field. */
+  const helper = shared.match(/function outboxChangedFields[\s\S]*?\n  \}/)[0];
+  const out = await evaluate(`(() => {
+    const SERVER_OWNED_FIELDS = new Set(["hash","_version","version","updated",
+      "status","archiveKey","archive_key","promotedAt","promoted_at",
+      "rejectKey","reject_key","rejectedAt","rejected_at","change_seq",
+      "added_by","staging_key","preview_key","preview_url","original_url"]);
+    ${helper}
+    const base = {hash:"h", people:["Kid"], autoPeople:["Kid"],
+      peopleSource:"auto", autoReviewed:false, fav:false};
+    const stale = {entry:{...base, updated:"2027-01-02T00:00:00Z"}, baseEntry:base};
+    const edited = {entry:{...base, fav:true}, baseEntry:base};
+    return {stale: outboxChangedFields(stale),
+      edited: outboxChangedFields(edited)};
+  })()`);
+  assert(out.stale.length === 0 && JSON.stringify(out.edited) === '["fav"]',
+    "outbox changed-fields wrong: " + JSON.stringify(out));
+  return "stale outbox cleared, field-level merge, conflict adopts into catalog";
 });
 
 const failed = results.filter(r => !r.ok);

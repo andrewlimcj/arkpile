@@ -1943,7 +1943,7 @@
      phone kept showing 82 auto-tags vs the server's 67 after every
      reload. Merge now diffs by signature (below); this one-time
      full pull heals devices whose watermark already stranded rows. */
-  const COUNTS_RECONCILE_KEY = "arkpile_counts_reconcile_v1";
+  const COUNTS_RECONCILE_KEY = "arkpile_counts_reconcile_v2";
   let countsReconcilePending = false;
   try { countsReconcilePending =
     localStorage.getItem(COUNTS_RECONCILE_KEY) !== "1" && !!syncWatermark;
@@ -1956,13 +1956,33 @@
       knownRemote.add(item.hash);
       const clean = sanitizeCatalogEntry(item);
       if (!clean) continue;
-      /* An outbox entry the server already matches is done, not a
-         reason to skip the merge forever. */
-      if (pushOutbox[item.hash] &&
-          pushSignature(pushOutbox[item.hash].entry) === pushSignature(clean)) {
+      const serverClean = { ...clean };
+      /* Outbox merge (2 Jan, Review 69 vs server 68): a stale outbox
+         entry merge-skipped its row forever. One phone held 5
+         outbox entries; one was a burst item the other phone had since
+         reviewed, so the full pull changed 14 of 15 reviews
+         (+1 repaired video = changed 15) and local Review stayed
+         69 / overlap 54 while the server was 68 / 53, badge 95
+         either way because the extra item is already in Bursts.
+         An outbox entry with no diff vs its base is not a pending
+         edit at all — drop it and merge. With a real diff, merge
+         field-by-field: server wins every field this device did
+         not change, local pending fields stay on top until ack. */
+      const ob = pushOutbox[item.hash];
+      if (ob && ob.entry &&
+          pushSignature(ob.entry) === pushSignature(clean)) {
         delete pushOutbox[item.hash]; savePushOutbox();
+      } else if (ob && ob.entry) {
+        const changedFields = outboxChangedFields(ob);
+        if (!changedFields.length) {
+          delete pushOutbox[item.hash]; savePushOutbox();
+          beacon("push-outbox-stale-cleared",
+            "hash=" + item.hash.slice(0, 8), true);
+        } else {
+          for (const f of changedFields) clean[f] = ob.entry[f];
+        }
       }
-      if (pendingPush.has(item.hash) || pushOutbox[item.hash]) continue;
+      if (pendingPush.has(item.hash)) continue;
       const prev = state.catalog.get(item.hash);
       /* Diff by content signature, never entry.updated alone:
          conditional edits kept the old updated timestamp, so a
@@ -1978,8 +1998,8 @@
          catalog=6 vs total=100, checks 6 vs 133). */
       if (differs) toPersist.push(clean);
       state.catalog.set(item.hash, clean);
-      ackedPushSig.set(item.hash, pushSignature(clean));
-      ackedPushEntry.set(item.hash, clean);
+      ackedPushSig.set(item.hash, pushSignature(serverClean));
+      ackedPushEntry.set(item.hash, serverClean);
       if (item.preview_url) {
         if (!window.__arkpileSharedPreviews) window.__arkpileSharedPreviews = new Map();
         window.__arkpileSharedPreviews.set(item.hash, item.preview_url);
@@ -2270,10 +2290,24 @@
            merge still protects a genuine cross-device edit. */
         const replay = Object.values(pushOutbox);
         if (replay.length) {
-          beacon("push-outbox-replay", "n=" + replay.length, true);
+          beacon("push-outbox-replay", "n=" + replay.length + " hashes=" +
+            replay.map(o => o && o.entry ? o.entry.hash.slice(0, 8) : "?")
+              .join(","), true);
           for (const ob of replay) {
             if (!ob || !ob.entry || !ob.entry.hash) continue;
-            if (ob.baseEntry) { ackedPushEntry.set(ob.entry.hash, ob.baseEntry);
+            if (!outboxChangedFields(ob).length) {
+              delete pushOutbox[ob.entry.hash]; savePushOutbox();
+              beacon("push-outbox-stale-cleared",
+                "hash=" + ob.entry.hash.slice(0, 8) + " at=replay", true);
+              continue;
+            }
+            /* Diff against the merged server copy when we have it
+               (mergeItems acked it): only this device's fields push.
+               Resetting acked to the old base re-pushed the other
+               phone's edits as our own. Base is fallback only when
+               the row was not in this pull. */
+            if (ob.baseEntry && !ackedPushEntry.has(ob.entry.hash)) {
+              ackedPushEntry.set(ob.entry.hash, ob.baseEntry);
               ackedPushSig.set(ob.entry.hash, pushSignature(ob.baseEntry)); }
             /* Apply only the fields this device actually changed
                (vs its diff base) onto the merged server entry —
@@ -2283,14 +2317,14 @@
                the outbox (and its merge-skip) never cleared. */
             const cur = state.catalog.get(ob.entry.hash);
             if (!cur) state.catalog.set(ob.entry.hash, ob.entry);
-            else if (ob.baseEntry) {
-              for (const f of Object.keys(ob.entry)) {
-                if (SERVER_OWNED_FIELDS.has(f)) continue;
-                if (JSON.stringify(ob.baseEntry[f] ?? null) !==
-                    JSON.stringify(ob.entry[f] ?? null)) cur[f] = ob.entry[f];
-              }
+            else {
+              for (const f of outboxChangedFields(ob)) cur[f] = ob.entry[f];
             }
-            queuePush(ob.entry, true);
+            /* Push the merged catalog entry, not the stale snapshot:
+               pushing ob.entry diffed against its old base and, on
+               conflict, adopted server fields into an object the
+               catalog/piles never read. */
+            queuePush(state.catalog.get(ob.entry.hash) || ob.entry, true);
           }
         } }
       window.__arkpileBootStage = "merge-done";
@@ -2350,6 +2384,24 @@
     try { return JSON.stringify(copy); } catch (e) { return ""; }
   }
   window.__arkpilePushSignature = pushSignature;
+  /* Fields a durable outbox entry actually changed vs its diff base.
+     Empty = stale snapshot, not a pending edit (see mergeItems). */
+  function outboxChangedFields(ob) {
+    if (!ob || !ob.entry) return [];
+    const base = ob.baseEntry || {};
+    const fields = new Set([...Object.keys(base), ...Object.keys(ob.entry)]);
+    return [...fields].filter(f => !SERVER_OWNED_FIELDS.has(f) &&
+      JSON.stringify(base[f] ?? null) !==
+        JSON.stringify(ob.entry[f] ?? null));
+  }
+  window.__arkpileOutboxChangedFields = outboxChangedFields;
+  function clearOutboxIfMatches(hash, sig) {
+    if (pushOutbox[hash] && pushOutbox[hash].entry &&
+        pushSignature(pushOutbox[hash].entry) === sig) {
+      delete pushOutbox[hash]; savePushOutbox(); return true;
+    }
+    return false;
+  }
   const SERVER_OWNED_FIELDS = new Set(["hash", "_version", "version", "updated",
     "status", "archiveKey", "archive_key", "promotedAt", "promoted_at",
     "rejectKey", "reject_key", "rejectedAt", "rejected_at", "change_seq",
@@ -2373,8 +2425,10 @@
   function queuePush(entry, force) {
     if (!me || (applyingRemote && !force) || localClearing || !entry || !entry.hash) return;
     const sig = pushSignature(entry);
-    if (sig && ackedPushSig.get(entry.hash) === sig && !pendingPush.has(entry.hash))
+    if (sig && ackedPushSig.get(entry.hash) === sig && !pendingPush.has(entry.hash)) {
+      clearOutboxIfMatches(entry.hash, sig);
       return; // server already has exactly this
+    }
     const prev = pendingPush.get(entry.hash);
     if (prev && prev.sig === sig) return; // identical push already queued
     if (prev) clearTimeout(prev.timer);
@@ -2387,11 +2441,19 @@
       pendingPush.delete(entry.hash);
       if (!knownRemote.has(entry.hash)) return; // upload flow creates it first
       const sentSig = pushSignature(entry);
-      if (sentSig && ackedPushSig.get(entry.hash) === sentSig) return true;
+      if (sentSig && ackedPushSig.get(entry.hash) === sentSig) {
+        clearOutboxIfMatches(entry.hash, sentSig); return true;
+      }
       try {
         setStatus("Syncing…", true);
         const diff = pushDiff(entry);
-        if (!Object.keys(diff.changes).length) return true;
+        if (!Object.keys(diff.changes).length) {
+          /* No-op push must still clear its outbox entry, or the
+             entry merge-skips the row on every future pull. */
+          clearOutboxIfMatches(entry.hash, sentSig);
+          if (sentSig) ackedPushSig.set(entry.hash, sentSig);
+          return true;
+        }
         const out = await api("/api/items/" + entry.hash, { method: "PUT",
           body: JSON.stringify({ entry, version: diff.baseVersion,
             baseVersion: diff.baseVersion, changes: diff.changes, base: diff.base }) });
@@ -2410,7 +2472,20 @@
             for (const f of out.conflicts)
               if (f in clean) entry[f] = clean[f];
             entry._version = clean._version;
-            try { await catalogPut(entry); } catch (_) {}
+            /* Adopt into the objects piles actually read — entry may
+               be a replayed snapshot the catalog never references,
+               so counts kept the stale local value all session. */
+            const cat = state.catalog.get(entry.hash);
+            if (cat && cat !== entry) {
+              for (const f of out.conflicts)
+                if (f in clean) cat[f] = clean[f];
+              cat._version = clean._version;
+            }
+            const localItem = state.items.find(x => x.hash === entry.hash && !x.file);
+            if (localItem) for (const f of out.conflicts)
+              if (f in clean) localItem[f] = clean[f];
+            try { await catalogPut(cat || entry); } catch (_) {}
+            try { renderPiles(); updateSteps(); } catch (_) {}
             banner("Changed on another device (" + out.conflicts.join(", ") +
               ") — kept theirs.", 6000);
             beacon("push-conflict", out.conflicts.join(","), true);
