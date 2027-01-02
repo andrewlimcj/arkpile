@@ -452,3 +452,14 @@ failure, and beacons face-check-video (ext/type/size/duration/
 frames/faces/failed/src/ms) so a stuck clip is diagnosable.
 Golden G42 behavioural: cached-failed video + due queue entry
 re-extracts, auto-tags, queue clears.
+
+
+iOS Home Screen refresh (v1.46.44): standalone ArkPile resumes the
+suspended page and has no browser refresh button, so the shared-pill
+menu now has Refresh app. It clears only Cache Storage and stale
+service-worker registrations, then cache-bust navigates; localStorage,
+IndexedDB (catalog/refs/queues) and the session cookie are preserved.
+Foreground/pageshow/focus checks compare /health build with the loaded
+build and auto-reload once per new build only when idle (no upload,
+face/enrol/promote work or modal); otherwise the menu button becomes
+Update to vX and a banner explains.

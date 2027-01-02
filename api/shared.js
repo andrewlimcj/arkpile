@@ -1677,17 +1677,97 @@
   }
 
   /* ---------- shared bar ---------- */
+  /* iOS Home Screen apps have no browser refresh button and resume
+     the suspended page, so updates need an in-app path. Refresh
+     clears only Cache Storage + stale SW registrations — never
+     localStorage/IndexedDB (catalog, refs, queues) or the session
+     cookie — then cache-bust navigates. */
+  let updateCheckAt = 0, updateReloading = false;
+  function appBusyForUpdate() {
+    try {
+      if (addFlowBusy()) return "upload";
+      if (typeof state !== "undefined" && (state.faceBusy || state.enrolBusy)) return "faces";
+      if (typeof promoteBusy !== "undefined" && promoteBusy) return "promote";
+      if (document.querySelector(".viewer:not(.hidden), #shared-overlay")) return "modal";
+    } catch (e) {}
+    return "";
+  }
+  async function refreshApp(manual) {
+    if (updateReloading) return false;
+    const busy = appBusyForUpdate();
+    if (busy) {
+      banner("ArkPile is busy (" + busy + ") — refresh when it finishes. Your photos are safe.", 6000);
+      beacon("app-refresh-deferred", busy, true);
+      return false;
+    }
+    updateReloading = true;
+    banner("Refreshing ArkPile…", 4000);
+    beacon("app-refresh", manual ? "manual" : "auto-update", true);
+    const jobs = [];
+    try { if (window.caches) jobs.push(caches.keys().then(ks =>
+      Promise.all(ks.map(k => caches.delete(k))))); } catch (e) {}
+    try { if (navigator.serviceWorker) jobs.push(
+      navigator.serviceWorker.getRegistrations().then(rs =>
+        Promise.all(rs.map(r => r.unregister())))); } catch (e) {}
+    await Promise.race([Promise.allSettled(jobs),
+      new Promise(r => setTimeout(r, 2500))]);
+    location.replace("/?r=" + Date.now());
+    return true;
+  }
+  async function checkForUpdate(reason) {
+    if (updateReloading || document.hidden) return false;
+    const now = Date.now();
+    if (reason !== "boot" && now - updateCheckAt < 60000) return false;
+    updateCheckAt = now;
+    try {
+      const h = await fetch("/health?u=" + now, { cache: "no-store" })
+        .then(r => r.json());
+      const current = (window.__arkpileVersion || "") + "+" + (window.__arkpileBuild || "");
+      const latest = (h.version || "") + "+" + (h.build || "");
+      if (!h.version || latest === current) return false;
+      const label = h.version_label || ("v" + h.version);
+      const btn = $s("#sh-refresh");
+      if (btn) btn.textContent = "Update to " + label;
+      const busy = appBusyForUpdate();
+      const guard = "arkpile_auto_update_" + latest;
+      let tried = false;
+      try { tried = !!sessionStorage.getItem(guard); } catch (e) {}
+      beacon("app-update-available", label + " reason=" + reason +
+        " busy=" + (busy || "none"), true);
+      if (!busy && !tried) {
+        try { sessionStorage.setItem(guard, "1"); } catch (e) {}
+        banner("ArkPile " + label + " is ready — refreshing…", 4000);
+        return refreshApp(false);
+      }
+      banner("ArkPile " + label + " is ready — tap the shared pill, then Update.", 8000);
+      return false;
+    } catch (e) { return false; }
+  }
+  let updateChecksInstalled = false;
+  function installUpdateChecks() {
+    if (updateChecksInstalled) return;
+    updateChecksInstalled = true;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkForUpdate("foreground"); });
+    window.addEventListener("pageshow", () => checkForUpdate("pageshow"));
+    window.addEventListener("focus", () => checkForUpdate("focus"));
+  }
+  window.__arkpileRefreshApp = refreshApp;
+  window.__arkpileCheckForUpdate = checkForUpdate;
+  window.__arkpileAppBusyForUpdate = appBusyForUpdate;
+
   function showBar() {
     if ($s("#shared-bar")) return;
     const bar = document.createElement("div");
     bar.id = "shared-bar";
     bar.innerHTML = `<span class="dot" id="shared-dot"></span><span id="shared-status">${syncCountLabel()}</span>
       <span id="sh-version" style="opacity:.65;font-size:10px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
+      <button id="sh-refresh" class="ghost" title="Reload ArkPile — photos, tags and sign-in stay">Refresh app</button>
       <button id="sh-activity" class="ghost">Activity</button><button id="sh-refs" title="Sync face reference photos">Faces — enrol &amp; sync</button>
       ${me.is_admin ? '<button id="sh-invite-btn" class="ghost">Invite</button>' : ""}
       <button id="sh-out" class="ghost">Sign out</button>`;
     document.body.appendChild(bar);
-    bar.setAttribute("role","button"); bar.setAttribute("aria-haspopup","true"); bar.setAttribute("aria-expanded","false"); bar.title="Activity, Faces, Invite, Sign out";
+    bar.setAttribute("role","button"); bar.setAttribute("aria-haspopup","true"); bar.setAttribute("aria-expanded","false"); bar.title="Refresh app, Activity, Faces, Invite, Sign out";
     bar.onclick = e => { if (e.target.closest("button")) return; const open = bar.classList.toggle("open"); bar.setAttribute("aria-expanded", String(open)); };
     bar.querySelector("#sh-refs").onclick = syncRefs;
     bar.querySelector("#sh-activity").onclick = async () => {
@@ -1753,10 +1833,9 @@
     };
     const vEl = bar.querySelector("#sh-version");
     if (vEl) vEl.textContent = window.__arkpileVersionLabel || (window.__arkpileVersion ? "v" + window.__arkpileVersion : "");
-    fetch("/health", { cache: "no-store" }).then(r => r.json()).then(h => {
-      if (h.version && window.__arkpileVersion && h.version !== window.__arkpileVersion)
-        banner("ArkPile updated (" + (h.version_label || ("v" + h.version)) + ") — swipe the app away and reopen to load it.", 8000);
-    }).catch(() => {});
+    bar.querySelector("#sh-refresh").onclick = () => refreshApp(true);
+    installUpdateChecks();
+    checkForUpdate("boot");
     bar.querySelector("#sh-out").onclick = async () => {
       await api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
       location.reload();

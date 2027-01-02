@@ -162,6 +162,11 @@
       Cached failures clear before due retry; extraction keeps
       video in DOM (iOS seek stall), captures decoded frame on
       seek timeout, falls back local<->stream, beacons result.
+   G43 iOS Home Screen refresh (2 Jan): standalone app resumes
+      suspended page, no browser refresh, the phone could not load
+      v1.46.43. Shared-pill Refresh app + foreground/pageshow/
+      focus update check; auto-reload only when idle, once per
+      build; clears Cache Storage/SW only, never local data.
    G24 One progress surface + slim sticky header + bottom
       clearance (upload7 video): six mock states, truthful
       denominators, checks waiting, no pill/toast/thumbnails,
@@ -2675,6 +2680,31 @@ await test("G42 video face retry: cached failure re-extracts", async () => {
   assert(out.beacons.some(b => /face-check-video .*frames=1 faces=1 failed=false/.test(b)),
     "video beacon missing: " + JSON.stringify(out.beacons));
   return "cached-failed -> re-extract1, auto-tagged, queue cleared";
+});
+
+await test("G43 iOS refresh/update path", async () => {
+  const shared = readFileSync(join(HERE, "..", "shared.js"), "utf8");
+  const worker = readFileSync(join(HERE, "..", "worker.js"), "utf8");
+  const index = readFileSync(join(BUNDLE_DIR, "index.html"), "utf8");
+  for (const m of [/id="sh-refresh"[^>]*>Refresh app</,
+      /refreshApp\(true\)/, /checkForUpdate\("foreground"\)/,
+      /checkForUpdate\("pageshow"\)/, /checkForUpdate\("focus"\)/,
+      /arkpile_auto_update_/, /appBusyForUpdate/,
+      /caches\.delete\(k\)/, /r\.unregister\(\)/,
+      /location\.replace\("\/\?r=" \+ Date\.now\(\)\)/,
+      /Update to " \+ label/])
+    assert(m.test(shared), "refresh path missing: " + m);
+  assert(!/swipe the app away and reopen/.test(shared),
+    "old swipe-away update copy remains");
+  const refreshFn = shared.slice(shared.indexOf("async function refreshApp"),
+    shared.indexOf("async function checkForUpdate"));
+  assert(!/localStorage\.clear|indexedDB\.deleteDatabase|document\.cookie/.test(refreshFn),
+    "refresh must preserve local data/session");
+  assert(/APP_VERSION = "1\.46\.44"/.test(worker) &&
+    /APP_BUILD = "20270102\.ios-refresh"/.test(worker) &&
+    /arkpile-source-build" content="20270102\.ios-refresh"/.test(index),
+    "version/build/source marker mismatch");
+  return "Refresh app in shared menu, foreground check, idle-only auto-reload, data preserved";
 });
 
 const failed = results.filter(r => !r.ok);
